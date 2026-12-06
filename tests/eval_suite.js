@@ -43,6 +43,7 @@ import { runMeasuredFoodsTestSuite } from './measured_foods.test.js';
 import { runStatsTestSuite } from './stats.test.js';
 import { runCollapsibleSectionsTestSuite } from './collapsible_sections.test.js';
 import { runSafetyCheckerTestSuite } from './safety_checker.test.js';
+import { runAppraiserTestSuite } from './appraiser.test.js';
 
 runSolverTestSuite();
 runCustomFoodsTestSuite();
@@ -54,6 +55,7 @@ runStatsTestSuite();
 runFormattersTests();
 runCollapsibleSectionsTestSuite();
 runSafetyCheckerTestSuite();
+runAppraiserTestSuite();
 
 // Base nutritional target
 export const DAILY_TARGET = {

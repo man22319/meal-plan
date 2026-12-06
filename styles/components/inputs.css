@@ -444,6 +444,35 @@ label {
   font-size: 16px;
 }
 
+.ing-micro-header {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.ing-micro-header span {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.50rem;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: var(--dim);
+  text-align: right;
+  padding-right: 2px;
+}
+
+.ing-micro-inputs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.ing-micro-inputs input {
+  text-align: right;
+  padding: 5px 4px;
+  font-size: 16px;
+}
+
 /* ── Quantity Mode Segmented Control ── */
 .ing-mode-row {
   display: flex;

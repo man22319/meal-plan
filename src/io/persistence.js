@@ -65,6 +65,12 @@ export const Persistence = {
             if (!ing || typeof ing.name !== 'string' || ing.name.trim() === '') return null;
             if (typeof ing.unit !== 'string' || ing.unit.trim() === '') return null;
 
+            const parseOptNutrient = (val) => (
+              val === '' || val === null || typeof val === 'undefined'
+                ? ''
+                : (typeof val === 'number' && !isNaN(val) && val >= 0 ? val : '')
+            );
+
             return {
               id: ensureIngredientId(ing, parsed),
               name: ing.name.trim(),
@@ -73,7 +79,10 @@ export const Persistence = {
               calories: (ing.calories === '' || typeof ing.calories === 'undefined') ? '' : (typeof ing.calories === 'number' && ing.calories >= 0 ? ing.calories : 0),
               protein: (ing.protein === '' || typeof ing.protein === 'undefined') ? '' : (typeof ing.protein === 'number' && ing.protein >= 0 ? ing.protein : 0),
               carbs: (ing.carbs === '' || typeof ing.carbs === 'undefined') ? '' : (typeof ing.carbs === 'number' && ing.carbs >= 0 ? ing.carbs : 0),
+              fiber: parseOptNutrient(ing.fiber),
               fat: (ing.fat === '' || typeof ing.fat === 'undefined') ? '' : (typeof ing.fat === 'number' && ing.fat >= 0 ? ing.fat : 0),
+              sodium: parseOptNutrient(ing.sodium),
+              potassium: parseOptNutrient(ing.potassium),
               minServings: (ing.minServings === '' || typeof ing.minServings === 'undefined') ? '' : (typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0),
               maxServings: (ing.maxServings === '' || typeof ing.maxServings === 'undefined') ? '' : (typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5),
               quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
@@ -252,7 +261,10 @@ export const ImportExport = {
         calories: (ing.calories === '' || typeof ing.calories === 'undefined') ? 0 : Number(ing.calories),
         protein: (ing.protein === '' || typeof ing.protein === 'undefined') ? 0 : Number(ing.protein),
         carbs: (ing.carbs === '' || typeof ing.carbs === 'undefined') ? 0 : Number(ing.carbs),
+        fiber: (typeof ing.fiber === 'number' && !isNaN(ing.fiber) && ing.fiber >= 0) ? ing.fiber : null,
         fat: (ing.fat === '' || typeof ing.fat === 'undefined') ? 0 : Number(ing.fat),
+        sodium: (typeof ing.sodium === 'number' && !isNaN(ing.sodium) && ing.sodium >= 0) ? ing.sodium : null,
+        potassium: (typeof ing.potassium === 'number' && !isNaN(ing.potassium) && ing.potassium >= 0) ? ing.potassium : null,
         minServings: (ing.minServings === '' || typeof ing.minServings === 'undefined') ? 0 : (typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0),
         maxServings: (ing.maxServings === '' || typeof ing.maxServings === 'undefined') ? 5 : (typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5),
         quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
@@ -305,7 +317,10 @@ export const ImportExport = {
           calories: ing.calories,
           protein: ing.protein,
           carbs: ing.carbs,
+          fiber: (typeof ing.fiber === 'number' && !isNaN(ing.fiber) && ing.fiber >= 0) ? ing.fiber : '',
           fat: ing.fat,
+          sodium: (typeof ing.sodium === 'number' && !isNaN(ing.sodium) && ing.sodium >= 0) ? ing.sodium : '',
+          potassium: (typeof ing.potassium === 'number' && !isNaN(ing.potassium) && ing.potassium >= 0) ? ing.potassium : '',
           minServings: typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0,
           maxServings: typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5,
           quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
@@ -412,6 +427,13 @@ export const ImportExport = {
       ['calories', 'protein', 'carbs', 'fat'].forEach(k => {
         if (typeof ing[k] === 'number' && ing[k] < 0) {
           errors.push(`"${label}": "${k}" cannot be negative.`);
+        }
+      });
+      ['fiber', 'sodium', 'potassium'].forEach(k => {
+        if (typeof ing[k] !== 'undefined' && ing[k] !== null) {
+          if (typeof ing[k] !== 'number' || isNaN(ing[k]) || ing[k] < 0) {
+            errors.push(`"${label}": "${k}" must be a non-negative number or null.`);
+          }
         }
       });
       if (typeof ing.minServings !== 'undefined') {

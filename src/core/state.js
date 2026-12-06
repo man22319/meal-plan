@@ -154,9 +154,9 @@ export const DEFAULT_MEALS = [
 ];
 
 export const DEFAULT_INGREDIENTS = [
-  { id: 'ing_chicken', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
-  { id: 'ing_yuca', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fat: 0, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
-  { id: 'ing_milk', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fat: 8, minServings: 0, maxServings: 2, quantityMode: 'continuous', availability: 'normal' }
+  { id: 'ing_chicken', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fiber: '', fat: 3.6, sodium: '', potassium: '', minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
+  { id: 'ing_yuca', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fiber: '', fat: 0, sodium: '', potassium: '', minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
+  { id: 'ing_milk', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fiber: '', fat: 8, sodium: '', potassium: '', minServings: 0, maxServings: 2, quantityMode: 'continuous', availability: 'normal' }
 ];
 
 export const DEFAULT_MAX_TOTAL_ERROR = 3.0;
@@ -301,7 +301,10 @@ export function generateStateFingerprint(customState = state) {
       calories: i.calories,
       protein: i.protein,
       carbs: i.carbs,
+      fiber: i.fiber ?? '',
       fat: i.fat,
+      sodium: i.sodium ?? '',
+      potassium: i.potassium ?? '',
       minServings: i.minServings,
       maxServings: i.maxServings,
       quantityMode: i.quantityMode,

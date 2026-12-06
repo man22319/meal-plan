@@ -33,11 +33,14 @@ import {
   calculateConsumption
 } from '../core/consumption.js';
 import { formatPercent, formatDeltaJ } from '../core/formatters.js';
+import { APPRAISAL_METRICS, appraiseIngredient } from '../core/appraiser.js';
 
 
 
 const EPSILON = 0.001;
 let activeNutritionWindowDays = 7;
+const selectedAppraisalByIngId = {};
+const appraisalServingsByIngId = {};
 
 export function esc(str) {
   if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
@@ -225,7 +228,274 @@ export const UI = {
     }
   },
 
+  renderAppraisalKey() {
+    const keyEl = document.getElementById('appraisal-key');
+    if (!keyEl) return;
+
+    const intrinsicMetrics = APPRAISAL_METRICS.filter(m => m.category === 'intrinsic');
+    const servingMetrics = APPRAISAL_METRICS.filter(m => m.category === 'serving');
+
+    const renderGroup = (label, metrics) => `
+      <div class="appraisal-key-group">
+        <span class="appraisal-key-group-label">${esc(label)}</span>
+        <div class="appraisal-key-items">
+          ${metrics.map(m => `
+            <div class="appraisal-key-item">
+              <span class="appraisal-key-abbr">${esc(m.abbr)}</span>
+              <span class="appraisal-key-text"><strong>${esc(m.name)}</strong> — ${esc(m.legendDescription)}</span>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+
+    keyEl.innerHTML = `
+      <div class="appraisal-key-header">
+        <div class="appraisal-key-title-row">
+          <span class="appraisal-key-title">Appraisal Key</span>
+          <span class="appraisal-key-meta">0.00–1.00 · N/A = missing or inapplicable · Select score for math</span>
+        </div>
+        <div class="appraisal-key-note">Descriptive comparison heuristics only, not clinically validated measures of ingredient healthfulness.</div>
+      </div>
+      <div class="appraisal-key-groups">
+        ${renderGroup('Intrinsic Quality', intrinsicMetrics)}
+        ${renderGroup('Serving Contribution', servingMetrics)}
+      </div>
+    `;
+  },
+
+  _renderAppraisalPillsHtml(metrics, idx, selectedMetricId) {
+    return metrics.map(m => {
+      const isSelected = selectedMetricId === m.id;
+      return `
+        <button type="button"
+                class="appraisal-pill tier-${m.tier} ${isSelected ? 'selected' : ''}"
+                data-i="${idx}"
+                data-metric="${escAttr(m.id)}"
+                aria-expanded="${isSelected ? 'true' : 'false'}"
+                aria-label="${escAttr(m.name)}: ${escAttr(m.displayScore)}">
+          <span class="appraisal-abbr">${esc(m.abbr)}</span>
+          <span class="appraisal-val">${esc(m.displayScore)}</span>
+        </button>
+      `;
+    }).join('');
+  },
+
+  _renderAppraisalDetailInnerHtml(selectedMetric, idx) {
+    if (!selectedMetric) return '';
+    const statusText = selectedMetric.score !== null
+      ? selectedMetric.displayScore
+      : (selectedMetric.naStatus === 'inapplicable' ? 'N/A (inapplicable)' : 'N/A (missing data)');
+    return `
+      <div class="appraisal-detail-header">
+        <div class="appraisal-detail-title-wrap">
+          <span class="appraisal-detail-abbr">${esc(selectedMetric.abbr)}</span>
+          <span class="appraisal-detail-name">${esc(selectedMetric.name)}</span>
+          <span class="appraisal-detail-cat">${esc(selectedMetric.categoryLabel)}</span>
+        </div>
+        <button type="button" class="appraisal-detail-close" data-i="${idx}" aria-label="Close score details" title="Close">×</button>
+      </div>
+      <div class="appraisal-detail-grid">
+        <div class="appraisal-detail-row">
+          <span class="appraisal-detail-lbl">Score</span>
+          <span class="appraisal-detail-val">${esc(statusText)}</span>
+        </div>
+        <div class="appraisal-detail-row">
+          <span class="appraisal-detail-lbl">Measurement</span>
+          <span class="appraisal-detail-val">${esc(selectedMetric.rawDisplay)}</span>
+        </div>
+        <div class="appraisal-detail-row">
+          <span class="appraisal-detail-lbl">Units</span>
+          <span class="appraisal-detail-val appraisal-mono">${esc(selectedMetric.unit)}</span>
+        </div>
+        <div class="appraisal-detail-row">
+          <span class="appraisal-detail-lbl">Raw Formula</span>
+          <span class="appraisal-detail-val appraisal-mono">${esc(selectedMetric.rawFormula)}</span>
+        </div>
+        <div class="appraisal-detail-row">
+          <span class="appraisal-detail-lbl">Scoring Fn</span>
+          <span class="appraisal-detail-val appraisal-mono">${esc(selectedMetric.scoringFormula)}</span>
+        </div>
+        <div class="appraisal-detail-row">
+          <span class="appraisal-detail-lbl">Calculation</span>
+          <span class="appraisal-detail-val appraisal-mono">${esc(selectedMetric.scoringEvaluated)}</span>
+        </div>
+        <div class="appraisal-detail-row">
+          <span class="appraisal-detail-lbl">Parameters</span>
+          <span class="appraisal-detail-val appraisal-mono">${esc(selectedMetric.paramsDisplay)}</span>
+        </div>
+        <div class="appraisal-detail-row">
+          <span class="appraisal-detail-lbl">Direction</span>
+          <span class="appraisal-detail-val">${esc(selectedMetric.directionLabel)}</span>
+        </div>
+        <div class="appraisal-detail-row">
+          <span class="appraisal-detail-lbl">Meaning</span>
+          <span class="appraisal-detail-val">${esc(selectedMetric.explanation)}</span>
+        </div>
+      </div>
+    `;
+  },
+
+  _getIngredientAppraisalServings(ing, idx) {
+    const ingKey = ing?.id || String(idx);
+    const val = appraisalServingsByIngId[ingKey];
+    if (val === undefined || val === null) return 1;
+    return val;
+  },
+
+  _formatServingContextLabel(ing, servingsVal) {
+    const mult = typeof servingsVal === 'number' && Number.isFinite(servingsVal) && servingsVal >= 0 ? servingsVal : null;
+    const baseSize = typeof ing?.servingSize === 'number' && Number.isFinite(ing.servingSize) && ing.servingSize > 0
+      ? ing.servingSize
+      : null;
+    const unit = typeof ing?.unit === 'string' && ing.unit.trim() ? ing.unit.trim() : 'unit';
+    if (mult === null) return 'invalid';
+    if (baseSize !== null) {
+      const qty = baseSize * mult;
+      const qtyStr = Number.isInteger(qty) ? String(qty) : qty.toFixed(1);
+      return `${qtyStr} ${unit}`;
+    }
+    return `${mult} serv`;
+  },
+
+  buildIngredientAppraisalInnerHtml(ing, idx) {
+    const ingKey = ing.id || String(idx);
+    const servingsVal = UI._getIngredientAppraisalServings(ing, idx);
+    const appraisal = appraiseIngredient(ing, { servings: servingsVal });
+    const selectedMetricId = selectedAppraisalByIngId[ingKey] || null;
+    const selectedMetric = selectedMetricId
+      ? appraisal.all.find(m => m.id === selectedMetricId) || null
+      : null;
+
+    const detailHtml = selectedMetric
+      ? `<div class="appraisal-detail" role="region" aria-label="${escAttr(selectedMetric.name)} details">${UI._renderAppraisalDetailInnerHtml(selectedMetric, idx)}</div>`
+      : '<div class="appraisal-detail hidden"></div>';
+
+    const servingInputVal = servingsVal === '' ? '' : String(servingsVal);
+    const servingQtyLabel = UI._formatServingContextLabel(ing, servingsVal);
+
+    return `
+      <div class="ing-appraisal-rows">
+        <div class="ing-appraisal-group">
+          <div class="ing-appraisal-group-meta">
+            <span class="ing-appraisal-group-lbl">Intrinsic</span>
+          </div>
+          <div class="ing-appraisal-pills" data-group="intrinsic">${UI._renderAppraisalPillsHtml(appraisal.intrinsic, idx, selectedMetricId)}</div>
+        </div>
+        <div class="ing-appraisal-group">
+          <div class="ing-appraisal-group-meta">
+            <span class="ing-appraisal-group-lbl">Serving</span>
+            <div class="appraisal-servings-ctrl">
+              <input type="number"
+                     class="appraisal-servings-input"
+                     aria-label="Appraisal serving multiplier"
+                     value="${escAttr(servingInputVal)}"
+                     min="0"
+                     step="0.25"
+                     data-i="${idx}"
+                     inputmode="decimal" />
+              <span class="appraisal-servings-suffix">×</span>
+            </div>
+            <span class="appraisal-servings-qty">${esc(servingQtyLabel)}</span>
+          </div>
+          <div class="ing-appraisal-pills" data-group="serving">${UI._renderAppraisalPillsHtml(appraisal.serving, idx, selectedMetricId)}</div>
+        </div>
+      </div>
+      ${detailHtml}
+    `;
+  },
+
+  _bindAppraisalPillAndCloseEvents(wrapEl) {
+    if (!wrapEl) return;
+    wrapEl.querySelectorAll('.appraisal-pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const cardIdx = parseInt(btn.dataset.i, 10);
+        const metricId = btn.dataset.metric;
+        const ing = state.ingredients[cardIdx];
+        if (!ing) return;
+        const ingKey = ing.id || String(cardIdx);
+        if (selectedAppraisalByIngId[ingKey] === metricId) {
+          delete selectedAppraisalByIngId[ingKey];
+        } else {
+          selectedAppraisalByIngId[ingKey] = metricId;
+        }
+        UI.updateIngredientAppraisal(cardIdx);
+      });
+    });
+
+    const closeBtn = wrapEl.querySelector('.appraisal-detail-close');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', () => {
+        const cardIdx = parseInt(closeBtn.dataset.i, 10);
+        const ing = state.ingredients[cardIdx];
+        const ingKey = ing?.id || String(cardIdx);
+        delete selectedAppraisalByIngId[ingKey];
+        UI.updateIngredientAppraisal(cardIdx);
+      });
+    }
+  },
+
+  bindAppraisalCardEvents(wrapEl, _idx) {
+    if (!wrapEl) return;
+    UI._bindAppraisalPillAndCloseEvents(wrapEl);
+
+    const servingsInput = wrapEl.querySelector('.appraisal-servings-input');
+    if (servingsInput) {
+      servingsInput.addEventListener('input', function () {
+        const cardIdx = parseInt(this.dataset.i, 10);
+        const ing = state.ingredients[cardIdx];
+        if (!ing) return;
+        const ingKey = ing.id || String(cardIdx);
+        const raw = this.value.trim();
+        const parsed = raw === '' ? '' : (isNaN(parseFloat(raw)) ? '' : parseFloat(raw));
+        appraisalServingsByIngId[ingKey] = parsed;
+
+        const servingPillsEl = wrapEl.querySelector('.ing-appraisal-pills[data-group="serving"]');
+        const qtyEl = wrapEl.querySelector('.appraisal-servings-qty');
+        const detailEl = wrapEl.querySelector('.appraisal-detail');
+
+        if (servingPillsEl) {
+          const appraisal = appraiseIngredient(ing, { servings: parsed });
+          const selectedMetricId = selectedAppraisalByIngId[ingKey] || null;
+          servingPillsEl.innerHTML = UI._renderAppraisalPillsHtml(appraisal.serving, cardIdx, selectedMetricId);
+          if (qtyEl) {
+            qtyEl.textContent = UI._formatServingContextLabel(ing, parsed);
+          }
+          if (detailEl) {
+            const selectedMetric = selectedMetricId
+              ? appraisal.all.find(m => m.id === selectedMetricId) || null
+              : null;
+            if (selectedMetric) {
+              detailEl.classList.remove('hidden');
+              detailEl.setAttribute('role', 'region');
+              detailEl.setAttribute('aria-label', `${selectedMetric.name} details`);
+              detailEl.innerHTML = UI._renderAppraisalDetailInnerHtml(selectedMetric, cardIdx);
+            } else {
+              detailEl.classList.add('hidden');
+              detailEl.innerHTML = '';
+            }
+          }
+          UI._bindAppraisalPillAndCloseEvents(wrapEl);
+        } else {
+          UI.updateIngredientAppraisal(cardIdx);
+        }
+      });
+    }
+  },
+
+  updateIngredientAppraisal(idx) {
+    const container = document.getElementById('ingredient-list');
+    if (!container) return;
+    const ing = state.ingredients[idx];
+    if (!ing) return;
+    const wrap = container.querySelector(`.ing-appraisal-wrap[data-i="${idx}"]`);
+    if (!wrap) return;
+    wrap.innerHTML = UI.buildIngredientAppraisalInnerHtml(ing, idx);
+    UI.bindAppraisalCardEvents(wrap, idx);
+  },
+
   renderIngredients() {
+    UI.renderAppraisalKey();
     const container = document.getElementById('ingredient-list');
     if (!container) return;
 
@@ -298,6 +568,23 @@ export const UI = {
             <input type="number" aria-label="Fat" value="${ing.fat !== undefined && ing.fat !== null ? ing.fat : ''}" min="0" step="0.1"
                    data-i="${i}" data-f="fat" placeholder="0" inputmode="decimal" />
           </div>
+          <div class="ing-micro-header">
+            <span>Fiber (g)</span>
+            <span>Sodium (mg)</span>
+            <span>Potassium (mg)</span>
+          </div>
+          <div class="ing-micro-inputs">
+            <input type="number" aria-label="Dietary Fiber (g)" value="${ing.fiber !== undefined && ing.fiber !== null ? ing.fiber : ''}" min="0" step="0.1"
+                   data-i="${i}" data-f="fiber" placeholder="—" inputmode="decimal" />
+            <input type="number" aria-label="Sodium (mg)" value="${ing.sodium !== undefined && ing.sodium !== null ? ing.sodium : ''}" min="0" step="1"
+                   data-i="${i}" data-f="sodium" placeholder="—" inputmode="decimal" />
+            <input type="number" aria-label="Potassium (mg)" value="${ing.potassium !== undefined && ing.potassium !== null ? ing.potassium : ''}" min="0" step="1"
+                   data-i="${i}" data-f="potassium" placeholder="—" inputmode="decimal" />
+          </div>
+        </div>
+
+        <div class="ing-appraisal-wrap" data-i="${i}">
+          ${UI.buildIngredientAppraisalInnerHtml(ing, i)}
         </div>
 
         <div class="ing-grid ing-bounds-grid">
@@ -361,19 +648,30 @@ export const UI = {
     container.querySelectorAll('input, select').forEach(input => {
       const eventName = input.tagName === 'SELECT' ? 'change' : 'input';
       input.addEventListener(eventName, function () {
-        const idx = parseInt(this.dataset.i, 10);
         const field = this.dataset.f;
+        if (!field) return;
+        const idx = parseInt(this.dataset.i, 10);
         if (field === 'name' || field === 'unit') {
           state.ingredients[idx][field] = this.value;
           if (field === 'name') {
             UI.filterIngredients();
+          } else {
+            UI.updateIngredientAppraisal(idx);
           }
         } else {
           const val = this.value.trim();
           state.ingredients[idx][field] = val === '' ? '' : (isNaN(parseFloat(val)) ? '' : parseFloat(val));
+          if (['servingSize', 'calories', 'protein', 'carbs', 'fiber', 'fat', 'sodium', 'potassium'].includes(field)) {
+            UI.updateIngredientAppraisal(idx);
+          }
         }
         Persistence.save();
       });
+    });
+
+    container.querySelectorAll('.ing-appraisal-wrap').forEach(wrap => {
+      const idx = parseInt(wrap.dataset.i, 10);
+      UI.bindAppraisalCardEvents(wrap, idx);
     });
 
     container.querySelectorAll('.segmented-btn[data-mode]').forEach(btn => {
@@ -401,6 +699,12 @@ export const UI = {
         const delIdx = parseInt(this.dataset.del, 10);
         const removed = state.ingredients.splice(delIdx, 1)[0];
         if (removed) {
+          if (removed.id && selectedAppraisalByIngId[removed.id]) {
+            delete selectedAppraisalByIngId[removed.id];
+          }
+          if (removed.id && appraisalServingsByIngId[removed.id] !== undefined) {
+            delete appraisalServingsByIngId[removed.id];
+          }
           const matchKey = (key) =>
             (removed.id && key.endsWith(`_${removed.id}`)) ||
             (removed.name && key.endsWith(`_${removed.name}`));
@@ -437,7 +741,10 @@ export const UI = {
       calories: '',
       protein: '',
       carbs: '',
+      fiber: '',
       fat: '',
+      sodium: '',
+      potassium: '',
       minServings: '',
       maxServings: '',
       quantityMode: 'continuous',

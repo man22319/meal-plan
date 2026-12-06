@@ -99,6 +99,16 @@ export const Validation = {
           errors.push(`"${label}": ${k} cannot be negative.`);
         }
       });
+      ['fiber', 'sodium', 'potassium'].forEach(k => {
+        const val = ing[k];
+        if (val !== undefined && val !== null && val !== '') {
+          if (typeof val !== 'number' || isNaN(val)) {
+            errors.push(`"${label}": ${k} must be a number.`);
+          } else if (val < 0) {
+            errors.push(`"${label}": ${k} cannot be negative.`);
+          }
+        }
+      });
       if (typeof minServings !== 'undefined' && (typeof minServings !== 'number' || isNaN(minServings) || minServings < 0)) {
         errors.push(`"${label}": min servings cannot be negative.`);
       }
