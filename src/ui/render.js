@@ -25,6 +25,10 @@ import {
   aggregateCustomFoods,
   detectInfeasibleDimensions,
   resolveMeal,
+  getUnassignedCustomFoods,
+  summarizeCustomFoodTotals,
+  combineNutrientTotals,
+  resolveMealTotals,
   UNIT_OPTIONS,
   validateCustomFood
 } from '../core/customFoods.js';
@@ -34,6 +38,13 @@ import {
 } from '../core/consumption.js';
 import { formatPercent, formatDeltaJ } from '../core/formatters.js';
 import { APPRAISAL_METRICS, appraiseIngredient } from '../core/appraiser.js';
+import {
+  ADDITIONAL_NUTRIENTS,
+  parseOptionalNutrient,
+  scaleNutrientByQuantity,
+  aggregateNutrientFields,
+  formatCleanNutrient
+} from '../core/nutrients.js';
 
 
 
@@ -574,11 +585,11 @@ export const UI = {
             <span>Potassium (mg)</span>
           </div>
           <div class="ing-micro-inputs">
-            <input type="number" aria-label="Dietary Fiber (g)" value="${ing.fiber !== undefined && ing.fiber !== null ? ing.fiber : ''}" min="0" step="0.1"
+            <input type="number" aria-label="Dietary Fiber (g)" class="${typeof ing.fiber === 'number' && ing.fiber < 0 ? 'input-error' : ''}" value="${ing.fiber !== undefined && ing.fiber !== null ? ing.fiber : ''}" min="0" step="any"
                    data-i="${i}" data-f="fiber" placeholder="—" inputmode="decimal" />
-            <input type="number" aria-label="Sodium (mg)" value="${ing.sodium !== undefined && ing.sodium !== null ? ing.sodium : ''}" min="0" step="1"
+            <input type="number" aria-label="Sodium (mg)" class="${typeof ing.sodium === 'number' && ing.sodium < 0 ? 'input-error' : ''}" value="${ing.sodium !== undefined && ing.sodium !== null ? ing.sodium : ''}" min="0" step="any"
                    data-i="${i}" data-f="sodium" placeholder="—" inputmode="decimal" />
-            <input type="number" aria-label="Potassium (mg)" value="${ing.potassium !== undefined && ing.potassium !== null ? ing.potassium : ''}" min="0" step="1"
+            <input type="number" aria-label="Potassium (mg)" class="${typeof ing.potassium === 'number' && ing.potassium < 0 ? 'input-error' : ''}" value="${ing.potassium !== undefined && ing.potassium !== null ? ing.potassium : ''}" min="0" step="any"
                    data-i="${i}" data-f="potassium" placeholder="—" inputmode="decimal" />
           </div>
         </div>
@@ -660,7 +671,16 @@ export const UI = {
           }
         } else {
           const val = this.value.trim();
-          state.ingredients[idx][field] = val === '' ? '' : (isNaN(parseFloat(val)) ? '' : parseFloat(val));
+          if (val === '') {
+            state.ingredients[idx][field] = '';
+            this.classList?.remove('input-error');
+          } else {
+            const parsed = Number(val);
+            const isPositiveField = field === 'servingSize' || field === 'maxServings';
+            const isInvalid = !Number.isFinite(parsed) || (isPositiveField ? parsed <= 0 : parsed < 0);
+            this.classList?.toggle('input-error', isInvalid);
+            state.ingredients[idx][field] = Number.isFinite(parsed) ? parsed : val;
+          }
           if (['servingSize', 'calories', 'protein', 'carbs', 'fiber', 'fat', 'sodium', 'potassium'].includes(field)) {
             UI.updateIngredientAppraisal(idx);
           }
@@ -876,6 +896,20 @@ export const UI = {
       const carbStr = cf.carbs !== null ? `${isEstCarb ? '~' : ''}${cf.carbs}C` : '—C';
       const fatStr = cf.fat !== null ? `${isEstFat ? '~' : ''}${cf.fat}F` : '—F';
 
+      const fibVal = parseOptionalNutrient(cf.fiber);
+      const sodVal = parseOptionalNutrient(cf.sodium);
+      const potVal = parseOptionalNutrient(cf.potassium);
+      const hasMicros = fibVal !== null || sodVal !== null || potVal !== null;
+      const microRowHtml = hasMicros
+        ? `<div class="custom-food-micros">
+            <span>Fib: ${fibVal !== null ? `${formatCleanNutrient(fibVal)}g` : '—'}</span>
+            <span class="cf-sep">|</span>
+            <span>Na: ${sodVal !== null ? `${formatCleanNutrient(sodVal)}mg` : '—'}</span>
+            <span class="cf-sep">|</span>
+            <span>K: ${potVal !== null ? `${formatCleanNutrient(potVal)}mg` : '—'}</span>
+          </div>`
+        : '';
+
       // Confidence badge text
       const hasEstimated = isEstCal || isEstPro || isEstCarb || isEstFat;
       let confLabel = 'Known';
@@ -903,6 +937,7 @@ export const UI = {
             <span class="cf-sep">|</span>
             <span>${fatStr}</span>
           </div>
+          ${microRowHtml}
           <div class="custom-food-entry-bottom">
             <span class="custom-food-confidence-badge ${hasEstimated ? 'has-estimated' : ''}">${confLabel}</span>
             <div class="custom-food-entry-actions">
@@ -939,10 +974,18 @@ export const UI = {
       const proStr = `${agg.protein.hasUnknown ? '—' : (Math.round(agg.protein.known * 10) / 10).toString()}P`;
       const carbStr = `${agg.carbs.hasUnknown ? '—' : (Math.round(agg.carbs.known * 10) / 10).toString()}C`;
       const fatStr = `${agg.fat.hasUnknown ? '—' : (Math.round(agg.fat.known * 10) / 10).toString()}F`;
+      const fmtMicroTotal = (bucket, unit, lbl) => {
+        if (!bucket.hasKnown) return `${lbl}: —`;
+        return `${lbl}: ${bucket.hasUnknown ? '≥' : ''}${formatCleanNutrient(bucket.known)}${unit}`;
+      };
+      const hasAnyMicroInfo = agg.fiber.hasKnown || agg.sodium.hasKnown || agg.potassium.hasKnown;
+      const microTotalsStr = hasAnyMicroInfo
+        ? ` | ${fmtMicroTotal(agg.fiber, 'g', 'Fib')} | ${fmtMicroTotal(agg.sodium, 'mg', 'Na')} | ${fmtMicroTotal(agg.potassium, 'mg', 'K')}`
+        : '';
 
       totalsContainer.innerHTML = `
         <span class="cf-totals-label">Custom Food Total</span>
-        <span class="cf-totals-values">${calStr} | ${proStr} | ${carbStr} | ${fatStr}</span>
+        <span class="cf-totals-values">${calStr} | ${proStr} | ${carbStr} | ${fatStr}${microTotalsStr}</span>
       `;
       totalsContainer.classList.remove('hidden');
     }
@@ -965,6 +1008,9 @@ export const UI = {
     const proVal = isEdit && food.protein !== null ? food.protein : '';
     const carbVal = isEdit && food.carbs !== null ? food.carbs : '';
     const fatVal = isEdit && food.fat !== null ? food.fat : '';
+    const fibVal = isEdit && food.fiber !== null && food.fiber !== undefined ? food.fiber : '';
+    const sodVal = isEdit && food.sodium !== null && food.sodium !== undefined ? food.sodium : '';
+    const potVal = isEdit && food.potassium !== null && food.potassium !== undefined ? food.potassium : '';
 
     const rangeCal = isEdit && food.ranges?.calories ? food.ranges.calories : null;
     const rangePro = isEdit && food.ranges?.protein ? food.ranges.protein : null;
@@ -1071,6 +1117,21 @@ export const UI = {
         </div>
       </div>
 
+      <div class="cf-micros-grid">
+        <div class="cf-macro-col">
+          <label for="cf-macro-fiber">Fiber (g)</label>
+          <input type="number" id="cf-macro-fiber" class="cf-input-num" min="0" step="any" placeholder="—" value="${fibVal}" inputmode="decimal" />
+        </div>
+        <div class="cf-macro-col">
+          <label for="cf-macro-sodium">Sodium (mg)</label>
+          <input type="number" id="cf-macro-sodium" class="cf-input-num" min="0" step="any" placeholder="—" value="${sodVal}" inputmode="decimal" />
+        </div>
+        <div class="cf-macro-col">
+          <label for="cf-macro-potassium">Potassium (mg)</label>
+          <input type="number" id="cf-macro-potassium" class="cf-input-num" min="0" step="any" placeholder="—" value="${potVal}" inputmode="decimal" />
+        </div>
+      </div>
+
       <div class="cf-form-field">
         <label for="cf-select-meal">Meal</label>
         <select id="cf-select-meal" class="cf-select">
@@ -1128,14 +1189,17 @@ export const UI = {
       const parseMacro = (id) => {
         const v = document.getElementById(id)?.value?.trim();
         if (!v && v !== '0') return null;
-        const n = parseFloat(v);
-        return isNaN(n) ? null : Math.max(0, n);
+        const n = Number(v);
+        return Number.isFinite(n) ? n : NaN;
       };
 
       const cal = parseMacro('cf-macro-cal');
       const pro = parseMacro('cf-macro-pro');
       const carb = parseMacro('cf-macro-carb');
       const fat = parseMacro('cf-macro-fat');
+      const fib = parseMacro('cf-macro-fiber');
+      const sod = parseMacro('cf-macro-sodium');
+      const pot = parseMacro('cf-macro-potassium');
 
       const getConf = (macro) => {
         const toggle = wrap.querySelector(`.cf-conf-toggle[data-macro="${macro}"]`);
@@ -1170,18 +1234,27 @@ export const UI = {
         calories: cal,
         protein: pro,
         carbs: carb,
+        fiber: fib,
         fat,
+        sodium: sod,
+        potassium: pot,
         confidence: {
           calories: cal === null ? 'unknown' : getConf('calories'),
           protein: pro === null ? 'unknown' : getConf('protein'),
           carbs: carb === null ? 'unknown' : getConf('carbs'),
-          fat: fat === null ? 'unknown' : getConf('fat')
+          fiber: fib === null ? 'unknown' : 'known',
+          fat: fat === null ? 'unknown' : getConf('fat'),
+          sodium: sod === null ? 'unknown' : 'known',
+          potassium: pot === null ? 'unknown' : 'known'
         },
         ranges: {
           calories: parseRange('calories', 'cf-range-min-cal', 'cf-range-max-cal'),
           protein: parseRange('protein', 'cf-range-min-pro', 'cf-range-max-pro'),
           carbs: parseRange('carbs', 'cf-range-min-carb', 'cf-range-max-carb'),
-          fat: parseRange('fat', 'cf-range-min-fat', 'cf-range-max-fat')
+          fiber: null,
+          fat: parseRange('fat', 'cf-range-min-fat', 'cf-range-max-fat'),
+          sodium: null,
+          potassium: null
         },
         meal
       };
@@ -1306,6 +1379,9 @@ export const UI = {
     const pro = (Number(ing.protein) || 0) * servings;
     const carb = (Number(ing.carbs) || 0) * servings;
     const fat = (Number(ing.fat) || 0) * servings;
+    const fib = scaleNutrientByQuantity(ing.fiber, numAmount, ingServingSize || 100);
+    const sod = scaleNutrientByQuantity(ing.sodium, numAmount, ingServingSize || 100);
+    const pot = scaleNutrientByQuantity(ing.potassium, numAmount, ingServingSize || 100);
 
     previewEl.classList.remove('hidden');
     previewEl.innerHTML = `
@@ -1323,6 +1399,12 @@ export const UI = {
         <span>Carbs: <span class="p-val">${carb.toFixed(1)}g</span></span>
         <span class="p-sep">|</span>
         <span>Fat: <span class="p-val">${fat.toFixed(1)}g</span></span>
+        <span class="p-sep">|</span>
+        <span>Fiber: <span class="p-val">${fib !== null ? `${formatCleanNutrient(fib)}g` : '—'}</span></span>
+        <span class="p-sep">|</span>
+        <span>Sodium: <span class="p-val">${sod !== null ? `${formatCleanNutrient(sod)}mg` : '—'}</span></span>
+        <span class="p-sep">|</span>
+        <span>Potassium: <span class="p-val">${pot !== null ? `${formatCleanNutrient(pot)}mg` : '—'}</span></span>
       </div>
     `;
   },
@@ -1565,10 +1647,13 @@ export const UI = {
     const cardsEl = document.getElementById('meal-result-cards');
     if (cardsEl) {
       cardsEl.innerHTML = r.mealResults.map((meal, mealIdx) => {
-        const assignedCustom = (state.customFoods || []).filter(cf => {
-          const resolved = resolveMeal(cf.meal, state.meals);
-          return resolved && (resolved.id === meal.id || resolved.name === meal.name);
-        });
+        const mealResolved = resolveMealTotals(meal, state.customFoods, state.meals);
+        const assignedCustom = mealResolved.assignedCustom;
+        const mealTotals = mealResolved.combinedTotals;
+        const mealOpt = mealResolved.optimizedTotals;
+        const mealCf = mealResolved.customFoodTotals;
+        const mealTarget = mealResolved.targetCalories ?? meal.targetCalories ?? 0;
+        const mealRemTarget = mealResolved.remainingTargetCalories;
         const hasCustom = assignedCustom.length > 0;
 
         const optGroupHeader = hasCustom ? '<div class="result-group-header">OPTIMIZED</div>' : '';
@@ -1650,6 +1735,12 @@ export const UI = {
             const proStr = cf.protein !== null ? `${isEstPro ? '~' : ''}${cf.protein}P` : '—P';
             const carbStr = cf.carbs !== null ? `${isEstCarb ? '~' : ''}${cf.carbs}C` : '—C';
             const fatStr = cf.fat !== null ? `${isEstFat ? '~' : ''}${cf.fat}F` : '—F';
+            const cfFib = parseOptionalNutrient(cf.fiber);
+            const cfSod = parseOptionalNutrient(cf.sodium);
+            const cfPot = parseOptionalNutrient(cf.potassium);
+            const cfMicroStr = (cfFib !== null || cfSod !== null || cfPot !== null)
+              ? ` · Fib ${cfFib !== null ? `${formatCleanNutrient(cfFib)}g` : '—'} / Na ${cfSod !== null ? `${formatCleanNutrient(cfSod)}mg` : '—'} / K ${cfPot !== null ? `${formatCleanNutrient(cfPot)}mg` : '—'}`
+              : '';
 
             return `
               <div class="result-ingredient-row is-custom-consumed">
@@ -1662,13 +1753,57 @@ export const UI = {
                     <span class="result-ingredient-qty">${calStr}</span>
                     <span class="custom-badge">CUSTOM</span>
                   </div>
-                  <span class="result-servings">${proStr} / ${carbStr} / ${fatStr}</span>
+                  <span class="result-servings">${proStr} / ${carbStr} / ${fatStr}${cfMicroStr}</span>
                 </div>
               </div>
             `;
           }).join('');
 
           customGroupHTML = `<div class="result-group-header">CONSUMED</div>${customRows}`;
+        }
+
+        const fmtMealCal = (val, isUnknown) => {
+          if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
+            return '<span class="dim-dash">—</span>';
+          }
+          const prefix = isUnknown ? '≥' : '';
+          return `${prefix}${Math.round(val)}`;
+        };
+
+        const fmtMealMacro = (val, isUnknown) => {
+          if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
+            return '<span class="dim-dash">—</span>';
+          }
+          const prefix = isUnknown ? '≥' : '';
+          return `${prefix}${val.toFixed(1)}<span class="unit">g</span>`;
+        };
+
+        const fmtMealMicro = (val, unit, isUnknown) => {
+          if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
+            return '<span class="dim-dash">—</span>';
+          }
+          const prefix = isUnknown ? '≥' : '';
+          return `${prefix}${formatCleanNutrient(val, { decimals: 1 })}<span class="unit">${unit}</span>`;
+        };
+
+        const mealHasPartialData = Boolean(
+          mealTotals.caloriesUnknown ||
+          mealTotals.proteinUnknown ||
+          mealTotals.carbsUnknown ||
+          mealTotals.fatUnknown ||
+          mealTotals.fiberUnknown ||
+          mealTotals.sodiumUnknown ||
+          mealTotals.potassiumUnknown
+        );
+
+        let mealScopeBreakdownHtml = '';
+        if (hasCustom) {
+          const cfCalSub = mealCf.caloriesUnknown
+            ? (mealCf.caloriesHasKnown && mealCf.calories > 0 ? `≥${Math.round(mealCf.calories)}` : '—')
+            : `${Math.round(mealCf.calories)}`;
+          const optCalSub = typeof mealOpt.calories === 'number' ? Math.round(mealOpt.calories) : 0;
+          const remTargetSub = typeof mealRemTarget === 'number' ? Math.round(mealRemTarget) : 0;
+          mealScopeBreakdownHtml = `<div class="result-planned-sub result-meal-scope-breakdown">Optimized: ${optCalSub} / ${remTargetSub} kcal · Custom: ${cfCalSub} kcal</div>`;
         }
 
         return `
@@ -1678,9 +1813,10 @@ export const UI = {
               <span class="result-meal-pct">${meal.pct}%</span>
             </div>
             <div class="result-meal-calories">
-              <span class="result-cal-actual">${Math.round(meal.calories)}</span>
-              <span class="result-cal-target">/ ${Math.round(meal.targetCalories)} kcal</span>
+              <span class="result-cal-actual">${fmtMealCal(mealTotals.calories, mealTotals.caloriesUnknown)}</span>
+              <span class="result-cal-target">/ ${Math.round(mealTarget)} kcal</span>
             </div>
+            ${mealScopeBreakdownHtml}
             <div class="result-ingredients-list">
               ${optGroupHeader}
               ${itemsHTML}
@@ -1689,17 +1825,33 @@ export const UI = {
             <div class="result-meal-macros">
               <span class="result-macro-item">
                 <span class="lbl">P</span>
-                <span class="val">${meal.protein.toFixed(1)}<span class="unit">g</span></span>
+                <span class="val">${fmtMealMacro(mealTotals.protein, mealTotals.proteinUnknown)}</span>
               </span>
               <span class="result-macro-divider"></span>
               <span class="result-macro-item">
                 <span class="lbl">C</span>
-                <span class="val">${meal.carbs.toFixed(1)}<span class="unit">g</span></span>
+                <span class="val">${fmtMealMacro(mealTotals.carbs, mealTotals.carbsUnknown)}</span>
               </span>
               <span class="result-macro-divider"></span>
               <span class="result-macro-item">
                 <span class="lbl">F</span>
-                <span class="val">${meal.fat.toFixed(1)}<span class="unit">g</span></span>
+                <span class="val">${fmtMealMacro(mealTotals.fat, mealTotals.fatUnknown)}</span>
+              </span>
+            </div>
+            <div class="result-meal-micros"${mealHasPartialData ? ' title="Contains ingredients with missing data"' : ''}>
+              <span class="result-micro-item">
+                <span class="lbl">Fib</span>
+                <span class="val">${fmtMealMicro(mealTotals.fiber, 'g', mealTotals.fiberUnknown)}</span>
+              </span>
+              <span class="result-macro-divider"></span>
+              <span class="result-micro-item">
+                <span class="lbl">Na</span>
+                <span class="val">${fmtMealMicro(mealTotals.sodium, 'mg', mealTotals.sodiumUnknown)}</span>
+              </span>
+              <span class="result-macro-divider"></span>
+              <span class="result-micro-item">
+                <span class="lbl">K</span>
+                <span class="val">${fmtMealMicro(mealTotals.potassium, 'mg', mealTotals.potassiumUnknown)}</span>
               </span>
             </div>
           </div>
@@ -1762,15 +1914,10 @@ export const UI = {
     // ── Unassigned Custom Foods Result Card ──
     const unassignedEl = document.getElementById('unassigned-custom-cards');
     if (unassignedEl) {
-      const unassigned = (state.customFoods || []).filter(cf => !resolveMeal(cf.meal, state.meals));
+      const unassigned = getUnassignedCustomFoods(state.customFoods, state.meals);
       if (unassigned.length > 0) {
-        let unassignedCal = 0, unassignedPro = 0, unassignedCarb = 0, unassignedFat = 0;
+        const unassignedTotals = summarizeCustomFoodTotals(unassigned, { meals: state.meals });
         const unassignedRows = unassigned.map(cf => {
-          if (cf.calories !== null) unassignedCal += cf.calories;
-          if (cf.protein !== null) unassignedPro += cf.protein;
-          if (cf.carbs !== null) unassignedCarb += cf.carbs;
-          if (cf.fat !== null) unassignedFat += cf.fat;
-
           const isEstCal = cf.confidence?.calories === 'estimated';
           const isEstPro = cf.confidence?.protein === 'estimated';
           const isEstCarb = cf.confidence?.carbs === 'estimated';
@@ -1798,6 +1945,26 @@ export const UI = {
           `;
         }).join('');
 
+        const fmtUnassignedCal = (val, isUnknown, hasKnown) => {
+          if (!hasKnown || val === null || typeof val !== 'number' || !Number.isFinite(val)) {
+            return '<span class="dim-dash">—</span>';
+          }
+          return `${isUnknown ? '≥' : ''}${Math.round(val)}`;
+        };
+        const fmtUnassignedMacro = (val, isUnknown, hasKnown) => {
+          if (!hasKnown || val === null || typeof val !== 'number' || !Number.isFinite(val)) {
+            return '<span class="dim-dash">—</span>';
+          }
+          return `${isUnknown ? '≥' : ''}${val.toFixed(1)}<span class="unit">g</span>`;
+        };
+        const fmtUnassignedMicro = (val, unit, isUnknown) => {
+          if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
+            return '<span class="dim-dash">—</span>';
+          }
+          const prefix = isUnknown ? '≥' : '';
+          return `${prefix}${formatCleanNutrient(val, { decimals: 1 })}<span class="unit">${unit}</span>`;
+        };
+
         unassignedEl.innerHTML = `
           <div class="result-card">
             <div class="result-card-header">
@@ -1805,7 +1972,7 @@ export const UI = {
               <span class="result-meal-pct">${unassigned.length} item${unassigned.length > 1 ? 's' : ''}</span>
             </div>
             <div class="result-meal-calories">
-              <span class="result-cal-actual">${Math.round(unassignedCal)}</span>
+              <span class="result-cal-actual">${fmtUnassignedCal(unassignedTotals.calories, unassignedTotals.caloriesUnknown, unassignedTotals.caloriesHasKnown)}</span>
               <span class="result-cal-target">kcal</span>
             </div>
             <div class="result-ingredients-list">
@@ -1815,17 +1982,33 @@ export const UI = {
             <div class="result-meal-macros">
               <span class="result-macro-item">
                 <span class="lbl">P</span>
-                <span class="val">${unassignedPro.toFixed(1)}<span class="unit">g</span></span>
+                <span class="val">${fmtUnassignedMacro(unassignedTotals.protein, unassignedTotals.proteinUnknown, unassignedTotals.proteinHasKnown)}</span>
               </span>
               <span class="result-macro-divider"></span>
               <span class="result-macro-item">
                 <span class="lbl">C</span>
-                <span class="val">${unassignedCarb.toFixed(1)}<span class="unit">g</span></span>
+                <span class="val">${fmtUnassignedMacro(unassignedTotals.carbs, unassignedTotals.carbsUnknown, unassignedTotals.carbsHasKnown)}</span>
               </span>
               <span class="result-macro-divider"></span>
               <span class="result-macro-item">
                 <span class="lbl">F</span>
-                <span class="val">${unassignedFat.toFixed(1)}<span class="unit">g</span></span>
+                <span class="val">${fmtUnassignedMacro(unassignedTotals.fat, unassignedTotals.fatUnknown, unassignedTotals.fatHasKnown)}</span>
+              </span>
+            </div>
+            <div class="result-meal-micros">
+              <span class="result-micro-item">
+                <span class="lbl">Fib</span>
+                <span class="val">${fmtUnassignedMicro(unassignedTotals.fiber, 'g', unassignedTotals.fiberUnknown)}</span>
+              </span>
+              <span class="result-macro-divider"></span>
+              <span class="result-micro-item">
+                <span class="lbl">Na</span>
+                <span class="val">${fmtUnassignedMicro(unassignedTotals.sodium, 'mg', unassignedTotals.sodiumUnknown)}</span>
+              </span>
+              <span class="result-macro-divider"></span>
+              <span class="result-micro-item">
+                <span class="lbl">K</span>
+                <span class="val">${fmtUnassignedMicro(unassignedTotals.potassium, 'mg', unassignedTotals.potassiumUnknown)}</span>
               </span>
             </div>
           </div>
@@ -1839,8 +2022,27 @@ export const UI = {
     UI.renderConsumptionCard();
 
     // Consolidated Daily Summary + Deviation
-    const effectiveTotals = r.combinedTotals || r.totals;
-    const effectiveDeviations = r.combinedDeviations || r.deviations;
+    const hasCanonicalMeals = Boolean(r.mealResults?.some(m => m.optimizedTotals));
+    let effectiveTotals = r.combinedTotals || r.totals;
+    let effectiveDeviations = r.combinedDeviations || r.deviations;
+    let effectiveCfTotals = r.customFoodTotals;
+
+    if (hasCanonicalMeals && Array.isArray(state.customFoods) && r.totals) {
+      const optItemsCount = r.mealResults.reduce((sum, m) => sum + (m.items?.length || 0), 0);
+      effectiveCfTotals = summarizeCustomFoodTotals(state.customFoods, { meals: state.meals });
+      effectiveTotals = combineNutrientTotals(r.totals, effectiveCfTotals, optItemsCount, state.customFoods.length);
+      effectiveDeviations = {};
+      ['calories', 'protein', 'carbs', 'fat'].forEach(k => {
+        const val = effectiveTotals[k];
+        if (typeof val !== 'number' || !Number.isFinite(val)) {
+          effectiveDeviations[k] = { absolute: 0, percentage: 0 };
+        } else {
+          const absDev = val - (state.targets[k] || 0);
+          const pctDev = state.targets[k] > 0 ? (absDev / state.targets[k]) * 100 : 0;
+          effectiveDeviations[k] = { absolute: absDev, percentage: pctDev };
+        }
+      });
+    }
 
     const macroLabels = [
       { key: 'calories', label: 'Calories', unit: 'kcal', round: true },
@@ -1850,7 +2052,12 @@ export const UI = {
     ];
 
     const summaryRows = macroLabels.map(m => {
-      const actual = m.round ? Math.round(effectiveTotals[m.key]) : effectiveTotals[m.key].toFixed(1);
+      const rawVal = effectiveTotals[m.key];
+      const hasNumeric = typeof rawVal === 'number' && Number.isFinite(rawVal);
+      const isUnknown = Boolean(effectiveTotals[`${m.key}Unknown`]);
+      const actual = hasNumeric
+        ? `${isUnknown ? '≥' : ''}${m.round ? Math.round(rawVal) : rawVal.toFixed(1)}`
+        : '—';
       const target = state.targets[m.key];
       const dev = effectiveDeviations[m.key] || { absolute: 0, percentage: 0 };
       const absVal = m.round ? Math.abs(Math.round(dev.absolute)) : Math.abs(dev.absolute).toFixed(1);
@@ -1858,7 +2065,9 @@ export const UI = {
       const isZero = Math.abs(dev.absolute) < (m.round ? 1 : 0.05);
       const cls = isZero ? 'deviation-zero' : 'deviation-error';
       const pctFormatted = isZero ? '0.0%' : formatPercent(dev.percentage, 1, true);
-      const devFormatted = isZero ? `0${m.unit} (0.0%)` : `${sign}${absVal}${m.unit} (${pctFormatted})`;
+      const devFormatted = !hasNumeric
+        ? '—'
+        : (isZero ? `0${m.unit} (0.0%)` : `${sign}${absVal}${m.unit} (${pctFormatted})`);
 
       return `
         <div class="consolidated-row">
@@ -1868,6 +2077,37 @@ export const UI = {
             <span class="macro-target">/ ${target}${m.unit}</span>
             <span class="macro-slash">/</span>
             <span class="macro-dev ${cls}">${devFormatted}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const microSummaryDefs = [
+      { key: 'fiber', label: 'Dietary Fiber', unit: 'g' },
+      { key: 'sodium', label: 'Sodium', unit: 'mg' },
+      { key: 'potassium', label: 'Potassium', unit: 'mg' }
+    ];
+
+    const microSummaryRows = microSummaryDefs.map(m => {
+      const rawVal = effectiveTotals[m.key];
+      const isUnknown = Boolean(effectiveTotals[`${m.key}Unknown`]);
+      const hasNumeric = typeof rawVal === 'number' && Number.isFinite(rawVal);
+      const valHtml = hasNumeric
+        ? `${isUnknown ? '≥' : ''}${formatCleanNutrient(rawVal, { decimals: 1 })} ${m.unit}`
+        : '—';
+      const statusHtml = !hasNumeric
+        ? '<span class="macro-target">no data</span>'
+        : (isUnknown
+          ? '<span class="macro-target micro-partial-tag" title="Contains ingredients with missing data">partial</span>'
+          : '<span class="macro-target">complete</span>');
+
+      return `
+        <div class="consolidated-row consolidated-micro-row">
+          <span class="macro-name">${m.label}</span>
+          <div class="macro-values">
+            <span class="macro-actual">${valHtml}</span>
+            <span class="macro-slash">·</span>
+            ${statusHtml}
           </div>
         </div>
       `;
@@ -1895,11 +2135,26 @@ export const UI = {
         : '';
 
       let breakdownBoxHTML = '';
-      if (state.customFoods && state.customFoods.length > 0 && r.customFoodTotals) {
-        const cf = r.customFoodTotals;
+      if (state.customFoods && state.customFoods.length > 0 && effectiveCfTotals) {
+        const cf = effectiveCfTotals;
+        const calStr = cf.caloriesUnknown
+          ? (cf.caloriesHasKnown && cf.calories > 0 ? `≥${Math.round(cf.calories)} kcal` : '—')
+          : `${Math.round(cf.calories)} kcal`;
         const pStr = cf.proteinUnknown ? '—' : `${cf.protein.toFixed(1)}g`;
         const cStr = cf.carbsUnknown ? '—' : `${cf.carbs.toFixed(1)}g`;
         const fStr = cf.fatUnknown ? '—' : `${cf.fat.toFixed(1)}g`;
+        const totCalStr = typeof effectiveTotals.calories === 'number'
+          ? `${effectiveTotals.caloriesUnknown ? '≥' : ''}${Math.round(effectiveTotals.calories)} kcal`
+          : '—';
+        const totPStr = typeof effectiveTotals.protein === 'number'
+          ? `${effectiveTotals.proteinUnknown ? '≥' : ''}${effectiveTotals.protein.toFixed(1)}P`
+          : '—P';
+        const totCStr = typeof effectiveTotals.carbs === 'number'
+          ? `${effectiveTotals.carbsUnknown ? '≥' : ''}${effectiveTotals.carbs.toFixed(1)}C`
+          : '—C';
+        const totFStr = typeof effectiveTotals.fat === 'number'
+          ? `${effectiveTotals.fatUnknown ? '≥' : ''}${effectiveTotals.fat.toFixed(1)}F`
+          : '—F';
 
         breakdownBoxHTML = `
           <div class="summary-breakdown-box">
@@ -1909,7 +2164,7 @@ export const UI = {
             </div>
             <div class="summary-breakdown-row">
               <span class="summary-breakdown-lbl">CUSTOM FOODS</span>
-              <span>${Math.round(cf.calories)} kcal | ${pStr}P | ${cStr}C | ${fStr}F</span>
+              <span>${calStr} | ${pStr}P | ${cStr}C | ${fStr}F</span>
             </div>
             <div class="summary-breakdown-row">
               <span class="summary-breakdown-lbl">OPTIMIZED FOODS</span>
@@ -1917,7 +2172,7 @@ export const UI = {
             </div>
             <div class="summary-breakdown-row is-total">
               <span class="summary-breakdown-lbl">TOTAL</span>
-              <span>${Math.round(effectiveTotals.calories)} kcal | ${effectiveTotals.protein.toFixed(1)}P | ${effectiveTotals.carbs.toFixed(1)}C | ${effectiveTotals.fat.toFixed(1)}F</span>
+              <span>${totCalStr} | ${totPStr} | ${totCStr} | ${totFStr}</span>
             </div>
           </div>
         `;
@@ -1932,6 +2187,7 @@ export const UI = {
           ${breakdownBoxHTML}
           <div class="consolidated-summary-list">
             ${summaryRows}
+            ${microSummaryRows}
           </div>
           <div class="summary-actions">
             <button type="button" class="btn btn-sm ${isSnapshotted ? 'btn-update-snapshot' : 'btn-snapshot'}" id="snapshot-intake-btn">
@@ -2066,6 +2322,26 @@ export const UI = {
       `;
     }).join('');
 
+    const formatBannerMicros = (totalsObj) => {
+      const fmtOne = (k, u, lbl) => {
+        const v = totalsObj[k];
+        const unk = Boolean(totalsObj[`${k}Unknown`]);
+        if (v === null || v === undefined || typeof v !== 'number' || !Number.isFinite(v)) {
+          return `${lbl}: —`;
+        }
+        return `${lbl}: ${unk ? '≥' : ''}${formatCleanNutrient(v, { decimals: 1 })}${u}`;
+      };
+      return `${fmtOne('fiber', 'g', 'Fib')} | ${fmtOne('sodium', 'mg', 'Na')} | ${fmtOne('potassium', 'mg', 'K')}`;
+    };
+
+    const formatRemMicroHtml = (val, unit, isUnknown) => {
+      if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
+        return '<span class="dim-dash">—</span>';
+      }
+      const prefix = isUnknown ? '≥' : '';
+      return `${prefix}${formatCleanNutrient(val, { decimals: 1 })} <span class="unit">${unit}</span>`;
+    };
+
     const consumptionCollapsed = UI.getCollapseState('consumption-container');
     container.innerHTML = `
       <div class="consumption-card${consumptionCollapsed ? ' collapsed' : ''}">
@@ -2081,24 +2357,38 @@ export const UI = {
             <div class="remaining-hero-banner">
               <div class="remaining-hero-header">
                 <span class="remaining-hero-title">Remaining Today</span>
-                <span class="remaining-hero-sub">Eaten: ${Math.round(eatTotals.calories)} kcal | ${eatTotals.protein.toFixed(1)}P | ${eatTotals.carbs.toFixed(1)}C | ${eatTotals.fat.toFixed(1)}F</span>
+                <span class="remaining-hero-sub">Eaten: ${Math.round(eatTotals.calories)} kcal | ${eatTotals.protein.toFixed(1)}P | ${eatTotals.carbs.toFixed(1)}C | ${eatTotals.fat.toFixed(1)}F | ${formatBannerMicros(eatTotals)}</span>
               </div>
               <div class="remaining-macro-grid">
                 <div class="remaining-macro-pill">
                   <span class="remaining-macro-label">Calories</span>
-                  <span class="remaining-macro-val">${Math.round(remTotals.calories)} <span class="unit">kcal</span></span>
+                  <span class="remaining-macro-val" data-nutrient="calories">${Math.round(remTotals.calories)} <span class="unit">kcal</span></span>
                 </div>
                 <div class="remaining-macro-pill">
                   <span class="remaining-macro-label">Protein</span>
-                  <span class="remaining-macro-val">${remTotals.protein.toFixed(1)} <span class="unit">g</span></span>
+                  <span class="remaining-macro-val" data-nutrient="protein">${remTotals.protein.toFixed(1)} <span class="unit">g</span></span>
                 </div>
                 <div class="remaining-macro-pill">
                   <span class="remaining-macro-label">Carbs</span>
-                  <span class="remaining-macro-val">${remTotals.carbs.toFixed(1)} <span class="unit">g</span></span>
+                  <span class="remaining-macro-val" data-nutrient="carbs">${remTotals.carbs.toFixed(1)} <span class="unit">g</span></span>
                 </div>
                 <div class="remaining-macro-pill">
                   <span class="remaining-macro-label">Fat</span>
-                  <span class="remaining-macro-val">${remTotals.fat.toFixed(1)} <span class="unit">g</span></span>
+                  <span class="remaining-macro-val" data-nutrient="fat">${remTotals.fat.toFixed(1)} <span class="unit">g</span></span>
+                </div>
+              </div>
+              <div class="remaining-micro-grid">
+                <div class="remaining-macro-pill">
+                  <span class="remaining-macro-label">Fiber</span>
+                  <span class="remaining-macro-val" data-nutrient="fiber">${formatRemMicroHtml(remTotals.fiber, 'g', remTotals.fiberUnknown)}</span>
+                </div>
+                <div class="remaining-macro-pill">
+                  <span class="remaining-macro-label">Sodium</span>
+                  <span class="remaining-macro-val" data-nutrient="sodium">${formatRemMicroHtml(remTotals.sodium, 'mg', remTotals.sodiumUnknown)}</span>
+                </div>
+                <div class="remaining-macro-pill">
+                  <span class="remaining-macro-label">Potassium</span>
+                  <span class="remaining-macro-val" data-nutrient="potassium">${formatRemMicroHtml(remTotals.potassium, 'mg', remTotals.potassiumUnknown)}</span>
                 </div>
               </div>
             </div>
@@ -2201,12 +2491,39 @@ export const UI = {
     const remTotals = consumption.remainingTotals;
     const eatTotals = consumption.eatenTotals;
 
+    const fmtOneBanner = (k, u, lbl) => {
+      const v = eatTotals[k];
+      const unk = Boolean(eatTotals[`${k}Unknown`]);
+      if (v === null || v === undefined || typeof v !== 'number' || !Number.isFinite(v)) {
+        return `${lbl}: —`;
+      }
+      return `${lbl}: ${unk ? '≥' : ''}${formatCleanNutrient(v, { decimals: 1 })}${u}`;
+    };
+
     const bannerSub = container.querySelector('.remaining-hero-sub');
     if (bannerSub) {
-      bannerSub.textContent = `Eaten: ${Math.round(eatTotals.calories)} kcal | ${eatTotals.protein.toFixed(1)}P | ${eatTotals.carbs.toFixed(1)}C | ${eatTotals.fat.toFixed(1)}F`;
+      bannerSub.textContent = `Eaten: ${Math.round(eatTotals.calories)} kcal | ${eatTotals.protein.toFixed(1)}P | ${eatTotals.carbs.toFixed(1)}C | ${eatTotals.fat.toFixed(1)}F | ${fmtOneBanner('fiber', 'g', 'Fib')} | ${fmtOneBanner('sodium', 'mg', 'Na')} | ${fmtOneBanner('potassium', 'mg', 'K')}`;
     }
+    const setPill = (nutrient, html) => {
+      const el = container.querySelector(`.remaining-macro-val[data-nutrient="${nutrient}"]`);
+      if (el) el.innerHTML = html;
+    };
+    const fmtRemMicro = (val, unit, isUnknown) => {
+      if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
+        return '<span class="dim-dash">—</span>';
+      }
+      return `${isUnknown ? '≥' : ''}${formatCleanNutrient(val, { decimals: 1 })} <span class="unit">${unit}</span>`;
+    };
     const pills = container.querySelectorAll('.remaining-macro-val');
-    if (pills && pills.length === 4) {
+    if (container.querySelector('.remaining-macro-val[data-nutrient]')) {
+      setPill('calories', `${Math.round(remTotals.calories)} <span class="unit">kcal</span>`);
+      setPill('protein', `${remTotals.protein.toFixed(1)} <span class="unit">g</span>`);
+      setPill('carbs', `${remTotals.carbs.toFixed(1)} <span class="unit">g</span>`);
+      setPill('fat', `${remTotals.fat.toFixed(1)} <span class="unit">g</span>`);
+      setPill('fiber', fmtRemMicro(remTotals.fiber, 'g', remTotals.fiberUnknown));
+      setPill('sodium', fmtRemMicro(remTotals.sodium, 'mg', remTotals.sodiumUnknown));
+      setPill('potassium', fmtRemMicro(remTotals.potassium, 'mg', remTotals.potassiumUnknown));
+    } else if (pills && pills.length === 4) {
       pills[0].innerHTML = `${Math.round(remTotals.calories)} <span class="unit">kcal</span>`;
       pills[1].innerHTML = `${remTotals.protein.toFixed(1)} <span class="unit">g</span>`;
       pills[2].innerHTML = `${remTotals.carbs.toFixed(1)} <span class="unit">g</span>`;
@@ -2252,16 +2569,20 @@ export const UI = {
     lines.push(`Meal Constraints: [${state.mealConstraints?.minIngredients ?? 1}, ${state.mealConstraints?.maxIngredients ?? 4}] ingredients per meal`);
 
     // Target Deviations
-    if (r.totals && r.deviations) {
+    const dispTotals = r.combinedTotals || r.totals;
+    const dispDevs = r.combinedDeviations || r.deviations;
+    if (dispTotals && dispDevs) {
       lines.push(`---`);
       lines.push(`Target Deviations:`);
       const macros = ['calories', 'protein', 'carbs', 'fat'];
       macros.forEach(m => {
-        const tot = r.totals[m];
+        const tot = dispTotals[m];
         const tgt = state.targets[m];
-        const dev = r.deviations[m];
+        const dev = dispDevs[m];
         const unit = m === 'calories' ? 'kcal' : 'g';
-        const valStr = m === 'calories' ? Math.round(tot) : (tot != null ? tot.toFixed(1) : '0');
+        const valStr = typeof tot === 'number'
+          ? (m === 'calories' ? Math.round(tot) : tot.toFixed(1))
+          : '—';
         const devAbs = dev?.absolute ?? 0;
         const devStr = m === 'calories' ? Math.round(devAbs) : devAbs.toFixed(1);
         const sign = devAbs > 0 ? '+' : '';
@@ -2275,8 +2596,15 @@ export const UI = {
       lines.push(`---`);
       lines.push(`Meal Allocations:`);
       r.mealResults.forEach((m, idx) => {
-        const itemNames = (m.items || []).map(it => `${it.name} (${Math.round(it.quantity)}${it.unit})`).join(', ');
-        lines.push(`  #${idx + 1} ${m.name} (${m.pct}%): ${Math.round(m.calories)}/${Math.round(m.targetCalories)} kcal [${itemNames || 'None'}]`);
+        const resolved = resolveMealTotals(m, state.customFoods, state.meals);
+        const optNames = (m.items || []).map(it => `${it.name} (${Math.round(it.quantity)}${it.unit})`);
+        const cfNames = resolved.assignedCustom.map(cf => `Custom: ${cf.name} (${cf.amount} ${cf.unit})`);
+        const allNames = [...optNames, ...cfNames].join(', ');
+        const mealCal = typeof resolved.combinedTotals.calories === 'number'
+          ? `${resolved.combinedTotals.caloriesUnknown ? '≥' : ''}${Math.round(resolved.combinedTotals.calories)}`
+          : '—';
+        const mealTgt = Math.round(resolved.targetCalories ?? m.targetCalories ?? 0);
+        lines.push(`  #${idx + 1} ${m.name} (${m.pct}%): ${mealCal}/${mealTgt} kcal [${allNames || 'None'}]`);
       });
     }
 
@@ -2619,12 +2947,29 @@ export const UI = {
               <div class="macro-sub-pct"><span class="dim-dash">—</span></div>
             </div>
           </div>
+          <div class="nutrition-macro-grid nutrition-micro-grid">
+            <div class="stat-card nutrition-macro-card">
+              <div class="stat-label">DIETARY FIBER</div>
+              <div class="stat-value"><span class="dim-dash">—</span></div>
+            </div>
+            <div class="stat-card nutrition-macro-card">
+              <div class="stat-label">SODIUM</div>
+              <div class="stat-value"><span class="dim-dash">—</span></div>
+            </div>
+            <div class="stat-card nutrition-macro-card">
+              <div class="stat-label">POTASSIUM</div>
+              <div class="stat-value"><span class="dim-dash">—</span></div>
+            </div>
+          </div>
         `;
       } else {
         const cal = formatNutrient('calories', intakeStats.calories, 'kcal');
         const carbs = formatNutrient('carbs', intakeStats.carbs, 'g');
         const fat = formatNutrient('fat', intakeStats.fat, 'g');
         const pro = formatNutrient('protein', intakeStats.protein, 'g');
+        const fib = formatNutrient('fiber', intakeStats.fiber, 'g');
+        const sod = formatNutrient('sodium', intakeStats.sodium, 'mg');
+        const pot = formatNutrient('potassium', intakeStats.potassium, 'mg');
 
         let targetBadgeHtml = '';
         if (intakeStats.calories.mean !== null && intakeStats.calories.target !== null) {
@@ -2820,6 +3165,75 @@ export const UI = {
             </div>
           </div>
 
+          <!-- 3 MICRONUTRIENT CARDS (FIBER, SODIUM, POTASSIUM) -->
+          <div class="nutrition-macro-grid nutrition-micro-grid">
+            <div class="stat-card nutrition-macro-card">
+              <div class="macro-card-header">
+                <span class="stat-label">DIETARY FIBER</span>
+                <span class="macro-sd-tag">${fib.sdDisplay}</span>
+              </div>
+              <div class="stat-value">${fib.meanDisplay}</div>
+              <div class="macro-card-substats">
+                <div class="macro-stat-row">
+                  <span class="substat-label">MED</span>
+                  <span class="substat-val">${fib.medianDisplay}</span>
+                </div>
+                <div class="macro-stat-row">
+                  <span class="substat-label">RANGE</span>
+                  <span class="substat-val">${fib.rangeDisplay}</span>
+                </div>
+                <div class="macro-stat-row">
+                  <span class="substat-label">OBS</span>
+                  <span class="substat-val">n = ${fib.n}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="stat-card nutrition-macro-card">
+              <div class="macro-card-header">
+                <span class="stat-label">SODIUM</span>
+                <span class="macro-sd-tag">${sod.sdDisplay}</span>
+              </div>
+              <div class="stat-value">${sod.meanDisplay}</div>
+              <div class="macro-card-substats">
+                <div class="macro-stat-row">
+                  <span class="substat-label">MED</span>
+                  <span class="substat-val">${sod.medianDisplay}</span>
+                </div>
+                <div class="macro-stat-row">
+                  <span class="substat-label">RANGE</span>
+                  <span class="substat-val">${sod.rangeDisplay}</span>
+                </div>
+                <div class="macro-stat-row">
+                  <span class="substat-label">OBS</span>
+                  <span class="substat-val">n = ${sod.n}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="stat-card nutrition-macro-card">
+              <div class="macro-card-header">
+                <span class="stat-label">POTASSIUM</span>
+                <span class="macro-sd-tag">${pot.sdDisplay}</span>
+              </div>
+              <div class="stat-value">${pot.meanDisplay}</div>
+              <div class="macro-card-substats">
+                <div class="macro-stat-row">
+                  <span class="substat-label">MED</span>
+                  <span class="substat-val">${pot.medianDisplay}</span>
+                </div>
+                <div class="macro-stat-row">
+                  <span class="substat-label">RANGE</span>
+                  <span class="substat-val">${pot.rangeDisplay}</span>
+                </div>
+                <div class="macro-stat-row">
+                  <span class="substat-label">OBS</span>
+                  <span class="substat-val">n = ${pot.n}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- COMPACT LONGITUDINAL STATISTICAL BREAKDOWN TABLE -->
           <div class="card nutrition-breakdown-card">
             <div class="nutrition-breakdown-header">
@@ -2881,6 +3295,36 @@ export const UI = {
                     <td class="col-diff">${pro.pctDiffDisplay}</td>
                     <td class="col-n">${pro.n}</td>
                   </tr>
+                  <tr>
+                    <td class="col-metric">FIBER</td>
+                    <td class="col-mean">${fib.meanDisplay}</td>
+                    <td class="col-sd">${fib.sdDisplay}</td>
+                    <td class="col-median">${fib.medianDisplay}</td>
+                    <td class="col-range">${fib.rangeDisplay}</td>
+                    <td class="col-target">${fib.targetDisplay}</td>
+                    <td class="col-diff">${fib.pctDiffDisplay}</td>
+                    <td class="col-n">${fib.n}</td>
+                  </tr>
+                  <tr>
+                    <td class="col-metric">SODIUM</td>
+                    <td class="col-mean">${sod.meanDisplay}</td>
+                    <td class="col-sd">${sod.sdDisplay}</td>
+                    <td class="col-median">${sod.medianDisplay}</td>
+                    <td class="col-range">${sod.rangeDisplay}</td>
+                    <td class="col-target">${sod.targetDisplay}</td>
+                    <td class="col-diff">${sod.pctDiffDisplay}</td>
+                    <td class="col-n">${sod.n}</td>
+                  </tr>
+                  <tr>
+                    <td class="col-metric">POTASSIUM</td>
+                    <td class="col-mean">${pot.meanDisplay}</td>
+                    <td class="col-sd">${pot.sdDisplay}</td>
+                    <td class="col-median">${pot.medianDisplay}</td>
+                    <td class="col-range">${pot.rangeDisplay}</td>
+                    <td class="col-target">${pot.targetDisplay}</td>
+                    <td class="col-diff">${pot.pctDiffDisplay}</td>
+                    <td class="col-n">${pot.n}</td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -2907,6 +3351,9 @@ export const UI = {
           const proStr = r.hasIntake ? (typeof r.protein === 'number' ? `${r.protein.toFixed(1)}g` : '<span class="dim-dash">—</span>') : '<span class="dim-dash">—</span>';
           const carbStr = r.hasIntake ? (typeof r.carbs === 'number' ? `${r.carbs.toFixed(1)}g` : '<span class="dim-dash">—</span>') : '<span class="dim-dash">—</span>';
           const fatStr = r.hasIntake ? (typeof r.fat === 'number' ? `${r.fat.toFixed(1)}g` : '<span class="dim-dash">—</span>') : '<span class="dim-dash">—</span>';
+          const fibStr = r.hasIntake ? (typeof r.fiber === 'number' ? `${r.fiberUnknown ? '≥' : ''}${r.fiber.toFixed(1)}g` : '<span class="dim-dash">—</span>') : '<span class="dim-dash">—</span>';
+          const naStr = r.hasIntake ? (typeof r.sodium === 'number' ? `${r.sodiumUnknown ? '≥' : ''}${formatCleanNutrient(r.sodium, { decimals: 1 })}mg` : '<span class="dim-dash">—</span>') : '<span class="dim-dash">—</span>';
+          const kStr = r.hasIntake ? (typeof r.potassium === 'number' ? `${r.potassiumUnknown ? '≥' : ''}${formatCleanNutrient(r.potassium, { decimals: 1 })}mg` : '<span class="dim-dash">—</span>') : '<span class="dim-dash">—</span>';
 
           const parts = r.date.split('-');
           const displayDate = parts.length === 3 ? `${parts[1]}/${parts[2]}/${parts[0].slice(2)}` : r.date;
@@ -2919,6 +3366,9 @@ export const UI = {
               <td class="col-protein">${proStr}</td>
               <td class="col-carbs">${carbStr}</td>
               <td class="col-fat">${fatStr}</td>
+              <td class="col-fiber">${fibStr}</td>
+              <td class="col-sodium">${naStr}</td>
+              <td class="col-potassium">${kStr}</td>
             </tr>
           `;
         }).join('');
@@ -2933,6 +3383,9 @@ export const UI = {
                 <th class="col-protein">PROTEIN</th>
                 <th class="col-carbs">CARBS</th>
                 <th class="col-fat">FAT</th>
+                <th class="col-fiber">FIBER</th>
+                <th class="col-sodium">SODIUM</th>
+                <th class="col-potassium">POTASSIUM</th>
               </tr>
             </thead>
             <tbody>

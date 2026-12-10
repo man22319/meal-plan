@@ -116,6 +116,12 @@
   gap: 8px;
 }
 
+.remaining-micro-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
 .remaining-macro-pill {
   display: flex;
   flex-direction: column;
@@ -344,5 +350,8 @@ input[type="number"].ate-so-far-input:focus {
 @media (max-width: 600px) {
   .remaining-macro-grid {
     grid-template-columns: repeat(2, 1fr);
+  }
+  .remaining-micro-grid {
+    grid-template-columns: repeat(3, 1fr);
   }
 }

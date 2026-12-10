@@ -10,8 +10,16 @@
 // not independently scale the nutrition values.
 
 import { state, generateId, findIngredientById } from './state.js';
+import {
+  PRIMARY_MACROS,
+  ALL_NUTRIENTS,
+  parseOptionalNutrient,
+  scaleNutrientByQuantity,
+  aggregateNutrientFields
+} from './nutrients.js';
 
-const MACROS = ['calories', 'protein', 'carbs', 'fat'];
+const MACROS = PRIMARY_MACROS;
+const NUTRIENTS = ALL_NUTRIENTS;
 
 const CONFIDENCE_VALUES = ['known', 'estimated', 'unknown'];
 
@@ -78,7 +86,7 @@ export function validateCustomFood(food) {
   const rawConf = food.confidence || {};
   const rawRanges = food.ranges || {};
 
-  MACROS.forEach(m => {
+  NUTRIENTS.forEach(m => {
     const field = food[m];
     let val;
     let status = rawConf[m];
@@ -94,7 +102,7 @@ export function validateCustomFood(food) {
 
     // Validate value if provided
     if (val !== null && val !== undefined && val !== '') {
-      if (typeof val !== 'number' || isNaN(val) || val < 0) {
+      if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
         errors.push(`${m} must be a non-negative number or blank.`);
       }
     }
@@ -164,7 +172,7 @@ export function normalizeCustomFood(rawFood) {
   const finalConf = {};
   const finalRanges = {};
 
-  MACROS.forEach(m => {
+  NUTRIENTS.forEach(m => {
     const field = rawFood[m];
     let val;
     let status = rawConf[m];
@@ -238,7 +246,7 @@ export function normalizeCustomFood(rawFood) {
  */
 export function buildConfidence(food, explicitConfidence) {
   const conf = {};
-  MACROS.forEach(m => {
+  NUTRIENTS.forEach(m => {
     if (food[m] === null || food[m] === undefined) {
       conf[m] = 'unknown';
     } else if (explicitConfidence && CONFIDENCE_VALUES.includes(explicitConfidence[m])) {
@@ -345,7 +353,10 @@ export function addCustomFood(food) {
     calories: norm.calories ?? null,
     protein: norm.protein ?? null,
     carbs: norm.carbs ?? null,
+    fiber: norm.fiber ?? null,
     fat: norm.fat ?? null,
+    sodium: norm.sodium ?? null,
+    potassium: norm.potassium ?? null,
     confidence: norm.confidence,
     ranges: norm.ranges,
     meal: norm.meal || null,
@@ -393,7 +404,10 @@ export function updateCustomFood(id, patch) {
   existing.calories = norm.calories ?? null;
   existing.protein = norm.protein ?? null;
   existing.carbs = norm.carbs ?? null;
+  existing.fiber = norm.fiber ?? null;
   existing.fat = norm.fat ?? null;
+  existing.sodium = norm.sodium ?? null;
+  existing.potassium = norm.potassium ?? null;
   existing.confidence = norm.confidence;
   existing.ranges = norm.ranges;
   existing.meal = norm.meal || null;
@@ -539,6 +553,9 @@ export function createCustomFoodFromIngredient(foodDefId, actualAmount, unit, cu
   const protein = (Number(ingredient.protein) || 0) * servings;
   const carbs = (Number(ingredient.carbs) || 0) * servings;
   const fat = (Number(ingredient.fat) || 0) * servings;
+  const fiber = scaleNutrientByQuantity(ingredient.fiber, numAmount, ingServingSize);
+  const sodium = scaleNutrientByQuantity(ingredient.sodium, numAmount, ingServingSize);
+  const potassium = scaleNutrientByQuantity(ingredient.potassium, numAmount, ingServingSize);
 
   // 7. Construct custom food entry
   const customFoodId = generateId('cf');
@@ -556,18 +573,27 @@ export function createCustomFoodFromIngredient(foodDefId, actualAmount, unit, cu
     calories,
     protein,
     carbs,
+    fiber,
     fat,
+    sodium,
+    potassium,
     confidence: {
       calories: 'known',
       protein: 'known',
       carbs: 'known',
-      fat: 'known'
+      fiber: fiber !== null ? 'known' : 'unknown',
+      fat: 'known',
+      sodium: sodium !== null ? 'known' : 'unknown',
+      potassium: potassium !== null ? 'known' : 'unknown'
     },
     ranges: {
       calories: null,
       protein: null,
       carbs: null,
-      fat: null
+      fiber: null,
+      fat: null,
+      sodium: null,
+      potassium: null
     },
     meal: null,
     isEaten: true,
@@ -586,32 +612,86 @@ export function createCustomFoodFromIngredient(foodDefId, actualAmount, unit, cu
 // ── Aggregation ─────────────────────────────
 
 /**
+ * Returns true if a custom food entry is assigned to the given meal reference.
+ */
+export function isCustomFoodInMeal(cf, mealRef, meals = state.meals) {
+  if (!cf || typeof cf !== 'object' || !cf.meal || !mealRef) return false;
+  if (typeof cf.meal === 'string' && cf.meal.trim().toLowerCase() === 'unassigned') return false;
+
+  const mealsList = Array.isArray(meals) ? meals : [];
+  const targetId = typeof mealRef === 'object' ? mealRef.id : mealRef;
+  const targetName = typeof mealRef === 'object' ? mealRef.name : null;
+
+  if ((targetId && cf.meal === targetId) || (targetName && cf.meal === targetName)) {
+    return true;
+  }
+
+  const cfResolved = resolveMeal(cf.meal, mealsList);
+  if (!cfResolved) return false;
+
+  if (targetId && (cfResolved.id === targetId || cfResolved.name === targetId)) return true;
+  if (targetName && (cfResolved.id === targetName || cfResolved.name === targetName)) return true;
+
+  if (typeof mealRef === 'string') {
+    const targetResolved = resolveMeal(mealRef, mealsList);
+    if (targetResolved && (cfResolved.id === targetResolved.id || cfResolved.name === targetResolved.name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns custom food entries assigned to the specified meal.
+ */
+export function getCustomFoodsForMeal(mealRef, customFoods = null, meals = null) {
+  const foods = Array.isArray(customFoods) ? customFoods : (state.customFoods || []);
+  if (!mealRef) return [];
+  const mealsList = Array.isArray(meals) ? meals : state.meals;
+  return foods.filter(cf => isCustomFoodInMeal(cf, mealRef, mealsList));
+}
+
+/**
+ * Returns custom food entries not assigned to any meal in the meals list.
+ */
+export function getUnassignedCustomFoods(customFoods = null, meals = null) {
+  const foods = Array.isArray(customFoods) ? customFoods : (state.customFoods || []);
+  const mealsList = Array.isArray(meals) ? meals : (state.meals || []);
+  return foods.filter(cf => {
+    if (!cf || !cf.meal) return true;
+    return !mealsList.some(m => isCustomFoodInMeal(cf, m, mealsList));
+  });
+}
+
+/**
  * Aggregates custom food nutrition.
  *
- * Per-macro returns: { total: number, known: number, hasUnknown: boolean }
+ * Per-macro returns: { total: number, known: number, hasUnknown: boolean, hasKnown: boolean }
  * (`known` is an alias to `total` for backward compatibility).
  *
- * @param {string|null} mealFilter - if provided, only include custom foods assigned to this meal
+ * @param {string|object|null} mealFilter - if provided, only include custom foods assigned to this meal
  * @param {Array} customFoods - optional custom foods array (defaults to state.customFoods)
- * @param {object} options - { usePlanning: boolean }
+ * @param {object} options - { usePlanning: boolean, meals?: Array }
  */
 export function aggregateCustomFoods(mealFilter = null, customFoods = null, options = {}) {
   const usePlanning = Boolean(options && options.usePlanning);
   const foods = customFoods || state.customFoods;
+  const mealsList = options?.meals || state.meals;
   const result = {};
-  MACROS.forEach(m => {
-    result[m] = { total: 0, known: 0, hasUnknown: false };
+  NUTRIENTS.forEach(m => {
+    result[m] = { total: 0, known: 0, hasUnknown: false, hasKnown: false };
   });
 
   const filtered = mealFilter
-    ? foods.filter(cf => cf.meal === mealFilter)
+    ? getCustomFoodsForMeal(mealFilter, foods, mealsList)
     : foods;
 
   filtered.forEach(cf => {
-    MACROS.forEach(m => {
+    NUTRIENTS.forEach(m => {
       const pVal = getPlanningValue(m, cf);
       const rVal = getRecordedValue(m, cf);
-      const status = cf.confidence?.[m] || (cf[m] === null || cf[m] === undefined ? 'unknown' : 'known');
+      const parsedRaw = parseOptionalNutrient(cf[m]);
+      const status = cf.confidence?.[m] || (parsedRaw === null ? 'unknown' : 'known');
       if (status === 'unknown' && pVal === null) {
         result[m].hasUnknown = true;
       }
@@ -620,20 +700,182 @@ export function aggregateCustomFoods(mealFilter = null, customFoods = null, opti
         if (pVal !== null) {
           result[m].total += pVal;
           result[m].known += pVal;
+          result[m].hasKnown = true;
+        } else {
+          result[m].hasUnknown = true;
         }
       } else {
         if (rVal !== null) {
           result[m].total += rVal;
           result[m].known += rVal;
+          result[m].hasKnown = true;
         } else if (pVal !== null) {
           result[m].total += pVal;
           result[m].known += pVal;
+          result[m].hasKnown = true;
+        } else {
+          result[m].hasUnknown = true;
         }
       }
     });
   });
 
   return result;
+}
+
+/**
+ * Summarizes custom food nutrient totals into flat canonical totals with unknown flags.
+ */
+export function summarizeCustomFoodTotals(customFoods = null, options = {}) {
+  const foods = Array.isArray(customFoods) ? customFoods : (state.customFoods || []);
+  const mealFilter = options?.mealFilter ?? null;
+  const mealsList = options?.meals || state.meals;
+  const filtered = mealFilter
+    ? getCustomFoodsForMeal(mealFilter, foods, mealsList)
+    : foods;
+  const agg = aggregateCustomFoods(null, filtered, options);
+  const totals = {};
+
+  NUTRIENTS.forEach(k => {
+    if (MACROS.includes(k)) {
+      totals[k] = agg[k].known;
+    } else {
+      totals[k] = filtered.length === 0 ? 0 : (agg[k].hasKnown ? agg[k].known : null);
+    }
+    totals[`${k}Unknown`] = agg[k].hasUnknown;
+    totals[`${k}HasKnown`] = agg[k].hasKnown;
+  });
+
+  return totals;
+}
+
+/**
+ * Combines optimized nutrient totals and custom food totals into
+ * reconciled combined totals without double-counting or fabricating unknowns.
+ */
+export function combineNutrientTotals(optimizedTotals, customFoodTotals, optCount = 0, cfCount = 0) {
+  const combined = {};
+
+  if (optCount === 0 && cfCount === 0) {
+    NUTRIENTS.forEach(k => {
+      combined[k] = 0;
+      combined[`${k}Unknown`] = false;
+    });
+    return combined;
+  }
+
+  NUTRIENTS.forEach(k => {
+    const rawOpt = optimizedTotals?.[k];
+    const optVal = (optCount > 0 && typeof rawOpt === 'number' && Number.isFinite(rawOpt))
+      ? rawOpt
+      : null;
+
+    const rawCf = customFoodTotals?.[k];
+    const cfHasKnownFlag = customFoodTotals?.[`${k}HasKnown`];
+    const cfHasVal = cfCount > 0 && typeof rawCf === 'number' && Number.isFinite(rawCf) &&
+      (cfHasKnownFlag !== undefined ? Boolean(cfHasKnownFlag) : !customFoodTotals?.[`${k}Unknown`]);
+    const cfVal = cfHasVal ? rawCf : null;
+
+    const hasKnown = optVal !== null || cfVal !== null;
+    const hasUnknown = Boolean(optimizedTotals?.[`${k}Unknown`]) || Boolean(customFoodTotals?.[`${k}Unknown`]);
+
+    combined[k] = hasKnown ? ((optVal ?? 0) + (cfVal ?? 0)) : null;
+    combined[`${k}Unknown`] = hasUnknown;
+  });
+
+  return combined;
+}
+
+/**
+ * Canonical meal-level nutrient aggregator for solver results, UI, and formatters.
+ * Resolves optimized-only totals, custom-food totals, combined totals, and aligned targets.
+ */
+export function resolveMealTotals(meal, customFoods = null, meals = null) {
+  const mealsList = Array.isArray(meals) ? meals : state.meals;
+  const foods = Array.isArray(customFoods) ? customFoods : (state.customFoods || []);
+  const assignedCustom = meal ? getCustomFoodsForMeal(meal, foods, mealsList) : [];
+  const customFoodTotals = summarizeCustomFoodTotals(assignedCustom, { meals: mealsList });
+
+  const items = Array.isArray(meal?.items) ? meal.items : [];
+  let optimizedTotals;
+  let optCount;
+
+  if (meal?.optimizedTotals && typeof meal.optimizedTotals === 'object') {
+    optimizedTotals = meal.optimizedTotals;
+    optCount = items.length;
+  } else if (meal?.combinedTotals && typeof meal.combinedTotals === 'object') {
+    const targetCalories = typeof meal?.targetCalories === 'number' && Number.isFinite(meal.targetCalories)
+      ? meal.targetCalories
+      : null;
+    const remainingTargetCalories = typeof meal?.remainingTargetCalories === 'number' && Number.isFinite(meal.remainingTargetCalories)
+      ? meal.remainingTargetCalories
+      : (targetCalories !== null
+        ? (targetCalories > 0
+          ? getRemainingMealTarget(meal, targetCalories, assignedCustom, { meals: mealsList }).value
+          : 0)
+        : null);
+    const calDeviation = (targetCalories !== null && typeof meal.combinedTotals.calories === 'number')
+      ? meal.combinedTotals.calories - targetCalories
+      : null;
+    return {
+      assignedCustom,
+      optimizedTotals: aggregateNutrientFields([], NUTRIENTS),
+      customFoodTotals: meal.customFoodTotals || customFoodTotals,
+      combinedTotals: meal.combinedTotals,
+      targetCalories,
+      remainingTargetCalories,
+      calDeviation,
+      optimizedCalDeviation: null
+    };
+  } else if (items.length > 0 && items.some(it => typeof it?.calories === 'number')) {
+    optimizedTotals = aggregateNutrientFields(items, NUTRIENTS);
+    optCount = items.length;
+  } else if (meal && (typeof meal.calories === 'number' || typeof meal.protein === 'number' || typeof meal.carbs === 'number' || typeof meal.fat === 'number')) {
+    optimizedTotals = {};
+    NUTRIENTS.forEach(k => {
+      const val = meal[k];
+      optimizedTotals[k] = typeof val === 'number' && Number.isFinite(val) ? val : null;
+      optimizedTotals[`${k}Unknown`] = Boolean(meal[`${k}Unknown`]);
+    });
+    optCount = (items.length > 0 || NUTRIENTS.some(k => typeof optimizedTotals[k] === 'number')) ? 1 : 0;
+  } else {
+    optimizedTotals = aggregateNutrientFields([], NUTRIENTS);
+    optCount = 0;
+  }
+
+  const combinedTotals = combineNutrientTotals(
+    optimizedTotals,
+    customFoodTotals,
+    optCount,
+    assignedCustom.length
+  );
+
+  const targetCalories = typeof meal?.targetCalories === 'number' && Number.isFinite(meal.targetCalories)
+    ? meal.targetCalories
+    : null;
+  const remainingTargetCalories = targetCalories !== null
+    ? (targetCalories > 0
+      ? getRemainingMealTarget(meal, targetCalories, assignedCustom, { meals: mealsList }).value
+      : 0)
+    : null;
+
+  const calDeviation = (targetCalories !== null && typeof combinedTotals.calories === 'number')
+    ? combinedTotals.calories - targetCalories
+    : null;
+  const optimizedCalDeviation = (remainingTargetCalories !== null && typeof optimizedTotals.calories === 'number')
+    ? optimizedTotals.calories - remainingTargetCalories
+    : null;
+
+  return {
+    assignedCustom,
+    optimizedTotals,
+    customFoodTotals,
+    combinedTotals,
+    targetCalories,
+    remainingTargetCalories,
+    calDeviation,
+    optimizedCalDeviation
+  };
 }
 
 /**
@@ -677,8 +919,8 @@ export function getRemainingTargets(targets, customFoods = null) {
  *
  * @returns {{ value: number, consumed: number, known: boolean }}
  */
-export function getRemainingMealTarget(mealId, mealCalTarget, customFoods = null) {
-  const agg = aggregateCustomFoods(mealId, customFoods, { usePlanning: true });
+export function getRemainingMealTarget(mealId, mealCalTarget, customFoods = null, options = {}) {
+  const agg = aggregateCustomFoods(mealId, customFoods, { ...options, usePlanning: true });
   const calAgg = agg.calories;
 
   if (calAgg.hasUnknown) {
@@ -724,16 +966,16 @@ export function isValidCustomFoodEntry(cf) {
   if (typeof cf.amount !== 'number' || isNaN(cf.amount) || cf.amount <= 0) return false;
   if (typeof cf.unit !== 'string' || cf.unit.trim() === '') return false;
 
-  for (const m of MACROS) {
+  for (const m of NUTRIENTS) {
     const v = cf[m];
     if (v !== null && v !== undefined) {
-      if (typeof v !== 'number' || isNaN(v) || v < 0) return false;
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return false;
     }
     if (cf.ranges && cf.ranges[m]) {
       const r = cf.ranges[m];
       if (typeof r !== 'object') return false;
-      if (typeof r.min !== 'number' || isNaN(r.min) || r.min < 0) return false;
-      if (typeof r.max !== 'number' || isNaN(r.max) || r.max < 0) return false;
+      if (typeof r.min !== 'number' || !Number.isFinite(r.min) || r.min < 0) return false;
+      if (typeof r.max !== 'number' || !Number.isFinite(r.max) || r.max < 0) return false;
       if (r.min > r.max) return false;
       if (v !== null && v !== undefined && (v < r.min || v > r.max)) return false;
     }

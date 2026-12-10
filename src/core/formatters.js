@@ -13,6 +13,13 @@ import {
   getCombinedHistoryRows
 } from './stats.js';
 import { PRECISION } from './precision.js';
+import { ADDITIONAL_NUTRIENTS, NUTRIENT_META, formatCleanNutrient } from './nutrients.js';
+import {
+  getUnassignedCustomFoods,
+  resolveMealTotals,
+  summarizeCustomFoodTotals,
+  combineNutrientTotals
+} from './customFoods.js';
 
 /**
  * Formats macro values on ingredient line items (e.g. 31, 4.5, 0, 3.6, 63).
@@ -163,14 +170,33 @@ export function formatDailySummary(result, targets = null, customFoods = []) {
     fat: 0
   };
 
-  const effectiveTotals = result.combinedTotals || totals;
-  const effectiveDeviations = result.combinedDeviations || result.deviations;
+  const mealResults = Array.isArray(result.mealResults) ? result.mealResults : [];
+  const cfFoods = Array.isArray(customFoods) ? customFoods : [];
+  const hasCanonicalMeals = mealResults.some(m => Boolean(m?.optimizedTotals));
+
+  let cfSummary = result.customFoodTotals || null;
+  let effectiveTotals = result.combinedTotals || totals;
+  let effectiveDeviations = result.combinedDeviations || result.deviations;
+
+  if (cfFoods.length > 0 && (!result.combinedTotals || hasCanonicalMeals)) {
+    cfSummary = summarizeCustomFoodTotals(cfFoods, { meals: mealResults });
+    const optItemCount = mealResults.reduce((sum, m) => sum + (Array.isArray(m?.items) ? m.items.length : 0), 0);
+    const hasOptBase = optItemCount > 0 || (
+      !result.combinedTotals && (totals.calories > 0 || totals.protein > 0 || totals.carbs > 0 || totals.fat > 0)
+    );
+    effectiveTotals = combineNutrientTotals(totals, cfSummary, hasOptBase ? Math.max(optItemCount, 1) : 0, cfFoods.length);
+    effectiveDeviations = null;
+  }
 
   const getDev = (key) => {
     if (effectiveDeviations && effectiveDeviations[key]) {
       return effectiveDeviations[key];
     }
-    const absDev = (effectiveTotals[key] || 0) - (resolvedTargets[key] || 0);
+    const val = effectiveTotals[key];
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      return { absolute: 0, percentage: 0 };
+    }
+    const absDev = val - (resolvedTargets[key] || 0);
     const tgt = resolvedTargets[key] || 0;
     const pctDev = tgt > 0 ? (absDev / tgt) * 100 : 0;
     return { absolute: absDev, percentage: pctDev };
@@ -197,29 +223,99 @@ export function formatDailySummary(result, targets = null, customFoods = []) {
     ''
   ];
 
-  if (result.customFoodTotals && (result.customFoodTotals.calories > 0 || result.customFoodTotals.protein > 0 || result.customFoodTotals.carbs > 0 || result.customFoodTotals.fat > 0)) {
-    const cf = result.customFoodTotals;
+  const hasCustomSummary = Boolean(
+    cfSummary && (
+      cfSummary.calories > 0 || cfSummary.protein > 0 || cfSummary.carbs > 0 || cfSummary.fat > 0 ||
+      cfSummary.caloriesUnknown || cfSummary.proteinUnknown || cfSummary.carbsUnknown || cfSummary.fatUnknown
+    )
+  );
+
+  if (hasCustomSummary) {
+    const cf = cfSummary;
+    const cfCalStr = cf.caloriesUnknown
+      ? (cf.caloriesHasKnown && cf.calories > 0 ? `≥${Math.round(cf.calories)} kcal` : '—')
+      : `${Math.round(cf.calories)} kcal`;
     const pStr = cf.proteinUnknown ? '—' : `${cf.protein.toFixed(1)}g`;
     const cStr = cf.carbsUnknown ? '—' : `${cf.carbs.toFixed(1)}g`;
     const fStr = cf.fatUnknown ? '—' : `${cf.fat.toFixed(1)}g`;
+    const totCalStr = typeof effectiveTotals.calories === 'number'
+      ? `${effectiveTotals.caloriesUnknown ? '≥' : ''}${Math.round(effectiveTotals.calories)} kcal`
+      : '—';
+    const totPStr = typeof effectiveTotals.protein === 'number'
+      ? `${effectiveTotals.proteinUnknown ? '≥' : ''}${effectiveTotals.protein.toFixed(1)}P`
+      : '—P';
+    const totCStr = typeof effectiveTotals.carbs === 'number'
+      ? `${effectiveTotals.carbsUnknown ? '≥' : ''}${effectiveTotals.carbs.toFixed(1)}C`
+      : '—C';
+    const totFStr = typeof effectiveTotals.fat === 'number'
+      ? `${effectiveTotals.fatUnknown ? '≥' : ''}${effectiveTotals.fat.toFixed(1)}F`
+      : '—F';
     lines.push(`TARGET: ${calTarget} kcal | ${proTarget}P | ${carbTarget}C | ${fatTarget}F`);
-    lines.push(`CUSTOM FOODS: ${Math.round(cf.calories)} kcal | ${pStr}P | ${cStr}C | ${fStr}F`);
+    lines.push(`CUSTOM FOODS: ${cfCalStr} | ${pStr}P | ${cStr}C | ${fStr}F`);
     lines.push(`OPTIMIZED FOODS: ${Math.round(totals.calories || 0)} kcal | ${(totals.protein || 0).toFixed(1)}P | ${(totals.carbs || 0).toFixed(1)}C | ${(totals.fat || 0).toFixed(1)}F`);
-    lines.push(`TOTAL: ${Math.round(effectiveTotals.calories || 0)} kcal | ${(effectiveTotals.protein || 0).toFixed(1)}P | ${(effectiveTotals.carbs || 0).toFixed(1)}C | ${(effectiveTotals.fat || 0).toFixed(1)}F`);
+    lines.push(`TOTAL: ${totCalStr} | ${totPStr} | ${totCStr} | ${totFStr}`);
     lines.push('');
   }
 
-  lines.push(`Calories: ${Math.round(effectiveTotals.calories || 0)} / ${calTarget} kcal ${formatCalorieDeviation(calDev.absolute, calDev.percentage)}`);
-  lines.push(`Protein: ${(effectiveTotals.protein || 0).toFixed(1)} / ${proTarget} g ${formatMacroDeviation(proDev.absolute, proDev.percentage)}`);
-  lines.push(`Carbs: ${(effectiveTotals.carbs || 0).toFixed(1)} / ${carbTarget} g ${formatMacroDeviation(carbDev.absolute, carbDev.percentage)}`);
-  lines.push(`Fat: ${(effectiveTotals.fat || 0).toFixed(1)} / ${fatTarget} g ${formatMacroDeviation(fatDev.absolute, fatDev.percentage)}`);
+  const fmtSummaryMacroVal = (key, isKcal) => {
+    const val = effectiveTotals[key];
+    if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
+      return '—';
+    }
+    const prefix = effectiveTotals[`${key}Unknown`] ? '≥' : '';
+    return `${prefix}${isKcal ? Math.round(val) : val.toFixed(1)}`;
+  };
 
-  const mealResults = Array.isArray(result.mealResults) ? result.mealResults : [];
-  const cfFoods = Array.isArray(customFoods) ? customFoods : [];
+  lines.push(`Calories: ${fmtSummaryMacroVal('calories', true)} / ${calTarget} kcal ${formatCalorieDeviation(calDev.absolute, calDev.percentage)}`);
+  lines.push(`Protein: ${fmtSummaryMacroVal('protein', false)} / ${proTarget} g ${formatMacroDeviation(proDev.absolute, proDev.percentage)}`);
+  lines.push(`Carbs: ${fmtSummaryMacroVal('carbs', false)} / ${carbTarget} g ${formatMacroDeviation(carbDev.absolute, carbDev.percentage)}`);
+  lines.push(`Fat: ${fmtSummaryMacroVal('fat', false)} / ${fatTarget} g ${formatMacroDeviation(fatDev.absolute, fatDev.percentage)}`);
+
+  const hasSecondaryTotals = ADDITIONAL_NUTRIENTS.some(
+    k => effectiveTotals[k] !== undefined || effectiveTotals[`${k}Unknown`] !== undefined
+  );
+  if (hasSecondaryTotals) {
+    ADDITIONAL_NUTRIENTS.forEach(k => {
+      const meta = NUTRIENT_META[k];
+      const val = effectiveTotals[k];
+      const isUnknown = Boolean(effectiveTotals[`${k}Unknown`]);
+      if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
+        lines.push(`${meta.label}: —`);
+      } else {
+        const prefix = isUnknown ? '≥' : '';
+        const note = isUnknown ? ' (partial)' : '';
+        lines.push(`${meta.label}: ${prefix}${formatCleanNutrient(val, { decimals: 1 })} ${meta.unit}${note}`);
+      }
+    });
+  }
+
+  const formatSecondarySuffix = (entry) => {
+    const parts = [];
+    ADDITIONAL_NUTRIENTS.forEach(k => {
+      const val = entry?.[k];
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        const meta = NUTRIENT_META[k];
+        parts.push(`${formatCleanNutrient(val, { decimals: 1 })}${meta.unit} ${meta.shortLabel}`);
+      }
+    });
+    return parts.length > 0 ? ` — ${parts.join(' / ')}` : '';
+  };
 
   mealResults.forEach(meal => {
     lines.push('');
     lines.push((meal.name || 'MEAL').toUpperCase());
+
+    const useExistingMealCombined = cfFoods.length === 0 && Boolean(meal.combinedTotals);
+    const mealResolved = useExistingMealCombined
+      ? {
+          assignedCustom: [],
+          optimizedTotals: meal.optimizedTotals || meal.combinedTotals,
+          customFoodTotals: meal.customFoodTotals || summarizeCustomFoodTotals([], { meals: mealResults }),
+          combinedTotals: meal.combinedTotals,
+          targetCalories: typeof meal.targetCalories === 'number' ? meal.targetCalories : null,
+          remainingTargetCalories: typeof meal.remainingTargetCalories === 'number' ? meal.remainingTargetCalories : null
+        }
+      : resolveMealTotals(meal, cfFoods, mealResults);
 
     const items = Array.isArray(meal.items) ? meal.items : [];
     items.forEach(item => {
@@ -238,14 +334,11 @@ export function formatDailySummary(result, targets = null, customFoods = []) {
       const c = formatItemMacro(item.carbs);
       const f = formatItemMacro(item.fat);
 
-      lines.push(`${item.name} — ${servingsFormatted} ${servingWord} (${qtyStr} ${unit}) — ${cal} kcal — ${p}P / ${c}C / ${f}F`);
+      lines.push(`${item.name} — ${servingsFormatted} ${servingWord} (${qtyStr} ${unit}) — ${cal} kcal — ${p}P / ${c}C / ${f}F${formatSecondarySuffix(item)}`);
     });
 
     // Include custom foods assigned to this meal
-    const mealCustom = cfFoods.filter(cf => {
-      const cfMeal = cf.meal;
-      return cfMeal === meal.id || cfMeal === meal.name;
-    });
+    const mealCustom = mealResolved.assignedCustom;
     mealCustom.forEach(cf => {
       const cal = typeof cf.calories === 'number' ? Math.round(cf.calories) : '—';
       const p = typeof cf.protein === 'number' ? formatItemMacro(cf.protein) : '—';
@@ -253,15 +346,37 @@ export function formatDailySummary(result, targets = null, customFoods = []) {
       const f = typeof cf.fat === 'number' ? formatItemMacro(cf.fat) : '—';
       const amt = typeof cf.amount === 'number' ? formatQuantity(cf.amount) : '1';
       const unit = cf.unit || 'serving';
-      lines.push(`Custom · ${cf.name} — ${amt} ${unit} — ${cal} kcal — ${p}P / ${c}C / ${f}F`);
+      lines.push(`Custom · ${cf.name} — ${amt} ${unit} — ${cal} kcal — ${p}P / ${c}C / ${f}F${formatSecondarySuffix(cf)}`);
     });
+
+    const hasMealContent = items.length > 0 || mealCustom.length > 0 || (useExistingMealCombined && (meal.customFoodCount || 0) > 0);
+    if (hasMealContent) {
+      const mt = mealResolved.combinedTotals;
+      const calVal = typeof mt.calories === 'number'
+        ? `${mt.caloriesUnknown ? '≥' : ''}${Math.round(mt.calories)}`
+        : '—';
+      const calScope = typeof mealResolved.targetCalories === 'number'
+        ? `${calVal} / ${Math.round(mealResolved.targetCalories)} kcal`
+        : `${calVal} kcal`;
+      const fmtMacro = (k) => (typeof mt[k] === 'number' ? `${mt[`${k}Unknown`] ? '≥' : ''}${formatItemMacro(mt[k])}` : '—');
+      lines.push(`Meal Total: ${calScope} — ${fmtMacro('protein')}P / ${fmtMacro('carbs')}C / ${fmtMacro('fat')}F`);
+
+      const hasMealCustom = mealCustom.length > 0 || (useExistingMealCombined && (meal.customFoodCount || 0) > 0);
+      if (hasMealCustom && typeof mealResolved.remainingTargetCalories === 'number') {
+        const optCal = typeof mealResolved.optimizedTotals?.calories === 'number'
+          ? Math.round(mealResolved.optimizedTotals.calories)
+          : 0;
+        const cfTot = mealResolved.customFoodTotals;
+        const cfCalStr = cfTot?.caloriesUnknown
+          ? (cfTot.caloriesHasKnown && cfTot.calories > 0 ? `≥${Math.round(cfTot.calories)} kcal` : '—')
+          : `${Math.round(cfTot?.calories || 0)} kcal`;
+        lines.push(`Optimized: ${optCal} / ${Math.round(mealResolved.remainingTargetCalories)} kcal · Custom: ${cfCalStr}`);
+      }
+    }
   });
 
   // Include unassigned custom foods (not linked to any meal)
-  const unassigned = cfFoods.filter(cf => {
-    if (!cf.meal) return true;
-    return !mealResults.some(m => m.id === cf.meal || m.name === cf.meal);
-  });
+  const unassigned = getUnassignedCustomFoods(cfFoods, mealResults);
   if (unassigned.length > 0) {
     lines.push('');
     lines.push('CUSTOM FOODS (UNASSIGNED)');
@@ -272,7 +387,7 @@ export function formatDailySummary(result, targets = null, customFoods = []) {
       const f = typeof cf.fat === 'number' ? formatItemMacro(cf.fat) : '—';
       const amt = typeof cf.amount === 'number' ? formatQuantity(cf.amount) : '1';
       const unit = cf.unit || 'serving';
-      lines.push(`Custom · ${cf.name} — ${amt} ${unit} — ${cal} kcal — ${p}P / ${c}C / ${f}F`);
+      lines.push(`Custom · ${cf.name} — ${amt} ${unit} — ${cal} kcal — ${p}P / ${c}C / ${f}F${formatSecondarySuffix(cf)}`);
     });
   }
 
@@ -524,6 +639,21 @@ export function formatWeightAndNutritionSummary({
   lines.push('── PROTEIN ──');
   buildStatBlock('Protein', intakeStats.protein, 'g').forEach(l => lines.push(l));
 
+  // Dietary Fiber
+  lines.push('');
+  lines.push('── DIETARY FIBER ──');
+  buildStatBlock('Fiber', intakeStats.fiber, 'g').forEach(l => lines.push(l));
+
+  // Sodium
+  lines.push('');
+  lines.push('── SODIUM ──');
+  buildStatBlock('Sodium', intakeStats.sodium, 'mg').forEach(l => lines.push(l));
+
+  // Potassium
+  lines.push('');
+  lines.push('── POTASSIUM ──');
+  buildStatBlock('Potassium', intakeStats.potassium, 'mg').forEach(l => lines.push(l));
+
   // Macro split
   if (macroSplitLines.length > 0) {
     lines.push('');
@@ -627,7 +757,7 @@ export function formatWeightTrendAndHistorySummary({
 
   const rows = getCombinedHistoryRows(weightHistory, intakeHistory);
   lines.push(`${rows.length} ${rows.length === 1 ? 'DAY' : 'DAYS'}`);
-  lines.push(['DATE', 'WEIGHT (LB)', 'KCAL', 'PROTEIN', 'CARBS', 'FAT'].join('\t'));
+  lines.push(['DATE', 'WEIGHT (LB)', 'KCAL', 'PROTEIN', 'CARBS', 'FAT', 'FIBER', 'SODIUM', 'POTASSIUM'].join('\t'));
 
   for (const r of rows) {
     const parts = r.date.split('-');
@@ -637,8 +767,17 @@ export function formatWeightTrendAndHistorySummary({
     const proStr = r.hasIntake && typeof r.protein === 'number' ? `${r.protein.toFixed(1)}g` : '—';
     const carbStr = r.hasIntake && typeof r.carbs === 'number' ? `${r.carbs.toFixed(1)}g` : '—';
     const fatStr = r.hasIntake && typeof r.fat === 'number' ? `${r.fat.toFixed(1)}g` : '—';
+    const fibStr = r.hasIntake && typeof r.fiber === 'number'
+      ? `${r.fiberUnknown ? '≥' : ''}${r.fiber.toFixed(1)}g`
+      : '—';
+    const naStr = r.hasIntake && typeof r.sodium === 'number'
+      ? `${r.sodiumUnknown ? '≥' : ''}${formatCleanNutrient(r.sodium, { decimals: 1 })}mg`
+      : '—';
+    const kStr = r.hasIntake && typeof r.potassium === 'number'
+      ? `${r.potassiumUnknown ? '≥' : ''}${formatCleanNutrient(r.potassium, { decimals: 1 })}mg`
+      : '—';
 
-    lines.push([displayDate, wStr, calStr, proStr, carbStr, fatStr].join('\t'));
+    lines.push([displayDate, wStr, calStr, proStr, carbStr, fatStr, fibStr, naStr, kStr].join('\t'));
   }
 
   return lines.join('\n');
@@ -672,7 +811,10 @@ export function formatNutritionalTrendComparison(trendOrIntakeHistory, options =
     { key: 'calories', label: 'Calories', unit: 'kcal' },
     { key: 'protein', label: 'Protein', unit: 'g' },
     { key: 'carbs', label: 'Carbs', unit: 'g' },
-    { key: 'fat', label: 'Fat', unit: 'g' }
+    { key: 'fat', label: 'Fat', unit: 'g' },
+    { key: 'fiber', label: 'Fiber', unit: 'g' },
+    { key: 'sodium', label: 'Sodium', unit: 'mg' },
+    { key: 'potassium', label: 'Potassium', unit: 'mg' }
   ];
 
   nutrients.forEach(n => {
@@ -783,6 +925,21 @@ export function formatNutritionalTrendSummary({
   lines.push('── PROTEIN ──');
   buildStatBlock('Protein', intakeStats.protein, 'g').forEach(l => lines.push(l));
 
+  // Dietary Fiber
+  lines.push('');
+  lines.push('── DIETARY FIBER ──');
+  buildStatBlock('Fiber', intakeStats.fiber, 'g').forEach(l => lines.push(l));
+
+  // Sodium
+  lines.push('');
+  lines.push('── SODIUM ──');
+  buildStatBlock('Sodium', intakeStats.sodium, 'mg').forEach(l => lines.push(l));
+
+  // Potassium
+  lines.push('');
+  lines.push('── POTASSIUM ──');
+  buildStatBlock('Potassium', intakeStats.potassium, 'mg').forEach(l => lines.push(l));
+
   // Macro split
   const macroSplitLines = getMacroSplitLines(intakeStats);
   if (macroSplitLines.length > 0) {
@@ -816,7 +973,10 @@ export function formatNutritionalTrendSummary({
     { key: 'calories', label: 'CALORIES', unit: 'kcal', isKcal: true },
     { key: 'carbs', label: 'CARBS', unit: 'g', isKcal: false },
     { key: 'fat', label: 'FAT', unit: 'g', isKcal: false },
-    { key: 'protein', label: 'PROTEIN', unit: 'g', isKcal: false }
+    { key: 'protein', label: 'PROTEIN', unit: 'g', isKcal: false },
+    { key: 'fiber', label: 'FIBER', unit: 'g', isKcal: false },
+    { key: 'sodium', label: 'SODIUM', unit: 'mg', isKcal: false },
+    { key: 'potassium', label: 'POTASSIUM', unit: 'mg', isKcal: false }
   ];
 
   metrics.forEach(m => {

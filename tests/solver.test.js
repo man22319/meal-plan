@@ -529,6 +529,102 @@ export function runSolverTestSuite() {
     }
   }
 
+  // ── TEST 16: Meal-Level & Daily Nutrient Accounting Reconciliation ──
+  {
+    resetTestState();
+    const eps = 1e-6;
+    const approx = (a, b) => Math.abs(a - b) <= eps;
+
+    // Meal 1 (Breakfast, 40% = 934): custom food assigned by ID
+    addCustomFood({
+      name: 'Breakfast Yogurt',
+      amount: 1,
+      unit: 'cup',
+      calories: 300,
+      protein: 20,
+      carbs: 30,
+      fat: 10,
+      meal: 'meal_breakfast'
+    });
+    // Meal 2 (Lunch, 20% = 467): custom food assigned by name (not ID)
+    addCustomFood({
+      name: 'Lunch Wrap',
+      amount: 1,
+      unit: 'wrap',
+      calories: 250,
+      protein: 15,
+      carbs: 25,
+      fat: 9,
+      meal: 'Lunch'
+    });
+    // Unassigned custom food: contributes to daily totals once, not to any meal
+    addCustomFood({
+      name: 'Afternoon Apple',
+      amount: 1,
+      unit: 'medium',
+      calories: 150,
+      protein: 5,
+      carbs: 20,
+      fat: 5,
+      meal: null
+    });
+
+    const outcome = Optimization.solve({ preserveActuals: false });
+    const res = outcome.result;
+    assert('Test 16A: Solver succeeds with meal-assigned and unassigned custom foods',
+      Boolean(res) && !outcome.errors);
+
+    if (res) {
+      const macros = ['calories', 'protein', 'carbs', 'fat'];
+      const [mBreakfast, mLunch, mDinner] = res.mealResults;
+
+      // 1. Meal totals = optimized + assigned custom foods for all macros
+      res.mealResults.forEach(meal => {
+        macros.forEach(k => {
+          assert(`Test 16B: ${meal.name} ${k} equals optimized + custom`,
+            approx(meal[k], meal.optimizedTotals[k] + meal.customFoodTotals[k]) &&
+            approx(meal.combinedTotals[k], meal[k]),
+            `meal=${meal[k]}, opt=${meal.optimizedTotals[k]}, cf=${meal.customFoodTotals[k]}`
+          );
+        });
+        assert(`Test 16C: ${meal.name} calDeviation matches combined vs full targetCalories`,
+          approx(meal.calDeviation, meal.calories - meal.targetCalories));
+        assert(`Test 16C: ${meal.name} optimizedCalDeviation matches optimized vs remainingTargetCalories`,
+          approx(meal.optimizedCalDeviation, meal.optimizedTotals.calories - meal.remainingTargetCalories));
+      });
+
+      // 2. Meal assigned by ID and by name both deduct from remaining target & contribute once
+      assert('Test 16D: Breakfast custom food counted once in Breakfast',
+        mBreakfast.customFoodCount === 1 &&
+        approx(mBreakfast.customFoodTotals.calories, 300) &&
+        approx(mBreakfast.remainingTargetCalories, mBreakfast.targetCalories - 300));
+      assert('Test 16D: Lunch custom food (assigned by name) counted once in Lunch',
+        mLunch.customFoodCount === 1 &&
+        approx(mLunch.customFoodTotals.calories, 250) &&
+        approx(mLunch.remainingTargetCalories, mLunch.targetCalories - 250));
+
+      // 3. Meal without custom foods preserves existing behavior
+      assert('Test 16E: Dinner without custom foods has identical optimized and combined totals',
+        mDinner.customFoodCount === 0 &&
+        approx(mDinner.customFoodTotals.calories, 0) &&
+        approx(mDinner.calories, mDinner.optimizedTotals.calories) &&
+        approx(mDinner.remainingTargetCalories, mDinner.targetCalories));
+
+      // 4. Daily totals reconcile without double-counting
+      const unassigned = { calories: 150, protein: 5, carbs: 20, fat: 5 };
+      macros.forEach(k => {
+        const sumOpt = res.mealResults.reduce((s, m) => s + m.optimizedTotals[k], 0);
+        const sumCombinedMeals = res.mealResults.reduce((s, m) => s + m.combinedTotals[k], 0);
+        assert(`Test 16F: Daily optimized totals[${k}] equals sum of meal optimizedTotals`,
+          approx(res.totals[k], sumOpt));
+        assert(`Test 16F: Daily combinedTotals[${k}] equals totals + customFoodTotals`,
+          approx(res.combinedTotals[k], res.totals[k] + res.customFoodTotals[k]));
+        assert(`Test 16F: Sum of meal combinedTotals + unassigned equals daily combinedTotals[${k}]`,
+          approx(sumCombinedMeals + unassigned[k], res.combinedTotals[k]));
+      });
+    }
+  }
+
   console.log(`\nMacro-Calorie Solver Tests: ${failed === 0 ? 'ALL PASSED' : `${failed} FAILED`}\n`);
   if (failed > 0) {
     process.exitCode = 1;

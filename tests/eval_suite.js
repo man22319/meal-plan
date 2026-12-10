@@ -44,6 +44,7 @@ import { runStatsTestSuite } from './stats.test.js';
 import { runCollapsibleSectionsTestSuite } from './collapsible_sections.test.js';
 import { runSafetyCheckerTestSuite } from './safety_checker.test.js';
 import { runAppraiserTestSuite } from './appraiser.test.js';
+import { runSodiumFiberPotassiumTestSuite } from './sodium_fiber_potassium.test.js';
 
 runSolverTestSuite();
 runCustomFoodsTestSuite();
@@ -56,6 +57,7 @@ runFormattersTests();
 runCollapsibleSectionsTestSuite();
 runSafetyCheckerTestSuite();
 runAppraiserTestSuite();
+runSodiumFiberPotassiumTestSuite();
 
 // Base nutritional target
 export const DAILY_TARGET = {

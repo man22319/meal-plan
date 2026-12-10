@@ -11,6 +11,7 @@
 // Invariant: Σ eatenQuantity(foodDefId) = Consolidated eaten display
 
 import { generateId } from './state.js';
+import { ADDITIONAL_NUTRIENTS, parseOptionalNutrient, scaleNutrientByServings } from './nutrients.js';
 
 /**
  * Duplicates a meal item instance while preserving its food definition
@@ -34,6 +35,17 @@ export function duplicateMealItem(item) {
   const carbsPerServing = item.carbsPerServing ?? (item.carbs !== undefined && item.carbs !== null ? (item.carbs / servings) : 0);
   const fatPerServing = item.fatPerServing ?? (item.fat !== undefined && item.fat !== null ? (item.fat / servings) : 0);
 
+  const resolveOptPerServing = (k) => {
+    const direct = parseOptionalNutrient(item[`${k}PerServing`]);
+    if (direct !== null) return direct;
+    const totalVal = parseOptionalNutrient(item[k]);
+    if (totalVal !== null && servings > 0) return totalVal / servings;
+    return null;
+  };
+  const fiberPerServing = resolveOptPerServing('fiber');
+  const sodiumPerServing = resolveOptPerServing('sodium');
+  const potassiumPerServing = resolveOptPerServing('potassium');
+
   return {
     mealItemId: generateId('item'),
     foodDefinitionId,
@@ -47,11 +59,17 @@ export function duplicateMealItem(item) {
     calories: item.calories ?? (caloriesPerServing * servings),
     protein: item.protein ?? (proteinPerServing * servings),
     carbs: item.carbs ?? (carbsPerServing * servings),
+    fiber: parseOptionalNutrient(item.fiber) ?? scaleNutrientByServings(fiberPerServing, servings),
     fat: item.fat ?? (fatPerServing * servings),
+    sodium: parseOptionalNutrient(item.sodium) ?? scaleNutrientByServings(sodiumPerServing, servings),
+    potassium: parseOptionalNutrient(item.potassium) ?? scaleNutrientByServings(potassiumPerServing, servings),
     caloriesPerServing,
     proteinPerServing,
     carbsPerServing,
+    fiberPerServing,
     fatPerServing,
+    sodiumPerServing,
+    potassiumPerServing,
     custom: Boolean(item.custom),
     quantityMode: item.quantityMode || 'continuous',
     minServings: item.minServings,
@@ -86,11 +104,22 @@ export function getCanonicalNutrientDensity(item) {
     ? item.fatPerServing
     : (typeof item.fat === 'number' ? item.fat : 0);
 
+  const resolveOptPerUnit = (k) => {
+    const perServ = parseOptionalNutrient(item[`${k}PerServing`]);
+    if (perServ !== null) return perServ / servingSize;
+    const total = parseOptionalNutrient(item[k]);
+    if (total !== null) return total / servingSize;
+    return null;
+  };
+
   return {
     caloriesPerUnit: calPerServing / servingSize,
     proteinPerUnit: proPerServing / servingSize,
     carbsPerUnit: carbPerServing / servingSize,
-    fatPerUnit: fatPerServing / servingSize
+    fiberPerUnit: resolveOptPerUnit('fiber'),
+    fatPerUnit: fatPerServing / servingSize,
+    sodiumPerUnit: resolveOptPerUnit('sodium'),
+    potassiumPerUnit: resolveOptPerUnit('potassium')
   };
 }
 
@@ -228,6 +257,18 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
             const proPerServing = item.proteinPerServing ?? (item.protein !== undefined && item.servings ? item.protein / item.servings : (item.protein ?? 0));
             const carbPerServing = item.carbsPerServing ?? (item.carbs !== undefined && item.servings ? item.carbs / item.servings : (item.carbs ?? 0));
             const fatPerServing = item.fatPerServing ?? (item.fat !== undefined && item.servings ? item.fat / item.servings : (item.fat ?? 0));
+            const knownIng = Array.isArray(knownIngredients)
+              ? knownIngredients.find(i => i.id === foodDefId || i.name === item.name)
+              : null;
+            const resolveItemOpt = (k) => {
+              const direct = parseOptionalNutrient(item[`${k}PerServing`]);
+              if (direct !== null) return direct;
+              const scaled = parseOptionalNutrient(item[k]);
+              if (scaled !== null && typeof item.servings === 'number' && item.servings > 0) {
+                return scaled / item.servings;
+              }
+              return parseOptionalNutrient(knownIng?.[k]);
+            };
 
             group = {
               foodDefinitionId: foodDefId,
@@ -237,7 +278,10 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
               caloriesPerServing: calPerServing,
               proteinPerServing: proPerServing,
               carbsPerServing: carbPerServing,
+              fiberPerServing: resolveItemOpt('fiber'),
               fatPerServing: fatPerServing,
+              sodiumPerServing: resolveItemOpt('sodium'),
+              potassiumPerServing: resolveItemOpt('potassium'),
               custom: Boolean(item.custom),
               plannedAmount: 0,
               totalServings: 0,
@@ -296,7 +340,10 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
           caloriesPerServing: cal,
           proteinPerServing: pro,
           carbsPerServing: carb,
+          fiberPerServing: parseOptionalNutrient(cf.fiber),
           fatPerServing: fat,
+          sodiumPerServing: parseOptionalNutrient(cf.sodium),
+          potassiumPerServing: parseOptionalNutrient(cf.potassium),
           custom: true,
           plannedAmount: 0,
           totalServings: 0,
@@ -382,7 +429,10 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
           caloriesPerServing: calPerServing,
           proteinPerServing: proPerServing,
           carbsPerServing: carbPerServing,
+          fiberPerServing: parseOptionalNutrient(known?.fiber),
           fatPerServing: fatPerServing,
+          sodiumPerServing: parseOptionalNutrient(known?.sodium),
+          potassiumPerServing: parseOptionalNutrient(known?.potassium),
           custom: Boolean(known?.custom),
           plannedAmount: 0,
           totalServings: 0,
@@ -423,9 +473,27 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
  */
 export function calculateConsumption(aggregatedFoods = [], ateSoFar = {}) {
   const items = [];
-  const remainingTotals = { calories: 0, protein: 0, carbs: 0, fat: 0 };
-  const eatenTotals = { calories: 0, protein: 0, carbs: 0, fat: 0 };
-  const plannedTotals = { calories: 0, protein: 0, carbs: 0, fat: 0 };
+  const remainingTotals = {
+    calories: 0, protein: 0, carbs: 0, fat: 0,
+    fiber: 0, sodium: 0, potassium: 0,
+    fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false
+  };
+  const eatenTotals = {
+    calories: 0, protein: 0, carbs: 0, fat: 0,
+    fiber: 0, sodium: 0, potassium: 0,
+    fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false
+  };
+  const plannedTotals = {
+    calories: 0, protein: 0, carbs: 0, fat: 0,
+    fiber: 0, sodium: 0, potassium: 0,
+    fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false
+  };
+
+  const secTrack = {
+    remaining: { fiber: { sum: 0, hasKnown: false, hasUnknown: false }, sodium: { sum: 0, hasKnown: false, hasUnknown: false }, potassium: { sum: 0, hasKnown: false, hasUnknown: false } },
+    eaten: { fiber: { sum: 0, hasKnown: false, hasUnknown: false }, sodium: { sum: 0, hasKnown: false, hasUnknown: false }, potassium: { sum: 0, hasKnown: false, hasUnknown: false } },
+    planned: { fiber: { sum: 0, hasKnown: false, hasUnknown: false }, sodium: { sum: 0, hasKnown: false, hasUnknown: false }, potassium: { sum: 0, hasKnown: false, hasUnknown: false } }
+  };
 
   aggregatedFoods.forEach(food => {
     // Precedence:
@@ -477,6 +545,42 @@ export function calculateConsumption(aggregatedFoods = [], ateSoFar = {}) {
     plannedTotals.carbs += planCarb;
     plannedTotals.fat += planFat;
 
+    const remSec = {};
+    const eatSec = {};
+    const planSec = {};
+
+    ADDITIONAL_NUTRIENTS.forEach(k => {
+      const dens = parseOptionalNutrient(d[`${k}PerUnit`]);
+      remSec[k] = dens !== null ? dens * remaining : null;
+      eatSec[k] = dens !== null ? dens * eaten : null;
+      planSec[k] = dens !== null ? dens * planned : null;
+
+      if (remaining > 0) {
+        if (remSec[k] !== null) {
+          secTrack.remaining[k].sum += remSec[k];
+          secTrack.remaining[k].hasKnown = true;
+        } else {
+          secTrack.remaining[k].hasUnknown = true;
+        }
+      }
+      if (eaten > 0) {
+        if (eatSec[k] !== null) {
+          secTrack.eaten[k].sum += eatSec[k];
+          secTrack.eaten[k].hasKnown = true;
+        } else {
+          secTrack.eaten[k].hasUnknown = true;
+        }
+      }
+      if (planned > 0) {
+        if (planSec[k] !== null) {
+          secTrack.planned[k].sum += planSec[k];
+          secTrack.planned[k].hasKnown = true;
+        } else {
+          secTrack.planned[k].hasUnknown = true;
+        }
+      }
+    });
+
     items.push({
       foodDefinitionId: food.foodDefinitionId,
       name: food.name,
@@ -485,7 +589,10 @@ export function calculateConsumption(aggregatedFoods = [], ateSoFar = {}) {
       caloriesPerServing: food.caloriesPerServing,
       proteinPerServing: food.proteinPerServing,
       carbsPerServing: food.carbsPerServing,
+      fiberPerServing: parseOptionalNutrient(food.fiberPerServing),
       fatPerServing: food.fatPerServing,
+      sodiumPerServing: parseOptionalNutrient(food.sodiumPerServing),
+      potassiumPerServing: parseOptionalNutrient(food.potassiumPerServing),
       density: food.density,
       custom: food.custom,
       unplanned: Boolean(food.unplanned),
@@ -498,21 +605,40 @@ export function calculateConsumption(aggregatedFoods = [], ateSoFar = {}) {
         calories: remCal,
         protein: remPro,
         carbs: remCarb,
-        fat: remFat
+        fat: remFat,
+        ...remSec
       },
       eatenMacros: {
         calories: eatCal,
         protein: eatPro,
         carbs: eatCarb,
-        fat: eatFat
+        fat: eatFat,
+        ...eatSec
       },
       plannedMacros: {
         calories: planCal,
         protein: planPro,
         carbs: planCarb,
-        fat: planFat
+        fat: planFat,
+        ...planSec
       }
     });
+  });
+
+  ADDITIONAL_NUTRIENTS.forEach(k => {
+    const applyTrack = (totalsObj, track) => {
+      if (track.hasKnown) {
+        totalsObj[k] = track.sum;
+      } else if (track.hasUnknown) {
+        totalsObj[k] = null;
+      } else {
+        totalsObj[k] = 0;
+      }
+      totalsObj[`${k}Unknown`] = track.hasUnknown;
+    };
+    applyTrack(remainingTotals, secTrack.remaining[k]);
+    applyTrack(eatenTotals, secTrack.eaten[k]);
+    applyTrack(plannedTotals, secTrack.planned[k]);
   });
 
   return {

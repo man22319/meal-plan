@@ -93,7 +93,7 @@ export const Validation = {
       }
       const macros = { calories, protein, carbs, fat };
       ['calories', 'protein', 'carbs', 'fat'].forEach(k => {
-        if (typeof macros[k] !== 'number' || isNaN(macros[k])) {
+        if (typeof macros[k] !== 'number' || !Number.isFinite(macros[k])) {
           errors.push(`"${label}": ${k} must be a number.`);
         } else if (macros[k] < 0) {
           errors.push(`"${label}": ${k} cannot be negative.`);
@@ -102,7 +102,7 @@ export const Validation = {
       ['fiber', 'sodium', 'potassium'].forEach(k => {
         const val = ing[k];
         if (val !== undefined && val !== null && val !== '') {
-          if (typeof val !== 'number' || isNaN(val)) {
+          if (typeof val !== 'number' || !Number.isFinite(val)) {
             errors.push(`"${label}": ${k} must be a number.`);
           } else if (val < 0) {
             errors.push(`"${label}": ${k} cannot be negative.`);

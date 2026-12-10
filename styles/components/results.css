@@ -299,6 +299,47 @@
   flex-shrink: 0;
 }
 
+.result-meal-micros {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+}
+
+.result-micro-item {
+  font-family: 'IBM Plex Mono', monospace;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.result-micro-item .lbl {
+  font-size: 0.68rem;
+  color: var(--dim);
+  font-weight: 500;
+  letter-spacing: 0.4px;
+}
+
+.result-micro-item .val {
+  font-size: 0.72rem;
+  color: var(--silver);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.result-micro-item .val .unit {
+  font-size: 0.64rem;
+  color: var(--dim);
+  margin-left: 3px;
+}
+
+.micro-partial-tag {
+  color: var(--silver);
+  opacity: 0.85;
+}
+
 .result-no-items {
   color: var(--dim);
   font-family: 'IBM Plex Mono', monospace;
@@ -1652,7 +1693,8 @@
   color: var(--white);
 }
 
-.history-table .col-fat {
+.history-table .col-fat,
+.history-table .col-potassium {
   padding-right: 14px;
 }
 

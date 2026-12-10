@@ -18,9 +18,13 @@ import {
   validateCustomFood,
   getPlanningValue,
   getRecordedValue,
-  recordPartialConsumption
+  recordPartialConsumption,
+  getCustomFoodsForMeal,
+  getUnassignedCustomFoods,
+  resolveMealTotals
 } from '../src/core/customFoods.js';
 import { solveModel } from '../src/core/solver.js';
+import { UI } from '../src/ui/render.js';
 import { createIntakeSnapshot, recordIntakeSnapshot } from '../src/core/history.js';
 import { calculateAverageIntake, getCombinedHistoryRows } from '../src/core/stats.js';
 import { ImportExport } from '../src/io/persistence.js';
@@ -1103,6 +1107,138 @@ export function runCustomFoodsTestSuite() {
   assert.strictEqual(cf.isEaten, true);
 
   console.log('[CF-28] Custom Food Partial Consumption Cumulative Accounting: PASSED');
+}
+
+// ── TEST 29: Meal-Level Accounting, Partitioning & UI Card Scope Reconciliation ──
+{
+  resetTestState();
+  // Assign custom foods by ID, case-insensitive name, and stale/unassigned
+  addCustomFood({
+    name: 'Oat Shake',
+    amount: 1,
+    unit: 'cup',
+    calories: 320,
+    protein: 24,
+    carbs: 36,
+    fat: 8,
+    meal: 'breakfast' // case-insensitive meal name
+  });
+  addCustomFood({
+    name: 'Mystery Dressing',
+    amount: 1,
+    unit: 'tbsp',
+    calories: 120,
+    protein: null, // unknown protein!
+    carbs: 2,
+    fat: 12,
+    meal: 'meal_lunch'
+  });
+  addCustomFood({
+    name: 'Orphan Snack',
+    amount: 1,
+    unit: 'bar',
+    calories: 200,
+    protein: 10,
+    carbs: 25,
+    fat: 6,
+    meal: 'deleted_meal_id'
+  });
+
+  // Partitioning invariant: every custom food belongs to at most 1 meal or unassigned
+  const bfCf = getCustomFoodsForMeal(state.meals[0], state.customFoods, state.meals);
+  const luCf = getCustomFoodsForMeal(state.meals[1], state.customFoods, state.meals);
+  const dnCf = getCustomFoodsForMeal(state.meals[2], state.customFoods, state.meals);
+  const unCf = getUnassignedCustomFoods(state.customFoods, state.meals);
+  assert.strictEqual(bfCf.length, 1);
+  assert.strictEqual(bfCf[0].name, 'Oat Shake');
+  assert.strictEqual(luCf.length, 1);
+  assert.strictEqual(luCf[0].name, 'Mystery Dressing');
+  assert.strictEqual(dnCf.length, 0);
+  assert.strictEqual(unCf.length, 1);
+  assert.strictEqual(unCf[0].name, 'Orphan Snack');
+
+  // Meal remaining target recognizes case-insensitive meal assignment
+  const bfFullTarget = 0.4 * state.targets.calories; // 934
+  const bfRem = getRemainingMealTarget(state.meals[0], bfFullTarget, state.customFoods, { meals: state.meals });
+  assert.strictEqual(bfRem.consumed, 320);
+  assert.ok(Math.abs(bfRem.value - (bfFullTarget - 320)) < 1e-6);
+
+  // Solve and verify UI.renderResults() displays matching scopes
+  const outcome = solveModel(state);
+  assert.strictEqual(outcome.feasible, true);
+  state.result = outcome.result;
+
+  const prevDoc = global.document;
+  const domMap = new Map();
+  const makeEl = (id) => {
+    const el = {
+      id,
+      innerHTML: '',
+      textContent: '',
+      className: '',
+      disabled: false,
+      dataset: {},
+      classList: { add() {}, remove() {}, toggle() {} },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      setAttribute() {},
+      removeAttribute() {},
+      scrollIntoView() {}
+    };
+    domMap.set(id, el);
+    return el;
+  };
+  ['results-section', 'meal-result-cards', 'unassigned-custom-cards', 'consumption-container', 'daily-summary', 'approx-notice', 'custom-food-infeasible-notice', 'solver-debug-container', 'uneaten-all-btn'].forEach(makeEl);
+  global.document = {
+    getElementById: (id) => domMap.get(id) || null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: () => ({
+      _t: '',
+      set textContent(v) { this._t = v; },
+      get innerHTML() { return String(this._t); }
+    })
+  };
+
+  try {
+    UI.renderResults({ scroll: false });
+    const cardsHtml = domMap.get('meal-result-cards').innerHTML;
+    const unassignedHtml = domMap.get('unassigned-custom-cards').innerHTML;
+    const summaryHtml = domMap.get('daily-summary').innerHTML;
+
+    const bfMeal = state.result.mealResults[0];
+    const bfResolved = resolveMealTotals(bfMeal, state.customFoods, state.meals);
+    const expectedBfCal = Math.round(bfResolved.combinedTotals.calories);
+    const expectedBfTarget = Math.round(bfMeal.targetCalories);
+    const expectedBfOpt = Math.round(bfResolved.optimizedTotals.calories);
+    const expectedBfRem = Math.round(bfResolved.remainingTargetCalories);
+
+    assert.ok(cardsHtml.includes(`<span class="result-cal-actual">${expectedBfCal}</span>`),
+      `Breakfast card must show combined calories ${expectedBfCal}`);
+    assert.ok(cardsHtml.includes(`<span class="result-cal-target">/ ${expectedBfTarget} kcal</span>`),
+      `Breakfast card must show full target ${expectedBfTarget}`);
+    assert.ok(cardsHtml.includes(`Optimized: ${expectedBfOpt} / ${expectedBfRem} kcal · Custom: 320 kcal`),
+      'Breakfast card must label optimized vs remaining target and custom calories');
+
+    // Lunch has unknown protein on Mystery Dressing -> shows ≥ or — without fabricating 0
+    const luMeal = state.result.mealResults[1];
+    assert.strictEqual(luMeal.proteinUnknown, true);
+    if (luMeal.items.length === 0) {
+      assert.strictEqual(luMeal.protein, null, 'No optimizer items + unknown custom protein must remain null');
+    } else {
+      assert.ok(cardsHtml.includes(`≥${luMeal.protein.toFixed(1)}<span class="unit">g</span>`),
+        'Mixed optimizer + unknown custom protein must display ≥ prefix');
+    }
+
+    // Stale/unrecognized meal custom food appears in Unassigned card
+    assert.ok(unassignedHtml.includes('Orphan Snack'), 'Stale-meal custom food rendered in unassigned card');
+    assert.ok(summaryHtml.includes('CUSTOM FOODS'), 'Daily summary includes custom foods breakdown');
+  } finally {
+    global.document = prevDoc;
+  }
+
+  console.log('[CF-29] Meal-Level Accounting, Partitioning & UI Card Scope Reconciliation: PASSED');
 }
 
   // Reset state back to defaults so other test suites are clean

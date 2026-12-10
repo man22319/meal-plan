@@ -14,6 +14,23 @@ import {
   formatDeltaJ,
   formatNutritionalTrendComparison
 } from '../src/core/formatters.js';
+import { solveModel } from '../src/core/solver.js';
+import { addCustomFood } from '../src/core/customFoods.js';
+import { state, DEFAULT_TARGETS, DEFAULT_MEALS, DEFAULT_INGREDIENTS } from '../src/core/state.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+if (typeof global.solver === 'undefined') {
+  const vendorSolverPath = path.resolve(__dirname, '../src/vendor/solver.js');
+  const vendorCode = fs.readFileSync(vendorSolverPath, 'utf8');
+  const solverSandbox = {};
+  const initSolver = new Function('window', 'self', 'exports', 'module', vendorCode);
+  initSolver(solverSandbox, solverSandbox, undefined, undefined);
+  global.solver = solverSandbox.solver;
+}
 
 let failed = 0;
 function assert(name, condition, details = '') {
@@ -659,6 +676,59 @@ console.log('══════════════════════�
   // 6. formatNutritionalSummary alias
   assert('Test L: formatNutritionalSummary alias exists and is identical',
     formatNutritionalSummary === formatNutritionalTrendSummary);
+}
+
+// ── TEST M: formatDailySummary Meal-Level Accounting & Scope Reconciliation ──
+{
+  state.targets = JSON.parse(JSON.stringify(DEFAULT_TARGETS));
+  state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
+  state.ingredients = JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS));
+  state.customFoods = [];
+  state.actuals = {};
+  state.eatenItems = {};
+
+  addCustomFood({
+    name: 'Lunch Salad',
+    amount: 1,
+    unit: 'bowl',
+    calories: 300,
+    protein: 20,
+    carbs: 25,
+    fat: 12,
+    meal: 'Lunch'
+  });
+
+  const outcome = solveModel(state);
+  const res = outcome.result;
+  assert('Test M: Solver feasible for formatter test', outcome.feasible && Boolean(res));
+
+  if (res) {
+    const text3 = formatDailySummary(res, state.targets, state.customFoods);
+    const text2 = formatDailySummary(res, state.targets);
+
+    const lunch = res.mealResults[1];
+    const dinner = res.mealResults[2];
+    const lunchCal = Math.round(lunch.calories);
+    const lunchTgt = Math.round(lunch.targetCalories);
+    const lunchOpt = Math.round(lunch.optimizedTotals.calories);
+    const lunchRem = Math.round(lunch.remainingTargetCalories);
+    const dinnerCal = Math.round(dinner.calories);
+    const dinnerTgt = Math.round(dinner.targetCalories);
+
+    assert('Test M: Lunch Meal Total reconciles combined calories against full meal target',
+      text3.includes(`Meal Total: ${lunchCal} / ${lunchTgt} kcal`), `Got:\n${text3}`);
+    assert('Test M: Lunch explicitly labels optimized vs remaining target and custom calories',
+      text3.includes(`Optimized: ${lunchOpt} / ${lunchRem} kcal · Custom: 300 kcal`), `Got:\n${text3}`);
+    assert('Test M: Dinner without custom foods prints Meal Total without Optimized sub-line',
+      text3.includes(`Meal Total: ${dinnerCal} / ${dinnerTgt} kcal`));
+    assert('Test M: 2-arg formatDailySummary preserves meal and daily totals without double-counting',
+      text2.includes(`Meal Total: ${lunchCal} / ${lunchTgt} kcal`) &&
+      text2.includes(`Optimized: ${lunchOpt} / ${lunchRem} kcal · Custom: 300 kcal`) &&
+      text2.includes(`TOTAL: ${Math.round(res.combinedTotals.calories)} kcal`) &&
+      text3.includes('Custom · Lunch Salad — 1 bowl — 300 kcal'));
+  }
+
+  state.customFoods = [];
 }
 
 

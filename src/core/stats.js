@@ -2,6 +2,8 @@
 // STATS — Pure Longitudinal Statistical Functions
 // ══════════════════════════════════════════
 
+import { ALL_NUTRIENTS } from './nutrients.js';
+
 /**
  * Parses YYYY-MM-DD string into a UTC midnight Date timestamp (in ms)
  * to avoid timezone shifting issues.
@@ -562,7 +564,7 @@ export function calculateWeightTrend(weightHistory, { windowDays = 14, minObserv
  */
 export function calculateIntakeStats(intakeHistory, days = 7, referenceDate = null, fallbackTargets = null) {
   const obs = getIntakeObservations(intakeHistory, days, referenceDate);
-  const nutrients = ['calories', 'protein', 'carbs', 'fat'];
+  const nutrients = ALL_NUTRIENTS;
   const distinctDays = new Set();
 
   obs.forEach(({ date, totals }) => {
@@ -663,7 +665,10 @@ export function calculateAverageIntake(intakeHistory, days = 7, referenceDate = 
     calories: stats.calories.mean,
     protein: stats.protein.mean,
     carbs: stats.carbs.mean,
-    fat: stats.fat.mean
+    fat: stats.fat.mean,
+    fiber: stats.fiber.mean,
+    sodium: stats.sodium.mean,
+    potassium: stats.potassium.mean
   };
 }
 
@@ -695,6 +700,12 @@ export function getCombinedHistoryRows(weightHistory = {}, intakeHistory = {}) {
         protein: totals ? totals.protein : null,
         carbs: totals ? totals.carbs : null,
         fat: totals ? totals.fat : null,
+        fiber: totals && typeof totals.fiber === 'number' ? totals.fiber : null,
+        sodium: totals && typeof totals.sodium === 'number' ? totals.sodium : null,
+        potassium: totals && typeof totals.potassium === 'number' ? totals.potassium : null,
+        fiberUnknown: Boolean(totals?.fiberUnknown),
+        sodiumUnknown: Boolean(totals?.sodiumUnknown),
+        potassiumUnknown: Boolean(totals?.potassiumUnknown),
         hasIntake: totals !== null,
         items: intakeRec?.items || []
       };
@@ -764,7 +775,7 @@ export function calculateNutritionalTrendComparison(intakeHistory, {
   const previousObservations = getIntakeObservations(intakeHistory, windowDays, windows.previousEnd);
 
   const deltas = {};
-  const nutrients = ['calories', 'protein', 'carbs', 'fat'];
+  const nutrients = ALL_NUTRIENTS;
   nutrients.forEach(nutrient => {
     const cur = currentStats[nutrient];
     const prev = previousStats[nutrient];

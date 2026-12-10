@@ -68,7 +68,7 @@ export const Persistence = {
             const parseOptNutrient = (val) => (
               val === '' || val === null || typeof val === 'undefined'
                 ? ''
-                : (typeof val === 'number' && !isNaN(val) && val >= 0 ? val : '')
+                : (typeof val === 'number' && Number.isFinite(val) && val >= 0 ? val : '')
             );
 
             return {
@@ -261,10 +261,10 @@ export const ImportExport = {
         calories: (ing.calories === '' || typeof ing.calories === 'undefined') ? 0 : Number(ing.calories),
         protein: (ing.protein === '' || typeof ing.protein === 'undefined') ? 0 : Number(ing.protein),
         carbs: (ing.carbs === '' || typeof ing.carbs === 'undefined') ? 0 : Number(ing.carbs),
-        fiber: (typeof ing.fiber === 'number' && !isNaN(ing.fiber) && ing.fiber >= 0) ? ing.fiber : null,
+        fiber: (typeof ing.fiber === 'number' && Number.isFinite(ing.fiber) && ing.fiber >= 0) ? ing.fiber : null,
         fat: (ing.fat === '' || typeof ing.fat === 'undefined') ? 0 : Number(ing.fat),
-        sodium: (typeof ing.sodium === 'number' && !isNaN(ing.sodium) && ing.sodium >= 0) ? ing.sodium : null,
-        potassium: (typeof ing.potassium === 'number' && !isNaN(ing.potassium) && ing.potassium >= 0) ? ing.potassium : null,
+        sodium: (typeof ing.sodium === 'number' && Number.isFinite(ing.sodium) && ing.sodium >= 0) ? ing.sodium : null,
+        potassium: (typeof ing.potassium === 'number' && Number.isFinite(ing.potassium) && ing.potassium >= 0) ? ing.potassium : null,
         minServings: (ing.minServings === '' || typeof ing.minServings === 'undefined') ? 0 : (typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0),
         maxServings: (ing.maxServings === '' || typeof ing.maxServings === 'undefined') ? 5 : (typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5),
         quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
@@ -317,10 +317,10 @@ export const ImportExport = {
           calories: ing.calories,
           protein: ing.protein,
           carbs: ing.carbs,
-          fiber: (typeof ing.fiber === 'number' && !isNaN(ing.fiber) && ing.fiber >= 0) ? ing.fiber : '',
+          fiber: (typeof ing.fiber === 'number' && Number.isFinite(ing.fiber) && ing.fiber >= 0) ? ing.fiber : '',
           fat: ing.fat,
-          sodium: (typeof ing.sodium === 'number' && !isNaN(ing.sodium) && ing.sodium >= 0) ? ing.sodium : '',
-          potassium: (typeof ing.potassium === 'number' && !isNaN(ing.potassium) && ing.potassium >= 0) ? ing.potassium : '',
+          sodium: (typeof ing.sodium === 'number' && Number.isFinite(ing.sodium) && ing.sodium >= 0) ? ing.sodium : '',
+          potassium: (typeof ing.potassium === 'number' && Number.isFinite(ing.potassium) && ing.potassium >= 0) ? ing.potassium : '',
           minServings: typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0,
           maxServings: typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5,
           quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
@@ -431,7 +431,7 @@ export const ImportExport = {
       });
       ['fiber', 'sodium', 'potassium'].forEach(k => {
         if (typeof ing[k] !== 'undefined' && ing[k] !== null) {
-          if (typeof ing[k] !== 'number' || isNaN(ing[k]) || ing[k] < 0) {
+          if (typeof ing[k] !== 'number' || !Number.isFinite(ing[k]) || ing[k] < 0) {
             errors.push(`"${label}": "${k}" must be a non-negative number or null.`);
           }
         }
@@ -527,13 +527,13 @@ export const ImportExport = {
             errors.push(`intakeHistory["${date}"]: missing "totals" object.`);
             return;
           }
-          ['calories', 'protein', 'carbs', 'fat'].forEach(k => {
+          ['calories', 'protein', 'carbs', 'fat', 'fiber', 'sodium', 'potassium'].forEach(k => {
             const v = rec.totals[k];
-            if (typeof v !== 'undefined' && v !== null && (typeof v !== 'number' || v < 0)) {
+            if (typeof v !== 'undefined' && v !== null && (typeof v !== 'number' || !Number.isFinite(v) || v < 0)) {
               errors.push(`intakeHistory["${date}"].totals.${k} must be a non-negative number or null.`);
             }
           });
-          ['caloriesUnknown', 'proteinUnknown', 'carbsUnknown', 'fatUnknown'].forEach(k => {
+          ['caloriesUnknown', 'proteinUnknown', 'carbsUnknown', 'fatUnknown', 'fiberUnknown', 'sodiumUnknown', 'potassiumUnknown'].forEach(k => {
             const v = rec.totals[k];
             if (typeof v !== 'undefined' && typeof v !== 'boolean') {
               errors.push(`intakeHistory["${date}"].totals.${k} must be a boolean.`);
@@ -552,9 +552,9 @@ export const ImportExport = {
                   errors.push(`intakeHistory["${date}"].items[${itIdx}].isCustomFood must be a boolean.`);
                 }
                 if (it.nutrients && typeof it.nutrients === 'object') {
-                  ['calories', 'protein', 'carbs', 'fat'].forEach(k => {
+                  ['calories', 'protein', 'carbs', 'fat', 'fiber', 'sodium', 'potassium'].forEach(k => {
                     const nv = it.nutrients[k];
-                    if (typeof nv !== 'undefined' && nv !== null && (typeof nv !== 'number' || nv < 0)) {
+                    if (typeof nv !== 'undefined' && nv !== null && (typeof nv !== 'number' || !Number.isFinite(nv) || nv < 0)) {
                       errors.push(`intakeHistory["${date}"].items[${itIdx}].nutrients.${k} must be a non-negative number or null.`);
                     }
                   });

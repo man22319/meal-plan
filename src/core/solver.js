@@ -10,8 +10,21 @@
 import { state, ensureId, generateId, copyMeal, ensureIngredientId } from './state.js';
 import { Validation } from './validation.js';
 import { PRECISION } from './precision.js';
-import { getRemainingTargets, getRemainingMealTarget, aggregateCustomFoods, getPlanningValue } from './customFoods.js';
+import {
+  getRemainingTargets,
+  getRemainingMealTarget,
+  getPlanningValue,
+  summarizeCustomFoodTotals,
+  combineNutrientTotals,
+  resolveMealTotals
+} from './customFoods.js';
 import { distributeConsolidatedEaten } from './consumption.js';
+import {
+  ADDITIONAL_NUTRIENTS,
+  parseOptionalNutrient,
+  scaleNutrientByServings,
+  aggregateNutrientFields
+} from './nutrients.js';
 
 /**
  * Validates whether a solver-generated allocation is practically meaningful.
@@ -177,12 +190,16 @@ export function extractResults(raw, customState = state) {
       calories: resolveNutrient('calories'),
       protein: resolveNutrient('protein'),
       carbs: resolveNutrient('carbs'),
+      fiber: parseOptionalNutrient(ing.fiber),
       fat: resolveNutrient('fat'),
+      sodium: parseOptionalNutrient(ing.sodium),
+      potassium: parseOptionalNutrient(ing.potassium),
       minServings: (ing.minServings === '' || typeof ing.minServings === 'undefined') ? 0 : Number(ing.minServings),
       maxServings: (ing.maxServings === '' || typeof ing.maxServings === 'undefined') ? 5 : Number(ing.maxServings)
     };
   });
 
+  const cfFoods = customState?.customFoods || state.customFoods || [];
   const mealResults = meals.map((meal, j) => {
     const items = [];
     let mCal = 0, mPro = 0, mCarb = 0, mFat = 0;
@@ -211,6 +228,9 @@ export function extractResults(raw, customState = state) {
           const itemPro = servings * ing.protein;
           const itemCarb = servings * ing.carbs;
           const itemFat = servings * ing.fat;
+          const itemFiber = scaleNutrientByServings(ing.fiber, servings);
+          const itemSodium = scaleNutrientByServings(ing.sodium, servings);
+          const itemPotassium = scaleNutrientByServings(ing.potassium, servings);
 
           items.push({
             id: ing.id,
@@ -231,11 +251,17 @@ export function extractResults(raw, customState = state) {
             calories: itemCal,
             protein: itemPro,
             carbs: itemCarb,
+            fiber: itemFiber,
             fat: itemFat,
+            sodium: itemSodium,
+            potassium: itemPotassium,
             caloriesPerServing: ing.calories,
             proteinPerServing: ing.protein,
             carbsPerServing: ing.carbs,
+            fiberPerServing: ing.fiber,
             fatPerServing: ing.fat,
+            sodiumPerServing: ing.sodium,
+            potassiumPerServing: ing.potassium,
             custom: Boolean(ing.custom),
             selected: servings > PRECISION.SERVING_MIN_EPS || z > 0.5,
             quantityMode: ing.quantityMode || 'continuous',
@@ -264,6 +290,9 @@ export function extractResults(raw, customState = state) {
           const itemPro = s * ing.protein;
           const itemCarb = s * ing.carbs;
           const itemFat = s * ing.fat;
+          const itemFiber = scaleNutrientByServings(ing.fiber, s);
+          const itemSodium = scaleNutrientByServings(ing.sodium, s);
+          const itemPotassium = scaleNutrientByServings(ing.potassium, s);
 
           items.push({
             id: ing.id,
@@ -284,11 +313,17 @@ export function extractResults(raw, customState = state) {
             calories: itemCal,
             protein: itemPro,
             carbs: itemCarb,
+            fiber: itemFiber,
             fat: itemFat,
+            sodium: itemSodium,
+            potassium: itemPotassium,
             caloriesPerServing: ing.calories,
             proteinPerServing: ing.protein,
             carbsPerServing: ing.carbs,
+            fiberPerServing: ing.fiber,
             fatPerServing: ing.fat,
+            sodiumPerServing: ing.sodium,
+            potassiumPerServing: ing.potassium,
             custom: Boolean(ing.custom),
             selected: z > 0.5,
             quantityMode: ing.quantityMode || 'continuous',
@@ -303,27 +338,70 @@ export function extractResults(raw, customState = state) {
       }
     });
 
+    const mealId = meal.id || `meal_${j}`;
     const tgt = (meal.pct / 100) * targets.calories;
-    return {
-      id: meal.id || `meal_${j}`,
-      name: meal.name,
-      pct: meal.pct,
-      items,
+    const mealMicros = aggregateNutrientFields(items, ADDITIONAL_NUTRIENTS);
+    const optimizedTotals = {
       calories: mCal,
       protein: mPro,
       carbs: mCarb,
       fat: mFat,
+      ...mealMicros,
+      caloriesUnknown: false,
+      proteinUnknown: false,
+      carbsUnknown: false,
+      fatUnknown: false
+    };
+    const resolved = resolveMealTotals(
+      { id: mealId, name: meal.name, pct: meal.pct, items, optimizedTotals, targetCalories: tgt },
+      cfFoods,
+      meals
+    );
+    return {
+      id: mealId,
+      name: meal.name,
+      pct: meal.pct,
+      items,
+      calories: resolved.combinedTotals.calories,
+      protein: resolved.combinedTotals.protein,
+      carbs: resolved.combinedTotals.carbs,
+      fat: resolved.combinedTotals.fat,
+      fiber: resolved.combinedTotals.fiber,
+      sodium: resolved.combinedTotals.sodium,
+      potassium: resolved.combinedTotals.potassium,
+      caloriesUnknown: resolved.combinedTotals.caloriesUnknown,
+      proteinUnknown: resolved.combinedTotals.proteinUnknown,
+      carbsUnknown: resolved.combinedTotals.carbsUnknown,
+      fatUnknown: resolved.combinedTotals.fatUnknown,
+      fiberUnknown: resolved.combinedTotals.fiberUnknown,
+      sodiumUnknown: resolved.combinedTotals.sodiumUnknown,
+      potassiumUnknown: resolved.combinedTotals.potassiumUnknown,
+      optimizedTotals: resolved.optimizedTotals,
+      customFoodTotals: resolved.customFoodTotals,
+      combinedTotals: resolved.combinedTotals,
+      customFoodCount: resolved.assignedCustom.length,
       targetCalories: tgt,
-      calDeviation: mCal - tgt
+      remainingTargetCalories: resolved.remainingTargetCalories,
+      calDeviation: resolved.calDeviation,
+      optimizedCalDeviation: resolved.optimizedCalDeviation
     };
   });
 
-  const totals = { calories: 0, protein: 0, carbs: 0, fat: 0 };
+  const allMealItems = mealResults.flatMap(m => m.items || []);
+  const totalsMicros = aggregateNutrientFields(allMealItems, ADDITIONAL_NUTRIENTS);
+
+  const totals = {
+    calories: 0,
+    protein: 0,
+    carbs: 0,
+    fat: 0,
+    ...totalsMicros
+  };
   mealResults.forEach(m => {
-    totals.calories += m.calories;
-    totals.protein += m.protein;
-    totals.carbs += m.carbs;
-    totals.fat += m.fat;
+    totals.calories += m.optimizedTotals.calories;
+    totals.protein += m.optimizedTotals.protein;
+    totals.carbs += m.optimizedTotals.carbs;
+    totals.fat += m.optimizedTotals.fat;
   });
 
   const deviations = {};
@@ -337,36 +415,25 @@ export function extractResults(raw, customState = state) {
   });
 
   // Custom food totals — aggregate from state for combined display
-  const cfFoods = customState?.customFoods || state.customFoods || [];
-  const cfAgg = aggregateCustomFoods(null, cfFoods);
-  const customFoodTotals = {
-    calories: cfAgg.calories.known,
-    protein: cfAgg.protein.known,
-    carbs: cfAgg.carbs.known,
-    fat: cfAgg.fat.known,
-    caloriesUnknown: cfAgg.calories.hasUnknown,
-    proteinUnknown: cfAgg.protein.hasUnknown,
-    carbsUnknown: cfAgg.carbs.hasUnknown,
-    fatUnknown: cfAgg.fat.hasUnknown
-  };
+  const customFoodTotals = summarizeCustomFoodTotals(cfFoods, { meals });
 
-  // Combined totals: optimizer ingredients + known custom food contributions
-  const combinedTotals = {
-    calories: totals.calories + customFoodTotals.calories,
-    protein: totals.protein + customFoodTotals.protein,
-    carbs: totals.carbs + customFoodTotals.carbs,
-    fat: totals.fat + customFoodTotals.fat
-  };
+  // Combined totals: optimizer ingredients + custom food contributions (canonical, no double-counting)
+  const combinedTotals = combineNutrientTotals(totals, customFoodTotals, allMealItems.length, cfFoods.length);
 
   // Deviations against ORIGINAL targets (full picture)
   const combinedDeviations = {};
   ['calories', 'protein', 'carbs', 'fat'].forEach(m => {
-    const absDev = combinedTotals[m] - targets[m];
-    const pctDev = targets[m] > 0 ? (absDev / targets[m]) * 100 : 0;
-    combinedDeviations[m] = {
-      absolute: absDev,
-      percentage: pctDev
-    };
+    const val = combinedTotals[m];
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      combinedDeviations[m] = { absolute: 0, percentage: 0 };
+    } else {
+      const absDev = val - targets[m];
+      const pctDev = targets[m] > 0 ? (absDev / targets[m]) * 100 : 0;
+      combinedDeviations[m] = {
+        absolute: absDev,
+        percentage: pctDev
+      };
+    }
   });
 
   // Check whether nutritional solution is approximate due to constraints
@@ -418,7 +485,10 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
       calories: resolveNutrient('calories'),
       protein: resolveNutrient('protein'),
       carbs: resolveNutrient('carbs'),
+      fiber: parseOptionalNutrient(ing.fiber),
       fat: resolveNutrient('fat'),
+      sodium: parseOptionalNutrient(ing.sodium),
+      potassium: parseOptionalNutrient(ing.potassium),
       minServings: (ing.minServings === '' || typeof ing.minServings === 'undefined') ? 0 : Number(ing.minServings),
       maxServings: (ing.maxServings === '' || typeof ing.maxServings === 'undefined') ? 5 : Number(ing.maxServings)
     };
@@ -503,7 +573,7 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
     const mealCalTarget = (meal.pct / 100) * targets.calories;
     if (mealCalTarget <= 0) return;
     const mealRemaining = getRemainingMealTarget(
-      meal.id || `meal_${j}`, mealCalTarget, customFoods
+      { id: meal.id || `meal_${j}`, name: meal.name }, mealCalTarget, customFoods, { meals }
     );
     const c = `meal_${j}`;
     model.constraints[c] = { equal: mealRemaining.value };

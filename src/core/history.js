@@ -4,8 +4,9 @@
 
 import { getLocalDateString } from './stats.js';
 import { resolveMeal } from './customFoods.js';
+import { ALL_NUTRIENTS, parseOptionalNutrient, scaleNutrientByServings } from './nutrients.js';
 
-const MACROS = ['calories', 'protein', 'carbs', 'fat'];
+const TRACKED_NUTRIENTS = ALL_NUTRIENTS;
 
 function collectEatenIngredients(stateObj) {
   if (!stateObj?.result?.mealResults || !Array.isArray(stateObj.result.mealResults)) {
@@ -20,19 +21,32 @@ function collectEatenIngredients(stateObj) {
       if (!item.isEaten) return;
 
       // Look up current ingredient metadata to freeze nutrient values
-      const ing = (stateObj.ingredients || []).find(i => i.id === item.id || i.name === item.name) || {};
-      const servingSize = (item.servingSize && item.servingSize > 0) ? item.servingSize : (ing.servingSize || 100);
-      const servings = item.servings || (item.quantity / servingSize);
+      const ing = (stateObj.ingredients || []).find(i => i.id === item.id || i.name === item.name);
+      const ingMeta = ing || {};
+      const servingSize = (item.servingSize && item.servingSize > 0) ? item.servingSize : (ingMeta.servingSize || 100);
+      const servings = typeof item.servings === 'number' ? item.servings : (item.quantity / servingSize);
 
-      const calPerServ = typeof ing.calories === 'number' ? ing.calories : 0;
-      const proPerServ = typeof ing.protein === 'number' ? ing.protein : 0;
-      const carbPerServ = typeof ing.carbs === 'number' ? ing.carbs : 0;
-      const fatPerServ = typeof ing.fat === 'number' ? ing.fat : 0;
+      const calPerServ = typeof ingMeta.calories === 'number' ? ingMeta.calories : (typeof item.caloriesPerServing === 'number' ? item.caloriesPerServing : 0);
+      const proPerServ = typeof ingMeta.protein === 'number' ? ingMeta.protein : (typeof item.proteinPerServing === 'number' ? item.proteinPerServing : 0);
+      const carbPerServ = typeof ingMeta.carbs === 'number' ? ingMeta.carbs : (typeof item.carbsPerServing === 'number' ? item.carbsPerServing : 0);
+      const fatPerServ = typeof ingMeta.fat === 'number' ? ingMeta.fat : (typeof item.fatPerServing === 'number' ? item.fatPerServing : 0);
+
+      const resolveOptPerServ = (k) => (ing
+        ? parseOptionalNutrient(ing[k])
+        : parseOptionalNutrient(item[`${k}PerServing`]));
+      const fibPerServ = resolveOptPerServ('fiber');
+      const sodPerServ = resolveOptPerServ('sodium');
+      const potPerServ = resolveOptPerServ('potassium');
 
       const itemCalories = servings * calPerServ;
       const itemProtein = servings * proPerServ;
       const itemCarbs = servings * carbPerServ;
       const itemFat = servings * fatPerServ;
+      const itemFiber = scaleNutrientByServings(fibPerServ, servings);
+      const itemSodium = scaleNutrientByServings(sodPerServ, servings);
+      const itemPotassium = scaleNutrientByServings(potPerServ, servings);
+
+      const round2 = (v) => (v !== null ? Math.round(v * 100) / 100 : null);
 
       items.push({
         mealId: item.mealId || meal.id || `meal_${mealIdx}`,
@@ -40,7 +54,7 @@ function collectEatenIngredients(stateObj) {
         ingredientId: item.id || `ing_${item.name}`,
         ingredientName: item.name,
         quantity: item.quantity,
-        unit: item.unit || ing.unit || 'g',
+        unit: item.unit || ingMeta.unit || 'g',
         servings: Number(servings.toFixed(4)),
         isEaten: true,
         isActual: Boolean(item.isActual),
@@ -49,7 +63,10 @@ function collectEatenIngredients(stateObj) {
           calories: Math.round(itemCalories * 100) / 100,
           protein: Math.round(itemProtein * 100) / 100,
           carbs: Math.round(itemCarbs * 100) / 100,
-          fat: Math.round(itemFat * 100) / 100
+          fiber: round2(itemFiber),
+          fat: Math.round(itemFat * 100) / 100,
+          sodium: round2(itemSodium),
+          potassium: round2(itemPotassium)
         }
       });
     });
@@ -83,7 +100,10 @@ function collectCustomFoods(stateObj) {
         calories: typeof cf.calories === 'number' ? Math.round(cf.calories * 100) / 100 : null,
         protein: typeof cf.protein === 'number' ? Math.round(cf.protein * 100) / 100 : null,
         carbs: typeof cf.carbs === 'number' ? Math.round(cf.carbs * 100) / 100 : null,
-        fat: typeof cf.fat === 'number' ? Math.round(cf.fat * 100) / 100 : null
+        fiber: parseOptionalNutrient(cf.fiber) !== null ? Math.round(parseOptionalNutrient(cf.fiber) * 100) / 100 : null,
+        fat: typeof cf.fat === 'number' ? Math.round(cf.fat * 100) / 100 : null,
+        sodium: parseOptionalNutrient(cf.sodium) !== null ? Math.round(parseOptionalNutrient(cf.sodium) * 100) / 100 : null,
+        potassium: parseOptionalNutrient(cf.potassium) !== null ? Math.round(parseOptionalNutrient(cf.potassium) * 100) / 100 : null
       }
     };
   });
@@ -117,33 +137,34 @@ export function createIntakeSnapshot(stateObj, dateStr = null, recordedAtStr = n
 
   // If solver result existed or custom foods array existed but 0 items were eaten/logged
   if (items.length === 0) {
+    const emptyTotals = {};
+    TRACKED_NUTRIENTS.forEach(m => {
+      emptyTotals[m] = 0;
+      emptyTotals[`${m}Unknown`] = false;
+    });
     return {
       date,
       recordedAt,
       targets: stateObj?.targets ? { ...stateObj.targets } : null,
       eatenItemCount: 0,
       items: [],
-      totals: {
-        calories: 0,
-        protein: 0,
-        carbs: 0,
-        fat: 0,
-        caloriesUnknown: false,
-        proteinUnknown: false,
-        carbsUnknown: false,
-        fatUnknown: false
-      }
+      totals: emptyTotals
     };
   }
 
-  const knownTotals = { calories: 0, protein: 0, carbs: 0, fat: 0 };
-  const hasKnown = { calories: false, protein: false, carbs: false, fat: false };
-  const hasUnknown = { calories: false, protein: false, carbs: false, fat: false };
+  const knownTotals = {};
+  const hasKnown = {};
+  const hasUnknown = {};
+  TRACKED_NUTRIENTS.forEach(m => {
+    knownTotals[m] = 0;
+    hasKnown[m] = false;
+    hasUnknown[m] = false;
+  });
 
   items.forEach(it => {
-    MACROS.forEach(m => {
+    TRACKED_NUTRIENTS.forEach(m => {
       const v = it.nutrients ? it.nutrients[m] : null;
-      if (typeof v === 'number' && !isNaN(v)) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
         knownTotals[m] += v;
         hasKnown[m] = true;
       } else {
@@ -153,7 +174,7 @@ export function createIntakeSnapshot(stateObj, dateStr = null, recordedAtStr = n
   });
 
   const totals = {};
-  MACROS.forEach(m => {
+  TRACKED_NUTRIENTS.forEach(m => {
     totals[m] = hasKnown[m] ? Math.round(knownTotals[m] * 100) / 100 : null;
     totals[`${m}Unknown`] = Boolean(hasUnknown[m]);
   });

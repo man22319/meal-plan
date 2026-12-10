@@ -96,7 +96,8 @@
   color: var(--silver);
 }
 
-.custom-food-macros {
+.custom-food-macros,
+.custom-food-micros {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.80rem;
   color: var(--silver);
@@ -106,7 +107,13 @@
   flex-wrap: wrap;
 }
 
-.custom-food-macros .cf-sep {
+.custom-food-micros {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.custom-food-macros .cf-sep,
+.custom-food-micros .cf-sep {
   color: var(--dim);
 }
 
@@ -258,6 +265,12 @@
 .cf-macros-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.cf-micros-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
   gap: 8px;
 }
 
