@@ -20,6 +20,65 @@ import {
   summarizeCustomFoodTotals,
   combineNutrientTotals
 } from './customFoods.js';
+import {
+  QUANTITY_MODES,
+  resolveFoodQuantityMode,
+  resolveServingSize,
+  formatServingLabel
+} from './units.js';
+
+/**
+ * Formats a calendar date or timestamp using MM/DD/YYYY (local calendar for datetimes).
+ */
+export function formatDateMMDDYYYY(input) {
+  if (input === null || input === undefined || input === '') return '—';
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (m) return `${m[2]}/${m[3]}/${m[1]}`;
+  }
+  const dt = input instanceof Date ? input : new Date(input);
+  if (!Number.isFinite(dt.getTime())) return String(input);
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const yyyy = String(dt.getFullYear()).padStart(4, '0');
+  return `${mm}/${dd}/${yyyy}`;
+}
+
+/**
+ * Formats a time in 12-hour hh:mm AM/PM notation (never 24-hour/military time).
+ */
+export function formatTime12h(input) {
+  if (input === null || input === undefined || input === '') return '—';
+  let hours;
+  let minutes;
+  if (typeof input === 'string' && /^\d{1,2}:\d{2}(:\d{2})?$/.test(input.trim())) {
+    const parts = input.trim().split(':').map(Number);
+    hours = parts[0];
+    minutes = parts[1];
+    if (!Number.isFinite(hours) || !Number.isFinite(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+      return String(input);
+    }
+  } else {
+    const dt = input instanceof Date ? input : new Date(input);
+    if (!Number.isFinite(dt.getTime())) return String(input);
+    hours = dt.getHours();
+    minutes = dt.getMinutes();
+  }
+  const period = hours >= 12 ? 'PM' : 'AM';
+  const hour12 = hours % 12 === 0 ? 12 : hours % 12;
+  return `${String(hour12).padStart(2, '0')}:${String(minutes).padStart(2, '0')} ${period}`;
+}
+
+/**
+ * Formats a timestamp as "MM/DD/YYYY hh:mm AM/PM".
+ */
+export function formatDateTime12h(input) {
+  if (input === null || input === undefined || input === '') return '—';
+  const dt = input instanceof Date ? input : new Date(input);
+  if (!Number.isFinite(dt.getTime())) return String(input);
+  return `${formatDateMMDDYYYY(dt)} ${formatTime12h(dt)}`;
+}
 
 /**
  * Formats macro values on ingredient line items (e.g. 31, 4.5, 0, 3.6, 63).
@@ -319,22 +378,26 @@ export function formatDailySummary(result, targets = null, customFoods = []) {
 
     const items = Array.isArray(meal.items) ? meal.items : [];
     items.forEach(item => {
+      const mode = resolveFoodQuantityMode(item);
       const servings = typeof item.servings === 'number' ? item.servings : 0;
-      const servingsFormatted = servings.toFixed(2);
-      const servingWord = Math.abs(servings - 1.0) < 0.001 ? 'serving' : 'servings';
-
-      const qty = typeof item.quantity === 'number'
-        ? item.quantity
-        : (typeof item.displayQuantity === 'number' ? item.displayQuantity : servings * (item.servingSize || 100));
-      const qtyStr = formatQuantity(qty);
-      const unit = item.unit || 'g';
-
       const cal = typeof item.calories === 'number' ? Math.round(item.calories) : 0;
       const p = formatItemMacro(item.protein);
       const c = formatItemMacro(item.carbs);
       const f = formatItemMacro(item.fat);
 
-      lines.push(`${item.name} — ${servingsFormatted} ${servingWord} (${qtyStr} ${unit}) — ${cal} kcal — ${p}P / ${c}C / ${f}F${formatSecondarySuffix(item)}`);
+      if (mode === QUANTITY_MODES.DISCRETE) {
+        const servingText = formatServingLabel(servings, 2);
+        lines.push(`${item.name} — ${servingText} — ${cal} kcal — ${p}P / ${c}C / ${f}F${formatSecondarySuffix(item)}`);
+      } else {
+        const servingsFormatted = servings.toFixed(2);
+        const servingWord = Math.abs(servings - 1.0) < 0.001 ? 'serving' : 'servings';
+        const qty = typeof item.quantity === 'number'
+          ? item.quantity
+          : (typeof item.displayQuantity === 'number' ? item.displayQuantity : servings * (item.servingSize || 100));
+        const qtyStr = formatQuantity(qty);
+        const unit = item.unit || 'g';
+        lines.push(`${item.name} — ${servingsFormatted} ${servingWord} (${qtyStr} ${unit}) — ${cal} kcal — ${p}P / ${c}C / ${f}F${formatSecondarySuffix(item)}`);
+      }
     });
 
     // Include custom foods assigned to this meal
@@ -344,9 +407,20 @@ export function formatDailySummary(result, targets = null, customFoods = []) {
       const p = typeof cf.protein === 'number' ? formatItemMacro(cf.protein) : '—';
       const c = typeof cf.carbs === 'number' ? formatItemMacro(cf.carbs) : '—';
       const f = typeof cf.fat === 'number' ? formatItemMacro(cf.fat) : '—';
-      const amt = typeof cf.amount === 'number' ? formatQuantity(cf.amount) : '1';
-      const unit = cf.unit || 'serving';
-      lines.push(`Custom · ${cf.name} — ${amt} ${unit} — ${cal} kcal — ${p}P / ${c}C / ${f}F${formatSecondarySuffix(cf)}`);
+      const mode = resolveFoodQuantityMode(cf);
+      let qtyText;
+      if (mode === QUANTITY_MODES.DISCRETE) {
+        const servSize = resolveServingSize(cf);
+        const effServings = typeof cf.servings === 'number'
+          ? cf.servings
+          : (servSize && typeof cf.amount === 'number' ? cf.amount / servSize : (typeof cf.amount === 'number' ? cf.amount : 1));
+        qtyText = formatServingLabel(effServings, 2);
+      } else {
+        const amt = typeof cf.amount === 'number' ? formatQuantity(cf.amount) : '1';
+        const unit = cf.unit || 'g';
+        qtyText = `${amt} ${unit}`;
+      }
+      lines.push(`Custom · ${cf.name} — ${qtyText} — ${cal} kcal — ${p}P / ${c}C / ${f}F${formatSecondarySuffix(cf)}`);
     });
 
     const hasMealContent = items.length > 0 || mealCustom.length > 0 || (useExistingMealCombined && (meal.customFoodCount || 0) > 0);
@@ -385,9 +459,20 @@ export function formatDailySummary(result, targets = null, customFoods = []) {
       const p = typeof cf.protein === 'number' ? formatItemMacro(cf.protein) : '—';
       const c = typeof cf.carbs === 'number' ? formatItemMacro(cf.carbs) : '—';
       const f = typeof cf.fat === 'number' ? formatItemMacro(cf.fat) : '—';
-      const amt = typeof cf.amount === 'number' ? formatQuantity(cf.amount) : '1';
-      const unit = cf.unit || 'serving';
-      lines.push(`Custom · ${cf.name} — ${amt} ${unit} — ${cal} kcal — ${p}P / ${c}C / ${f}F${formatSecondarySuffix(cf)}`);
+      const mode = resolveFoodQuantityMode(cf);
+      let qtyText;
+      if (mode === QUANTITY_MODES.DISCRETE) {
+        const servSize = resolveServingSize(cf);
+        const effServings = typeof cf.servings === 'number'
+          ? cf.servings
+          : (servSize && typeof cf.amount === 'number' ? cf.amount / servSize : (typeof cf.amount === 'number' ? cf.amount : 1));
+        qtyText = formatServingLabel(effServings, 2);
+      } else {
+        const amt = typeof cf.amount === 'number' ? formatQuantity(cf.amount) : '1';
+        const unit = cf.unit || 'g';
+        qtyText = `${amt} ${unit}`;
+      }
+      lines.push(`Custom · ${cf.name} — ${qtyText} — ${cal} kcal — ${p}P / ${c}C / ${f}F${formatSecondarySuffix(cf)}`);
     });
   }
 
@@ -579,7 +664,8 @@ export function formatWeightAndNutritionSummary({
       lines.push(`  Without latest: ${trend.sensitivity.withoutLatestSlope !== null ? `${fmtSign(trend.sensitivity.withoutLatestSlope)} lb/wk` : '—'}`);
       if (trend.sensitivity.mostInfluential) {
         const mi = trend.sensitivity.mostInfluential;
-        lines.push(`  Most influential: ${mi.date || `obs #${mi.index + 1}`} (${mi.weight.toFixed(1)} lb, slope ${fmtSign(mi.slope)} lb/wk, Δ ${fmtSign(mi.deltaSlope)} lb/wk)`);
+        const miDateStr = mi.date ? formatDateMMDDYYYY(mi.date) : `obs #${mi.index + 1}`;
+        lines.push(`  Most influential: ${miDateStr} (${mi.weight.toFixed(1)} lb, slope ${fmtSign(mi.slope)} lb/wk, Δ ${fmtSign(mi.deltaSlope)} lb/wk)`);
       }
     }
 
@@ -712,7 +798,8 @@ export function formatWeightTrendAndHistorySummary({
       lines.push(`Without latest:    ${trend.sensitivity.withoutLatestSlope !== null ? `${formatSigned(trend.sensitivity.withoutLatestSlope)} lb/week` : '—'}`);
       if (trend.sensitivity.mostInfluential) {
         const mi = trend.sensitivity.mostInfluential;
-        lines.push(`Most influential:  ${mi.date || `obs #${mi.index + 1}`} (${mi.weight.toFixed(1)} lb, without: ${formatSigned(mi.slope)} lb/wk)`);
+        const miDateStr = mi.date ? formatDateMMDDYYYY(mi.date) : `obs #${mi.index + 1}`;
+        lines.push(`Most influential:  ${miDateStr} (${mi.weight.toFixed(1)} lb, without: ${formatSigned(mi.slope)} lb/wk)`);
       }
     }
 
@@ -760,8 +847,7 @@ export function formatWeightTrendAndHistorySummary({
   lines.push(['DATE', 'WEIGHT (LB)', 'KCAL', 'PROTEIN', 'CARBS', 'FAT', 'FIBER', 'SODIUM', 'POTASSIUM'].join('\t'));
 
   for (const r of rows) {
-    const parts = r.date.split('-');
-    const displayDate = parts.length === 3 ? `${parts[1]}/${parts[2]}/${parts[0].slice(2)}` : r.date;
+    const displayDate = formatDateMMDDYYYY(r.date);
     const wStr = r.hasWeight ? `${r.weight.toFixed(1)}` : '—';
     const calStr = r.hasIntake && typeof r.calories === 'number' ? `${Math.round(r.calories)}` : '—';
     const proStr = r.hasIntake && typeof r.protein === 'number' ? `${r.protein.toFixed(1)}g` : '—';
@@ -802,8 +888,8 @@ export function formatNutritionalTrendComparison(trendOrIntakeHistory, options =
   const lines = [
     `${W}-DAY COMPARISON`,
     '',
-    `Current:  ${trend.current.startDate} to ${trend.current.endDate} (${trend.current.loggedDays} logged day${trend.current.loggedDays === 1 ? '' : 's'})`,
-    `Previous: ${trend.previous.startDate} to ${trend.previous.endDate} (${trend.previous.loggedDays} logged day${trend.previous.loggedDays === 1 ? '' : 's'})`,
+    `Current:  ${formatDateMMDDYYYY(trend.current.startDate)} to ${formatDateMMDDYYYY(trend.current.endDate)} (${trend.current.loggedDays} logged day${trend.current.loggedDays === 1 ? '' : 's'})`,
+    `Previous: ${formatDateMMDDYYYY(trend.previous.startDate)} to ${formatDateMMDDYYYY(trend.previous.endDate)} (${trend.previous.loggedDays} logged day${trend.previous.loggedDays === 1 ? '' : 's'})`,
     ''
   ];
 

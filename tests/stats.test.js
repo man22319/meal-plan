@@ -23,7 +23,12 @@ import {
   calculateNutritionalTrendComparison,
   computeAutomaticBandwidth,
   calculateOlsSlope,
-  calculateSlopeSensitivity
+  calculateSlopeSensitivity,
+  calculateQuantile,
+  calculateWeightDescriptiveStats,
+  calculateRollingWeightTrends,
+  addLocalCalendarDays,
+  calculateWeightGoalForecast
 } from '../src/core/stats.js';
 import { formatWeightTrendAndHistorySummary } from '../src/core/formatters.js';
 
@@ -974,6 +979,143 @@ console.log('══════════════════════�
     assert('ingredients.json: export includes Small-sample HAC estimate', summaryText.includes('Small-sample HAC estimate'));
     assert('ingredients.json: export includes Without latest:    +1.33 lb/week', summaryText.includes('Without latest:    +1.33 lb/week'));
   }
+}
+
+// ── TEST 36: Weight Descriptive Statistics & Regression Diagnostics (Feature 3) ──
+{
+  // Hand-verifiable dataset with missing days:
+  // Week 1 (Mon 2026-11-02 .. Sun 2026-11-08): [190, 188, 186] -> mean=188, median=188
+  // Week 2 (Mon 2026-11-09 .. Sun 2026-11-15): [185, 183] -> mean=184, median=184, weeklyChange=-4
+  const wh = {
+    '2026-11-02': { weight: 190 },
+    '2026-11-04': { weight: 188 },
+    '2026-11-06': { weight: 186 },
+    '2026-11-10': { weight: 185 },
+    '2026-11-12': { weight: 183 }
+  };
+  const desc = calculateWeightDescriptiveStats(wh, { windowDays: null, referenceDate: '2026-11-12', unit: 'lb' });
+  assert('DescStats: n = 5', desc.observationCount === 5);
+  assert('DescStats: dateRange 2026-11-02 to 2026-11-12', desc.dateRange.start === '2026-11-02' && desc.dateRange.end === '2026-11-12');
+  assert('DescStats: calendarSpanDays = 11, missingObservations = 6', desc.calendarSpanDays === 11 && desc.missingObservations === 6);
+  // Sorted weights: [183, 185, 186, 188, 190] -> mean = 932/5 = 186.4, median = 186
+  assert('DescStats: mean = 186.4', Math.abs(desc.centralTendency.mean - 186.4) < 1e-9);
+  assert('DescStats: median = 186', desc.centralTendency.median === 186);
+  // Sum sq diff = (183-186.4)^2 + (185-186.4)^2 + (186-186.4)^2 + (188-186.4)^2 + (190-186.4)^2 = 11.56 + 1.96 + 0.16 + 2.56 + 12.96 = 29.2
+  // popSD = sqrt(29.2/5) = sqrt(5.84), sampleSD = sqrt(29.2/4) = sqrt(7.3)
+  assert('DescStats: popSD = sqrt(5.84)', Math.abs(desc.dispersion.populationSD - Math.sqrt(5.84)) < 1e-9);
+  assert('DescStats: sampleSD = sqrt(7.3)', Math.abs(desc.dispersion.sampleSD - Math.sqrt(7.3)) < 1e-9);
+  assert('DescStats: sampleSD > popSD', desc.dispersion.sampleSD > desc.dispersion.populationSD);
+  // Q1 = 185, Q3 = 188 -> IQR = 3; |w - 186| = [3, 1, 0, 2, 4] -> sorted [0, 1, 2, 3, 4] -> MAD = 2
+  assert('DescStats: IQR = 3', desc.dispersion.iqr === 3);
+  assert('DescStats: MAD = 2', desc.dispersion.mad === 2);
+  assert('DescStats: CV% matches sampleSD / mean * 100', Math.abs(desc.dispersion.cvPercent - (Math.sqrt(7.3) / 186.4) * 100) < 1e-9);
+  // Extremes & longitudinal change
+  assert('DescStats: min = 183 on 2026-11-12', desc.extremes.min.value === 183 && desc.extremes.min.date === '2026-11-12');
+  assert('DescStats: max = 190 on 2026-11-02', desc.extremes.max.value === 190 && desc.extremes.max.date === '2026-11-02');
+  assert('DescStats: range = 7', desc.extremes.range === 7);
+  assert('DescStats: absoluteChange = -7', desc.extremes.absoluteChange === -7);
+  assert('DescStats: percentChange = -7/190*100', Math.abs(desc.extremes.percentChange - (-7 / 190) * 100) < 1e-9);
+  // Weekly summaries (descending: Week 2 first, Week 1 second)
+  assert('DescStats: 2 weekly summaries', desc.weeklySummaries.length === 2);
+  assert('DescStats: latest week mean=184, median=184, weeklyChange=-4',
+    desc.weeklySummaries[0].mean === 184 && desc.weeklySummaries[0].median === 184 && desc.weeklySummaries[0].weeklyChange === -4);
+  assert('DescStats: earliest week weeklyChange is null', desc.weeklySummaries[1].weeklyChange === null);
+
+  // Single observation edge case
+  const singleDesc = calculateWeightDescriptiveStats({ '2026-11-12': { weight: 180 } });
+  assert('DescStats n=1: sampleSD/iqr/mad/cv are null, popSD=0, range=0',
+    singleDesc.dispersion.populationSD === 0 &&
+    singleDesc.dispersion.sampleSD === null &&
+    singleDesc.dispersion.iqr === null &&
+    singleDesc.dispersion.mad === null &&
+    singleDesc.dispersion.cvPercent === null &&
+    singleDesc.extremes.range === 0 &&
+    singleDesc.extremes.absoluteChange === null);
+
+  // Regression residualSD, residualAutocorrelation, and rolling trends
+  const trend14 = calculateWeightTrend(wh, { windowDays: 14, referenceDate: '2026-11-12' });
+  assert('Regression: residualSD is finite non-negative', typeof trend14.residualSD === 'number' && trend14.residualSD >= 0);
+  assert('Regression: residualAutocorrelation in [-1, 1]', typeof trend14.residualAutocorrelation === 'number' && trend14.residualAutocorrelation >= -1 && trend14.residualAutocorrelation <= 1);
+
+  const rolling = calculateRollingWeightTrends(wh, { windows: [7, 14, 30], referenceDate: '2026-11-12' });
+  assert('RollingTrends returns 3 windows (7D n=3 valid, 14D n=5 valid)',
+    rolling.length === 3 && rolling[0].observationCount === 3 && rolling[0].trend !== null && rolling[1].trend !== null && rolling[2].trend !== null);
+  const rollingSparse = calculateRollingWeightTrends(wh, { windows: [3, 14], referenceDate: '2026-11-12' });
+  assert('RollingTrends marks insufficient window (< 3 obs) as null trend',
+    rollingSparse[0].observationCount === 2 && rollingSparse[0].trend === null && rollingSparse[1].trend !== null);
+  assert('calculateQuantile handles edge cases', calculateQuantile([], 0.5) === null && calculateQuantile([10], 0.5) === 10);
+}
+
+// ── TEST 37: Time Until Weight Goal Forecast & Safeguards (Feature 4) ──
+{
+  // Exact linear decline of -1.4 lb/week (-0.2 lb/day) over 14-day inclusive window [12-01..12-14]
+  const lossHistory = {
+    '2026-12-01': { weight: 182.6 },
+    '2026-12-08': { weight: 181.2 },
+    '2026-12-14': { weight: 180.0 }
+  };
+  // Goal: 177.2 -> remaining = 2.8 lb, rate = -1.4 lb/wk -> 2.0 weeks = 14 days -> 2026-12-28
+  const fLoss = calculateWeightGoalForecast(lossHistory, 177.2, { windowDays: 14, referenceDate: '2026-12-14' });
+  assert('Goal forecast loss: status is forecast', fLoss.status === 'forecast');
+  assert('Goal forecast loss: deltaWeight = +2.8', Math.abs(fLoss.deltaWeight - 2.8) < 1e-6);
+  assert('Goal forecast loss: ratePerWeek = -1.4', Math.abs(fLoss.ratePerWeek - (-1.4)) < 1e-6);
+  assert('Goal forecast loss: remainingWeeks = 2.0, remainingDays = 14',
+    Math.abs(fLoss.remainingWeeks - 2.0) < 1e-6 && Math.abs(fLoss.remainingDays - 14) < 1e-6);
+  assert('Goal forecast loss: projectedDate = 2026-12-28', fLoss.projectedDate === '2026-12-28');
+
+  // Gain goal: +1.4 lb/week toward 185.0 from 182.2 -> 2.0 weeks = 14 days -> 2026-12-28
+  const gainHistory = {
+    '2026-12-01': { weight: 179.6 },
+    '2026-12-08': { weight: 181.0 },
+    '2026-12-14': { weight: 182.2 }
+  };
+  const fGain = calculateWeightGoalForecast(gainHistory, 185.0, { windowDays: 14, referenceDate: '2026-12-14' });
+  assert('Goal forecast gain: status is forecast and projectedDate = 2026-12-28',
+    fGain.status === 'forecast' && fGain.projectedDate === '2026-12-28');
+
+  // Safeguard: moving away from target (losing while goal is higher, or gaining while goal is lower)
+  const fAway = calculateWeightGoalForecast(lossHistory, 185.0, { windowDays: 14, referenceDate: '2026-12-14' });
+  assert('Goal forecast moving away: returns moving_away and null projectedDate',
+    fAway.status === 'moving_away' && fAway.projectedDate === null && fAway.remainingWeeks === null);
+
+  // Safeguard: zero trend
+  const flatHistory = {
+    '2026-12-01': { weight: 180.0 },
+    '2026-12-08': { weight: 180.0 },
+    '2026-12-14': { weight: 180.0 }
+  };
+  const fZero = calculateWeightGoalForecast(flatHistory, 175.0, { windowDays: 14, referenceDate: '2026-12-14' });
+  assert('Goal forecast zero trend: returns zero_trend and null projectedDate',
+    fZero.status === 'zero_trend' && fZero.projectedDate === null);
+
+  // Safeguard: already at goal
+  const fAtGoal = calculateWeightGoalForecast(flatHistory, 180.0, { windowDays: 14, referenceDate: '2026-12-14' });
+  assert('Goal forecast at goal: returns at_goal with 0 remaining',
+    fAtGoal.status === 'at_goal' && fAtGoal.remainingWeeks === 0 && fAtGoal.remainingDays === 0);
+
+  // Safeguard: insufficient observations (< 3)
+  const fInsuff = calculateWeightGoalForecast({ '2026-12-13': { weight: 180 }, '2026-12-14': { weight: 179.5 } }, 175.0, { windowDays: 14, referenceDate: '2026-12-14' });
+  assert('Goal forecast < 3 obs: returns insufficient_data and null date',
+    fInsuff.status === 'insufficient_data' && fInsuff.projectedDate === null);
+
+  // Safeguard: missing target or invalid target
+  const fNoTarget = calculateWeightGoalForecast(lossHistory, null, { referenceDate: '2026-12-14' });
+  assert('Goal forecast missing target: returns no_target', fNoTarget.status === 'no_target');
+
+  // Uncertainty range when CI spans zero vs bounded CI
+  const noisyHistory = {
+    '2026-12-01': { weight: 182.0 },
+    '2026-12-04': { weight: 180.0 },
+    '2026-12-07': { weight: 182.5 },
+    '2026-12-10': { weight: 179.5 },
+    '2026-12-13': { weight: 181.0 }
+  };
+  const fUncertain = calculateWeightGoalForecast(noisyHistory, 175.0, { windowDays: 14, referenceDate: '2026-12-13' });
+  assert('Goal forecast noisy: handles CI spanning zero gracefully without bounded latestDate',
+    fUncertain.status === 'forecast' && fUncertain.uncertainty && fUncertain.uncertainty.bounded === false && fUncertain.uncertainty.latestDate === null);
+
+  assert('addLocalCalendarDays crosses month/year boundaries cleanly',
+    addLocalCalendarDays('2026-12-29', 5) === '2027-01-03');
 }
 
 console.log(`\nStats Tests Completed: ${failed === 0 ? 'ALL PASSED' : `${failed} FAILED`}\n`);

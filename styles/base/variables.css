@@ -3,17 +3,34 @@
 ══════════════════════════════════════════ */
 :root {
   --bg: #0c0c0e;
-  --bg2: rgba(40, 40, 40, 0.4);
-  --bg3: rgba(60, 60, 60, 0.25);
-  --border: rgba(255, 255, 255, 0.10);
-  --border-hi: rgba(255, 255, 255, 0.20);
-  --white: #ffffff;
-  --silver: #d1d1d6;
-  --muted: #8e8e93;
-  --dim: #48484a;
-  --red: rgba(200, 60, 50, 0.18);
-  --red-text: rgba(220, 80, 70, 0.9);
-  --green-text: rgba(180, 220, 180, 0.9);
+  --bg2: rgba(34, 34, 38, 0.55);
+  --bg3: rgba(52, 52, 58, 0.35);
+  --border: rgba(255, 255, 255, 0.09);
+  --border-hi: rgba(255, 255, 255, 0.18);
+  --white: #ececef;
+  --silver: #c4c6ce;
+  --muted: #8b8d96;
+  --dim: #555861;
+
+  /* Muted, desaturated functional colors (reserved for real semantic attention) */
+  --status-success: #829e88;
+  --status-success-bg: rgba(130, 158, 136, 0.10);
+  --status-success-border: rgba(130, 158, 136, 0.24);
+  --status-warning: #ad976c;
+  --status-warning-bg: rgba(173, 151, 108, 0.10);
+  --status-warning-border: rgba(173, 151, 108, 0.24);
+  --status-error: #b57474;
+  --status-error-bg: rgba(181, 116, 116, 0.10);
+  --status-error-border: rgba(181, 116, 116, 0.26);
+
+  /* Mapped tokens */
+  --red: var(--status-error-bg);
+  --red-text: var(--status-error);
+  --green-text: var(--status-success);
+
+  /* Typography */
+  --font-sans: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }

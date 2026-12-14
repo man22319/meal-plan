@@ -2,8 +2,14 @@
 // INGREDIENT LIVE SEARCH UNIT TESTS
 // ══════════════════════════════════════════
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { state } from '../src/core/state.js';
 import { UI } from '../src/ui/render.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 let failed = 0;
 function assert(name, condition, details = '') {
@@ -126,6 +132,138 @@ export function runIngredientSearchTestSuite() {
   assert('[IS-5] Reset query: all cards visible', mockCards.every(c => c.style.display === ''));
   assert('[IS-5] Reset query: empty notice hidden', emptyNotice.classList.contains('hidden'));
   assert('[IS-5] Reset query: clear button hidden', searchClearBtn.classList.contains('hidden'));
+
+  // [IS-6] Top-of-Ingredients Add button placement, styling & shared creation workflow
+  {
+    const indexHtml = fs.readFileSync(path.resolve(__dirname, '../index.html'), 'utf8');
+    const ingSectionStart = indexHtml.indexOf('id="ingredients-section"');
+    const topBtnPos = indexHtml.indexOf('id="add-ingredient-top-btn"');
+    const appraisalKeyPos = indexHtml.indexOf('id="appraisal-key"');
+    const ingListPos = indexHtml.indexOf('id="ingredient-list"');
+    const bottomBtnPos = indexHtml.indexOf('id="add-ingredient-btn"');
+    const resetBtnPos = indexHtml.indexOf('id="clear-data-btn"');
+
+    assert('[IS-6] Top Add Ingredient button exists inside ingredients-section',
+      ingSectionStart !== -1 && topBtnPos > ingSectionStart);
+    assert('[IS-6] Top Add Ingredient button precedes appraisal-key and ingredient-list',
+      topBtnPos < appraisalKeyPos && appraisalKeyPos < ingListPos);
+    assert('[IS-6] Existing bottom Add and Reset buttons preserved',
+      bottomBtnPos > ingListPos && resetBtnPos > bottomBtnPos);
+
+    const inputsCss = fs.readFileSync(path.resolve(__dirname, '../styles/components/inputs.css'), 'utf8');
+    const baseBtnIdx = inputsCss.indexOf('.btn {');
+    const topBtnCssIdx = inputsCss.indexOf('.ingredient-add-top-btn {');
+    assert('[IS-6] Monochrome larger button styles defined after .btn cascade',
+      baseBtnIdx !== -1 && topBtnCssIdx > baseBtnIdx &&
+      inputsCss.includes('min-height: 44px') &&
+      inputsCss.includes('.ingredient-add-top-btn:focus-visible'));
+
+    const prevDoc = global.document;
+    const prevIngredients = JSON.parse(JSON.stringify(state.ingredients));
+    const prevStorage = global.localStorage;
+    if (typeof global.localStorage === 'undefined') {
+      const store = new Map();
+      global.localStorage = {
+        getItem(k) { return store.has(k) ? store.get(k) : null; },
+        setItem(k, v) { store.set(k, String(v)); },
+        removeItem(k) { store.delete(k); },
+        clear() { store.clear(); }
+      };
+    }
+
+    const makeMockButton = (id) => {
+      const listeners = [];
+      return {
+        id,
+        dataset: {},
+        addEventListener(ev, fn) {
+          if (ev === 'click') listeners.push(fn);
+        },
+        click() {
+          listeners.forEach(fn => fn({ preventDefault() {}, stopPropagation() {} }));
+        },
+        get listenerCount() { return listeners.length; }
+      };
+    };
+
+    const topBtn = makeMockButton('add-ingredient-top-btn');
+    const bottomBtn = makeMockButton('add-ingredient-btn');
+    let focusCalls = 0;
+    let scrollCalls = 0;
+    const listMock = {
+      innerHTML: '',
+      querySelector: () => null,
+      querySelectorAll(sel) {
+        if (sel === '.ingredient-card') {
+          return state.ingredients.map((_ing, i) => ({
+            dataset: { i: String(i) },
+            style: { display: '' },
+            querySelector(subSel) {
+              if (subSel === '.ing-name-input') {
+                return {
+                  value: state.ingredients[i].name,
+                  focus() { focusCalls++; },
+                  scrollIntoView() { scrollCalls++; }
+                };
+              }
+              return null;
+            }
+          }));
+        }
+        return [];
+      }
+    };
+    const searchMock = { value: 'milk' };
+
+    global.document = {
+      getElementById(id) {
+        if (id === 'add-ingredient-top-btn') return topBtn;
+        if (id === 'add-ingredient-btn') return bottomBtn;
+        if (id === 'ingredient-list') return listMock;
+        if (id === 'ingredient-search-input') return searchMock;
+        return null;
+      },
+      createElement: () => ({
+        _t: '',
+        set textContent(v) { this._t = v; },
+        get innerHTML() {
+          return String(this._t)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+        }
+      })
+    };
+
+    try {
+      state.ingredients = [
+        { id: 'ing_1', name: 'Chicken Breast', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6 }
+      ];
+
+      UI.renderIngredients();
+      UI.renderIngredients(); // Re-render to verify idempotent listener binding
+
+      assert('[IS-6] Listeners bound once on both top and bottom buttons',
+        topBtn.listenerCount === 1 && bottomBtn.listenerCount === 1);
+
+      const countBefore = state.ingredients.length;
+      topBtn.click();
+      assert('[IS-6] Clicking top button adds one ingredient via shared workflow',
+        state.ingredients.length === countBefore + 1);
+      assert('[IS-6] Clicking top button clears active search query',
+        searchMock.value === '');
+      assert('[IS-6] Clicking top button opens & focuses newly created card',
+        focusCalls === 1 && scrollCalls === 1 && state.ingredients[state.ingredients.length - 1].name === '');
+
+      bottomBtn.click();
+      assert('[IS-6] Clicking bottom button still adds one ingredient via shared workflow',
+        state.ingredients.length === countBefore + 2);
+    } finally {
+      state.ingredients = prevIngredients;
+      global.document = prevDoc;
+      global.localStorage = prevStorage;
+    }
+  }
 
   console.log(`\nIngredient Search Tests: ${failed === 0 ? 'ALL PASSED' : `${failed} FAILED`}\n`);
   return failed === 0;

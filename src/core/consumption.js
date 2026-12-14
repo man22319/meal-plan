@@ -12,6 +12,7 @@
 
 import { generateId } from './state.js';
 import { ADDITIONAL_NUTRIENTS, parseOptionalNutrient, scaleNutrientByServings } from './nutrients.js';
+import { resolveFoodQuantityMode, resolveServingSize, syncPartialServings } from './units.js';
 
 /**
  * Duplicates a meal item instance while preserving its food definition
@@ -205,17 +206,31 @@ export function distributeConsolidatedEaten(foodDefId, totalEaten, mealResults, 
       const key = `${mealId}_${ingId}`;
       const planned = item.plannedQuantity ?? item.quantity ?? 0;
       const allocate = Math.min(remaining, planned);
+      const servingSize = resolveServingSize(item);
+      const synced = syncPartialServings({
+        plannedPhysical: planned,
+        eatenPhysical: allocate,
+        servingSize,
+        plannedServings: item.servings ?? null,
+      });
 
       if (allocate > 0) {
         eatenItems[key] = {
-          eatenQuantity: allocate,
-          plannedQuantity: planned
+          eatenQuantity: synced.eatenPhysical,
+          plannedQuantity: synced.plannedPhysical,
+          eatenServings: synced.eatenServings,
+          plannedServings: synced.plannedServings,
+          remainingServings: synced.remainingServings,
         };
-        item.eatenQuantity = allocate;
-        item.isEaten = allocate >= planned;
+        item.eatenQuantity = synced.eatenPhysical;
+        item.eatenServings = synced.eatenServings;
+        item.remainingServings = synced.remainingServings;
+        item.isEaten = synced.remainingPhysical <= 0;
       } else {
         delete eatenItems[key];
         item.eatenQuantity = 0;
+        item.eatenServings = 0;
+        item.remainingServings = synced.plannedServings;
         item.isEaten = false;
       }
 
@@ -249,17 +264,16 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
 
           let group = groups.get(foodDefId);
           if (!group) {
-            const servingSize = (typeof item.servingSize === 'number' && item.servingSize > 0)
-              ? item.servingSize
-              : 100;
+            const knownIng = Array.isArray(knownIngredients)
+              ? knownIngredients.find(i => i.id === foodDefId || i.name === item.name)
+              : null;
+            const quantityMode = resolveFoodQuantityMode(item, knownIngredients);
+            const servingSize = resolveServingSize(item, knownIngredients) || 100;
 
             const calPerServing = item.caloriesPerServing ?? (item.calories !== undefined && item.servings ? item.calories / item.servings : (item.calories ?? 0));
             const proPerServing = item.proteinPerServing ?? (item.protein !== undefined && item.servings ? item.protein / item.servings : (item.protein ?? 0));
             const carbPerServing = item.carbsPerServing ?? (item.carbs !== undefined && item.servings ? item.carbs / item.servings : (item.carbs ?? 0));
             const fatPerServing = item.fatPerServing ?? (item.fat !== undefined && item.servings ? item.fat / item.servings : (item.fat ?? 0));
-            const knownIng = Array.isArray(knownIngredients)
-              ? knownIngredients.find(i => i.id === foodDefId || i.name === item.name)
-              : null;
             const resolveItemOpt = (k) => {
               const direct = parseOptionalNutrient(item[`${k}PerServing`]);
               if (direct !== null) return direct;
@@ -274,6 +288,7 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
               foodDefinitionId: foodDefId,
               name: item.name,
               unit: item.unit || 'g',
+              quantityMode,
               servingSize,
               caloriesPerServing: calPerServing,
               proteinPerServing: proPerServing,
@@ -290,8 +305,12 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
             groups.set(foodDefId, group);
           }
 
-          const qty = item.plannedQuantity ?? item.quantity ?? 0;
-          const serv = item.servings ?? (group.servingSize > 0 ? qty / group.servingSize : 0);
+          const qty = (item.isActual && typeof item.actualQuantity === 'number')
+            ? item.actualQuantity
+            : (item.plannedQuantity ?? item.quantity ?? 0);
+          const serv = (item.isActual && typeof item.actualQuantity === 'number')
+            ? (group.servingSize > 0 ? qty / group.servingSize : 0)
+            : (item.servings ?? (group.servingSize > 0 ? qty / group.servingSize : 0));
 
           group.plannedAmount += qty;
           group.totalServings += serv;
@@ -304,6 +323,7 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
           group.meals.push({
             mealId: mealId,
             mealName: meal.name,
+            quantityMode: group.quantityMode,
             amount: qty,
             servings: serv,
             unit: item.unit || group.unit,
@@ -327,23 +347,37 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
       let group = groups.get(foodDefId);
       if (!group) {
         const amount = typeof cf.amount === 'number' && cf.amount > 0 ? cf.amount : 1;
+        const quantityMode = resolveFoodQuantityMode(cf, knownIngredients);
+        const resolvedServingSize = resolveServingSize(cf, knownIngredients);
+        const servingSize = (resolvedServingSize && resolvedServingSize > 0) ? resolvedServingSize : amount;
+        const baseServings = servingSize > 0 && amount > 0 ? (amount / servingSize) : 1;
+
+        const isMacroUnk = (k) => cf[k] === null || cf.confidence?.[k] === 'unknown';
         const cal = typeof cf.calories === 'number' ? cf.calories : 0;
         const pro = typeof cf.protein === 'number' ? cf.protein : 0;
         const carb = typeof cf.carbs === 'number' ? cf.carbs : 0;
         const fat = typeof cf.fat === 'number' ? cf.fat : 0;
+        const optFib = parseOptionalNutrient(cf.fiber);
+        const optSod = parseOptionalNutrient(cf.sodium);
+        const optPot = parseOptionalNutrient(cf.potassium);
 
         group = {
           foodDefinitionId: foodDefId,
           name: cf.name,
           unit: cf.unit || 'serving',
-          servingSize: amount,
-          caloriesPerServing: cal,
-          proteinPerServing: pro,
-          carbsPerServing: carb,
-          fiberPerServing: parseOptionalNutrient(cf.fiber),
-          fatPerServing: fat,
-          sodiumPerServing: parseOptionalNutrient(cf.sodium),
-          potassiumPerServing: parseOptionalNutrient(cf.potassium),
+          quantityMode,
+          servingSize,
+          caloriesPerServing: cal / baseServings,
+          proteinPerServing: pro / baseServings,
+          carbsPerServing: carb / baseServings,
+          fiberPerServing: optFib !== null ? optFib / baseServings : null,
+          fatPerServing: fat / baseServings,
+          sodiumPerServing: optSod !== null ? optSod / baseServings : null,
+          potassiumPerServing: optPot !== null ? optPot / baseServings : null,
+          caloriesUnknown: isMacroUnk('calories'),
+          proteinUnknown: isMacroUnk('protein'),
+          carbsUnknown: isMacroUnk('carbs'),
+          fatUnknown: isMacroUnk('fat'),
           custom: true,
           plannedAmount: 0,
           totalServings: 0,
@@ -379,6 +413,7 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
       group.meals.push({
         mealId: cf.meal || null,
         mealName: cf.meal || 'Custom Food',
+        quantityMode: group.quantityMode,
         amount: loggedQty,
         servings: group.servingSize > 0 ? loggedQty / group.servingSize : 1,
         unit: cf.unit || group.unit,
@@ -416,6 +451,7 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
           : null;
 
         const servingSize = known?.servingSize || 100;
+        const quantityMode = resolveFoodQuantityMode(known || { foodDefinitionId: foodDefId }, knownIngredients);
         const calPerServing = known?.calories || 0;
         const proPerServing = known?.protein || 0;
         const carbPerServing = known?.carbs || 0;
@@ -425,6 +461,7 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
           foodDefinitionId: foodDefId,
           name: known?.name || foodDefId,
           unit: known?.unit || 'g',
+          quantityMode,
           servingSize,
           caloriesPerServing: calPerServing,
           proteinPerServing: proPerServing,
@@ -473,20 +510,36 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
  */
 export function calculateConsumption(aggregatedFoods = [], ateSoFar = {}) {
   const items = [];
+  const PRIMARY_MACROS = ['calories', 'protein', 'carbs', 'fat'];
   const remainingTotals = {
     calories: 0, protein: 0, carbs: 0, fat: 0,
+    caloriesUnknown: false, proteinUnknown: false, carbsUnknown: false, fatUnknown: false,
     fiber: 0, sodium: 0, potassium: 0,
     fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false
   };
   const eatenTotals = {
     calories: 0, protein: 0, carbs: 0, fat: 0,
+    caloriesUnknown: false, proteinUnknown: false, carbsUnknown: false, fatUnknown: false,
     fiber: 0, sodium: 0, potassium: 0,
     fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false
   };
   const plannedTotals = {
     calories: 0, protein: 0, carbs: 0, fat: 0,
+    caloriesUnknown: false, proteinUnknown: false, carbsUnknown: false, fatUnknown: false,
     fiber: 0, sodium: 0, potassium: 0,
     fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false
+  };
+
+  const makePrimaryTrack = () => ({
+    calories: { hasKnown: false, hasUnknown: false },
+    protein: { hasKnown: false, hasUnknown: false },
+    carbs: { hasKnown: false, hasUnknown: false },
+    fat: { hasKnown: false, hasUnknown: false }
+  });
+  const priTrack = {
+    remaining: makePrimaryTrack(),
+    eaten: makePrimaryTrack(),
+    planned: makePrimaryTrack()
   };
 
   const secTrack = {
@@ -499,16 +552,23 @@ export function calculateConsumption(aggregatedFoods = [], ateSoFar = {}) {
     // Precedence:
     // 1. Explicit ateSoFar override for this food definition
     // 2. Individual meal-item consolidated eaten derivation (food.consolidatedEaten)
-    let eaten;
+    let rawEaten;
     if (typeof ateSoFar?.[food.foodDefinitionId] === 'number') {
-      eaten = ateSoFar[food.foodDefinitionId];
+      rawEaten = ateSoFar[food.foodDefinitionId];
     } else if (typeof food.consolidatedEaten === 'number') {
-      eaten = food.consolidatedEaten;
+      rawEaten = food.consolidatedEaten;
     } else {
-      eaten = 0;
+      rawEaten = 0;
     }
-    const planned = Math.max(0, food.plannedAmount ?? 0);
-    const remaining = Math.max(0, planned - eaten);
+    const synced = syncPartialServings({
+      plannedPhysical: food.plannedAmount ?? 0,
+      eatenPhysical: rawEaten,
+      servingSize: food.servingSize,
+      plannedServings: food.totalServings ?? null,
+    });
+    const planned = synced.plannedPhysical;
+    const eaten = synced.eatenPhysical;
+    const remaining = synced.remainingPhysical;
 
     const d = food.density || getCanonicalNutrientDensity(food);
 
@@ -545,11 +605,27 @@ export function calculateConsumption(aggregatedFoods = [], ateSoFar = {}) {
     plannedTotals.carbs += planCarb;
     plannedTotals.fat += planFat;
 
+    PRIMARY_MACROS.forEach(k => {
+      const isUnk = Boolean(food[`${k}Unknown`]);
+      if (remaining > 0) {
+        if (isUnk) priTrack.remaining[k].hasUnknown = true;
+        else priTrack.remaining[k].hasKnown = true;
+      }
+      if (eaten > 0) {
+        if (isUnk) priTrack.eaten[k].hasUnknown = true;
+        else priTrack.eaten[k].hasKnown = true;
+      }
+      if (planned > 0) {
+        if (isUnk) priTrack.planned[k].hasUnknown = true;
+        else priTrack.planned[k].hasKnown = true;
+      }
+    });
+
     const remSec = {};
     const eatSec = {};
     const planSec = {};
 
-    ADDITIONAL_NUTRIENTS.forEach(k => {
+      ADDITIONAL_NUTRIENTS.forEach(k => {
       const dens = parseOptionalNutrient(d[`${k}PerUnit`]);
       remSec[k] = dens !== null ? dens * remaining : null;
       eatSec[k] = dens !== null ? dens * eaten : null;
@@ -585,6 +661,7 @@ export function calculateConsumption(aggregatedFoods = [], ateSoFar = {}) {
       foodDefinitionId: food.foodDefinitionId,
       name: food.name,
       unit: food.unit,
+      quantityMode: resolveFoodQuantityMode(food),
       servingSize: food.servingSize,
       caloriesPerServing: food.caloriesPerServing,
       proteinPerServing: food.proteinPerServing,
@@ -601,6 +678,9 @@ export function calculateConsumption(aggregatedFoods = [], ateSoFar = {}) {
       totalServings: food.totalServings,
       eatenAmount: eaten,
       remainingAmount: remaining,
+      plannedServings: synced.plannedServings,
+      eatenServings: synced.eatenServings,
+      remainingServings: synced.remainingServings,
       remainingMacros: {
         calories: remCal,
         protein: remPro,
@@ -623,6 +703,18 @@ export function calculateConsumption(aggregatedFoods = [], ateSoFar = {}) {
         ...planSec
       }
     });
+  });
+
+  PRIMARY_MACROS.forEach(k => {
+    const applyPrimaryTrack = (totalsObj, track) => {
+      totalsObj[`${k}Unknown`] = track.hasUnknown;
+      if (track.hasUnknown && !track.hasKnown && totalsObj[k] === 0) {
+        totalsObj[k] = null;
+      }
+    };
+    applyPrimaryTrack(remainingTotals, priTrack.remaining[k]);
+    applyPrimaryTrack(eatenTotals, priTrack.eaten[k]);
+    applyPrimaryTrack(plannedTotals, priTrack.planned[k]);
   });
 
   ADDITIONAL_NUTRIENTS.forEach(k => {

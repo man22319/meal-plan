@@ -12,7 +12,10 @@ import {
   formatCalorieDeviation,
   formatMacroDeviation,
   formatDeltaJ,
-  formatNutritionalTrendComparison
+  formatNutritionalTrendComparison,
+  formatDateMMDDYYYY,
+  formatTime12h,
+  formatDateTime12h
 } from '../src/core/formatters.js';
 import { solveModel } from '../src/core/solver.js';
 import { addCustomFood } from '../src/core/customFoods.js';
@@ -458,8 +461,8 @@ console.log('══════════════════════�
   assert('Test I: Includes degrees of freedom', trendText.includes('Degrees of freedom: 3'));
   assert('Test I: Includes LONGITUDINAL HISTORY section', trendText.includes('LONGITUDINAL HISTORY\n5 DAYS'));
   assert('Test I: Includes tab-separated table header', trendText.includes('DATE\tWEIGHT (LB)\tKCAL\tPROTEIN\tCARBS\tFAT'));
-  assert('Test I: Formats full row with tab separation', trendText.includes('08/25/26\t184.3\t2200\t170.0g\t220.0g\t60.0g'));
-  assert('Test I: Formats missing intake row with dashes', trendText.includes('08/20/26\t187.0\t—\t—\t—\t—'));
+  assert('Test I: Formats full row with tab separation', trendText.includes('08/25/2026\t184.3\t2200\t170.0g\t220.0g\t60.0g'));
+  assert('Test I: Formats missing intake row with dashes', trendText.includes('08/20/2026\t187.0\t—\t—\t—\t—'));
 
   // 2. Insufficient data (< 3 observations)
   const insufficientText = formatWeightTrendAndHistorySummary({
@@ -554,8 +557,8 @@ console.log('══════════════════════�
 
   const text = formatNutritionalTrendComparison(mockTrend);
   assert('Test K: Starts with 7-DAY COMPARISON', text.includes('7-DAY COMPARISON'));
-  assert('Test K: Reports current window dates and 6 logged days', text.includes('Current:  2026-09-14 to 2026-09-20 (6 logged days)'));
-  assert('Test K: Reports previous window dates and 7 logged days', text.includes('Previous: 2026-09-07 to 2026-09-13 (7 logged days)'));
+  assert('Test K: Reports current window dates and 6 logged days', text.includes('Current:  09/14/2026 to 09/20/2026 (6 logged days)'));
+  assert('Test K: Reports previous window dates and 7 logged days', text.includes('Previous: 09/07/2026 to 09/13/2026 (7 logged days)'));
   assert('Test K: Distinguishes calendar span from observation count (no 6/7 fraction)', !text.includes('6/7'));
   assert('Test K: Formats calorie delta with mean and percent', text.includes('+200.0 kcal (+10.0%)'));
 }
@@ -617,8 +620,8 @@ console.log('══════════════════════�
   assert('Test L: Includes aligned comparison window trend',
     summary7.includes('TREND COMPARISON (7-DAY ALIGNED WINDOWS)') &&
     summary7.includes('7-DAY COMPARISON') &&
-    summary7.includes('Current:  2026-08-19 to 2026-08-25 (3 logged days)') &&
-    summary7.includes('Previous: 2026-08-12 to 2026-08-18 (2 logged days)'));
+    summary7.includes('Current:  08/19/2026 to 08/25/2026 (3 logged days)') &&
+    summary7.includes('Previous: 08/12/2026 to 08/18/2026 (2 logged days)'));
   assert('Test L: Comparison section includes deltaMean and percentChange',
     summary7.includes('+175.0 kcal (+9.1%)'));
   assert('Test L: Includes tab-separated statistical breakdown table',
@@ -729,6 +732,17 @@ console.log('══════════════════════�
   }
 
   state.customFoods = [];
+}
+
+// ── TEST N: Date (MM/DD/YYYY) and 12-Hour Time (hh:mm AM/PM) Formatting ──
+{
+  assert('Test N: formatDateMMDDYYYY converts YYYY-MM-DD', formatDateMMDDYYYY('2026-12-05') === '12/05/2026');
+  assert('Test N: formatDateMMDDYYYY handles Date instance', formatDateMMDDYYYY(new Date(2026, 0, 9, 15, 30)) === '01/09/2026');
+  assert('Test N: formatTime12h converts midnight to 12:05 AM', formatTime12h('00:05') === '12:05 AM');
+  assert('Test N: formatTime12h converts noon to 12:30 PM', formatTime12h('12:30') === '12:30 PM');
+  assert('Test N: formatTime12h converts evening 17:45 to 05:45 PM', formatTime12h('17:45') === '05:45 PM');
+  assert('Test N: formatDateTime12h formats MM/DD/YYYY hh:mm AM/PM',
+    formatDateTime12h(new Date(2026, 11, 13, 17, 21)) === '12/13/2026 05:21 PM');
 }
 
 

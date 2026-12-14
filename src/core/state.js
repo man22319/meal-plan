@@ -146,6 +146,13 @@ export function resolveAvailability(value) {
   return AVAILABILITY_STATES.includes(value) ? value : 'normal';
 }
 
+export const PREFERENCE_STATES = Object.freeze(['preferred', 'neutral', 'not_preferred']);
+export const DEFAULT_PREFERENCE_WEIGHT = 0.1;
+
+export function resolvePreference(value) {
+  return PREFERENCE_STATES.includes(value) ? value : 'neutral';
+}
+
 export const DEFAULT_TARGETS = { calories: 2335, protein: 151, carbs: 291, fat: 62 };
 export const DEFAULT_MEALS = [
   { id: 'meal_breakfast', name: 'Breakfast', pct: 40 },
@@ -154,9 +161,9 @@ export const DEFAULT_MEALS = [
 ];
 
 export const DEFAULT_INGREDIENTS = [
-  { id: 'ing_chicken', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fiber: '', fat: 3.6, sodium: '', potassium: '', minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
-  { id: 'ing_yuca', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fiber: '', fat: 0, sodium: '', potassium: '', minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
-  { id: 'ing_milk', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fiber: '', fat: 8, sodium: '', potassium: '', minServings: 0, maxServings: 2, quantityMode: 'continuous', availability: 'normal' }
+  { id: 'ing_chicken', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fiber: '', fat: 3.6, sodium: '', potassium: '', minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' },
+  { id: 'ing_yuca', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fiber: '', fat: 0, sodium: '', potassium: '', minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' },
+  { id: 'ing_milk', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fiber: '', fat: 8, sodium: '', potassium: '', minServings: 0, maxServings: 2, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' }
 ];
 
 export const DEFAULT_MAX_TOTAL_ERROR = 3.0;
@@ -169,7 +176,7 @@ export const state = {
     minIngredients: 1,
     maxIngredients: 4
   },
-  weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5 },
+  weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT },
   penalties: {
     simplicity: 0.0005,
     quantity: 0.00001,
@@ -181,10 +188,12 @@ export const state = {
   actuals: {},
   eatenItems: {},
   weightHistory: {},
+  targetWeight: null,
   intakeHistory: {},
   customFoods: [],
   ateSoFar: {},
-  result: null
+  result: null,
+  backfillReport: null
 };
 
 export function copyMeal(sourceMealId, customState = state) {

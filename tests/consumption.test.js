@@ -14,7 +14,7 @@ import {
 import { Optimization } from '../src/core/solver.js';
 import { formatDailySummary } from '../src/core/formatters.js';
 import { Persistence } from '../src/io/persistence.js';
-import { UI } from '../src/ui/render.js';
+import { UI, isLiquidUnit, getConsumptionLabels } from '../src/ui/render.js';
 import { createCustomFoodFromIngredient, recordPartialConsumption } from '../src/core/customFoods.js';
 
 // Global mock solver and localStorage if in Node environment
@@ -1059,6 +1059,212 @@ export function runConsumptionTestSuite() {
     assert.strictEqual(Math.round(consItem3.remainingMacros.calories), 0, 'Full remaining calories is 0 kcal');
 
     console.log('[CS-20] Cumulative Consumption Accounting for Partially Eaten Measured Ingredients: PASSED');
+  }
+
+  // ── TEST CS-21: DRANK vs EATEN Labels Based on Ingredient Unit (mL vs g) ──
+  {
+    resetTestState();
+
+    // Helper assertions
+    assert.strictEqual(isLiquidUnit('mL'), true);
+    assert.strictEqual(isLiquidUnit('ml'), true);
+    assert.strictEqual(isLiquidUnit(' mL '), true);
+    assert.strictEqual(isLiquidUnit('g'), false);
+    assert.strictEqual(isLiquidUnit('serving'), false);
+    assert.strictEqual(isLiquidUnit(''), false);
+    assert.strictEqual(isLiquidUnit(null), false);
+
+    assert.strictEqual(getConsumptionLabels('mL').badge, 'DRANK');
+    assert.strictEqual(getConsumptionLabels('ml').badge, 'DRANK');
+    assert.strictEqual(getConsumptionLabels('g').badge, 'EATEN');
+    assert.strictEqual(getConsumptionLabels('serving').badge, 'EATEN');
+
+    const prevDoc = global.document;
+    const domMap = new Map();
+    const makeEl = (id) => {
+      const el = {
+        id,
+        innerHTML: '',
+        textContent: '',
+        className: '',
+        disabled: false,
+        dataset: {},
+        classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {},
+        setAttribute() {},
+        removeAttribute() {},
+        scrollIntoView() {}
+      };
+      domMap.set(id, el);
+      return el;
+    };
+    [
+      'results-section',
+      'uneaten-all-btn',
+      'custom-food-infeasible-notice',
+      'meal-result-cards',
+      'unassigned-custom-cards',
+      'consumption-container',
+      'daily-summary',
+      'approx-notice',
+      'solver-debug-container'
+    ].forEach(makeEl);
+
+    global.document = {
+      getElementById: (id) => domMap.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({
+        _t: '',
+        set textContent(v) { this._t = v; },
+        get innerHTML() {
+          return String(this._t)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+        }
+      })
+    };
+
+    try {
+      state.customFoods = [];
+      state.eatenItems = {};
+      state.ateSoFar = {};
+      state.meals = [{ id: 'meal_breakfast', name: 'Breakfast', pct: 100 }];
+      state.result = {
+        feasible: true,
+        totals: { calories: 500, protein: 40, carbs: 50, fat: 15 },
+        deviations: {
+          calories: { absolute: 0, percentage: 0 },
+          protein: { absolute: 0, percentage: 0 },
+          carbs: { absolute: 0, percentage: 0 },
+          fat: { absolute: 0, percentage: 0 }
+        },
+        mealResults: [
+          {
+            id: 'meal_breakfast',
+            name: 'Breakfast',
+            pct: 100,
+            calories: 500,
+            targetCalories: 500,
+            protein: 40,
+            carbs: 50,
+            fat: 15,
+            items: [
+              {
+                id: 'ing_milk',
+                name: 'Whole Milk',
+                unit: 'mL',
+                quantity: 240,
+                plannedQuantity: 240,
+                eatenQuantity: 240,
+                isEaten: true,
+                isActual: false,
+                servings: 1
+              },
+              {
+                id: 'ing_chicken',
+                name: 'Chicken',
+                unit: 'g',
+                quantity: 100,
+                plannedQuantity: 100,
+                eatenQuantity: 100,
+                isEaten: true,
+                isActual: false,
+                servings: 1
+              },
+              {
+                id: 'ing_coffee',
+                name: 'Iced Coffee',
+                unit: 'mL',
+                quantity: 240,
+                plannedQuantity: 240,
+                eatenQuantity: 120,
+                isEaten: false,
+                isActual: false,
+                servings: 1
+              },
+              {
+                id: 'ing_rice',
+                name: 'Rice',
+                unit: 'g',
+                quantity: 100,
+                plannedQuantity: 100,
+                eatenQuantity: 50,
+                isEaten: false,
+                isActual: false,
+                servings: 1
+              },
+              {
+                id: 'ing_oatmilk',
+                name: 'Oat Milk',
+                unit: 'mL',
+                quantity: 200,
+                plannedQuantity: 200,
+                eatenQuantity: 0,
+                isEaten: false,
+                isActual: false,
+                servings: 1
+              },
+              {
+                id: 'ing_yuca',
+                name: 'Yuca',
+                unit: 'g',
+                quantity: 103,
+                plannedQuantity: 103,
+                eatenQuantity: 0,
+                isEaten: false,
+                isActual: false,
+                servings: 1
+              }
+            ]
+          }
+        ]
+      };
+
+      UI.renderResults({ scroll: false });
+      const cardsHtml = domMap.get('meal-result-cards').innerHTML;
+
+      // Full mL item -> DRANK badge, Drank aria-label
+      const milkRowStart = cardsHtml.indexOf('data-ing-id="ing_milk"');
+      const chickenRowStart = cardsHtml.indexOf('data-ing-id="ing_chicken"');
+      const coffeeRowStart = cardsHtml.indexOf('data-ing-id="ing_coffee"');
+      const riceRowStart = cardsHtml.indexOf('data-ing-id="ing_rice"');
+      const oatMilkRowStart = cardsHtml.indexOf('data-ing-id="ing_oatmilk"');
+      const yucaRowStart = cardsHtml.indexOf('data-ing-id="ing_yuca"');
+
+      assert.ok(milkRowStart !== -1 && chickenRowStart !== -1 && coffeeRowStart !== -1 && riceRowStart !== -1 && oatMilkRowStart !== -1 && yucaRowStart !== -1);
+
+      const milkRow = cardsHtml.slice(milkRowStart, chickenRowStart);
+      const chickenRow = cardsHtml.slice(chickenRowStart, coffeeRowStart);
+      const coffeeRow = cardsHtml.slice(coffeeRowStart, riceRowStart);
+      const riceRow = cardsHtml.slice(riceRowStart, oatMilkRowStart);
+      const oatMilkRow = cardsHtml.slice(oatMilkRowStart, yucaRowStart);
+      const yucaRow = cardsHtml.slice(yucaRowStart);
+
+      assert.ok(milkRow.includes('<span class="eaten-badge">DRANK</span>'), 'mL item must render DRANK badge');
+      assert.ok(!milkRow.includes('>EATEN<'), 'mL item must not render EATEN badge');
+      assert.ok(milkRow.includes('aria-label="Drank: Whole Milk in Breakfast"'), 'mL item must use Drank aria-label');
+
+      assert.ok(chickenRow.includes('<span class="eaten-badge">EATEN</span>'), 'g item must render EATEN badge');
+      assert.ok(!chickenRow.includes('>DRANK<'), 'g item must not render DRANK badge');
+      assert.ok(chickenRow.includes('aria-label="Eaten: Chicken in Breakfast"'), 'g item must use Eaten aria-label');
+
+      assert.ok(coffeeRow.includes('120 / 240 mL drank'), 'Partial mL item must say drank');
+      assert.ok(coffeeRow.includes('aria-label="Partially drank: 120/240: Iced Coffee in Breakfast"'));
+
+      assert.ok(riceRow.includes('50 / 100 g eaten'), 'Partial g item must say eaten');
+      assert.ok(riceRow.includes('aria-label="Partially eaten: 50/100: Rice in Breakfast"'));
+
+      assert.ok(oatMilkRow.includes('aria-label="Hold to mark drank: Oat Milk in Breakfast"'));
+      assert.ok(yucaRow.includes('aria-label="Hold to mark eaten: Yuca in Breakfast"'));
+    } finally {
+      global.document = prevDoc;
+    }
+
+    console.log('[CS-21] DRANK vs EATEN Unit Badge & Label Rendering: PASSED');
   }
 
   resetTestState();

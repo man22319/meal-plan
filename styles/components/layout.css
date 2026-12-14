@@ -7,8 +7,10 @@
 html, body {
   background-color: var(--bg);
   color: var(--white);
-  font-family: 'Barlow', sans-serif;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
   font-weight: 400;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
   min-height: 100vh;
   min-height: -webkit-fill-available;
   overflow-x: hidden;
@@ -98,10 +100,10 @@ header {
 }
 
 .logo {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-weight: 900;
-  font-size: 1.35rem;
-  letter-spacing: 3px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-weight: 700;
+  font-size: 1.2rem;
+  letter-spacing: 0.08em;
   color: var(--white);
   text-transform: uppercase;
 }
@@ -148,10 +150,10 @@ main {
   border: 1px solid transparent;
   border-radius: 8px;
   color: var(--dim);
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.95rem;
-  font-weight: 700;
-  letter-spacing: 2px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
   padding: 9px 12px;
   cursor: pointer;
   text-align: center;
@@ -172,6 +174,20 @@ main {
   color: var(--white);
   border-color: rgba(255, 255, 255, 0.2);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+@media (max-width: 480px) {
+  .tab-nav {
+    gap: 2px;
+    padding: 3px;
+  }
+  .tab-btn {
+    font-size: 0.78rem;
+    letter-spacing: 0.8px;
+    padding: 8px 4px;
+    min-width: 0;
+    white-space: nowrap;
+  }
 }
 
 /* ── Tab Panels ── */
@@ -208,22 +224,24 @@ main {
 }
 
 .section-header {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-weight: 700;
-  font-size: 0.8rem;
-  letter-spacing: 3px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-weight: 600;
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--dim);
+  color: var(--muted);
   margin-bottom: 8px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 10px;
   padding: 0 2px;
 }
 
 .section-header-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   align-items: center;
 }
@@ -427,11 +445,87 @@ main {
 
 /* ── Bottom hint ── */
 .log-hint {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
   font-size: 0.55rem;
   color: var(--dim);
-  letter-spacing: 1px;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   text-align: center;
   padding: 8px 0 16px;
+}
+
+/* ── Shared Mathematical Notation & Responsive Tables ── */
+.math-expr {
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  line-height: 1.5;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+.math-expr var {
+  font-style: italic;
+  font-family: Georgia, 'Times New Roman', serif;
+}
+
+.math-expr sub,
+.math-expr sup {
+  font-size: 0.74em;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+}
+
+.math-expr sub {
+  bottom: -0.25em;
+}
+
+.math-expr sup {
+  top: -0.45em;
+}
+
+.math-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 3px;
+  line-height: 1.1;
+  font-size: 0.86em;
+}
+
+.math-frac .math-num {
+  padding: 0 3px 2px;
+  border-bottom: 1px solid currentColor;
+  text-align: center;
+}
+
+.math-frac .math-den {
+  padding: 2px 3px 0;
+  text-align: center;
+}
+
+.math-param-sep {
+  display: inline-block;
+  width: 1px;
+  height: 0.9em;
+  background: var(--border-hi);
+  margin: 0 6px;
+  vertical-align: middle;
+}
+
+.table-responsive {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border-radius: 6px;
+}
+
+.table-responsive table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
 }

@@ -14,9 +14,16 @@ import {
   PRIMARY_MACROS,
   ALL_NUTRIENTS,
   parseOptionalNutrient,
-  scaleNutrientByQuantity,
+  scaleNutrientByServings,
   aggregateNutrientFields
 } from './nutrients.js';
+import {
+  QUANTITY_MODES,
+  normalizeQuantityMode,
+  resolveFoodQuantityMode,
+  resolveServingSize,
+  syncPartialServings
+} from './units.js';
 
 const MACROS = PRIMARY_MACROS;
 const NUTRIENTS = ALL_NUTRIENTS;
@@ -82,6 +89,9 @@ export function validateCustomFood(food) {
   if (typeof food.unit !== 'string' || food.unit.trim() === '') {
     errors.push('Unit is required.');
   }
+  if (food.quantityMode !== undefined && food.quantityMode !== null && normalizeQuantityMode(food.quantityMode) === null) {
+    errors.push('Quantity mode must be discrete or continuous.');
+  }
 
   const rawConf = food.confidence || {};
   const rawRanges = food.ranges || {};
@@ -130,17 +140,29 @@ export function validateCustomFood(food) {
         errors.push(`${m} range cannot be supplied for unknown nutrients.`);
       } else if (effStatus === 'estimated') {
         const { min, max } = parsedR;
-        if (typeof min !== 'number' || isNaN(min) || min < 0) {
-          errors.push(`${m} range min must be a non-negative number.`);
+        const rawObj = parsedR.raw;
+        const minMissing = Array.isArray(rawObj)
+          ? (rawObj[0] === null || rawObj[0] === undefined || rawObj[0] === '')
+          : (rawObj && typeof rawObj === 'object' && (rawObj.min === undefined || rawObj.min === null || rawObj.min === '') && (rawObj.lower === undefined || rawObj.lower === null || rawObj.lower === ''));
+        const maxMissing = Array.isArray(rawObj)
+          ? (rawObj[1] === null || rawObj[1] === undefined || rawObj[1] === '')
+          : (rawObj && typeof rawObj === 'object' && (rawObj.max === undefined || rawObj.max === null || rawObj.max === '') && (rawObj.upper === undefined || rawObj.upper === null || rawObj.upper === ''));
+
+        if (minMissing !== maxMissing) {
+          errors.push(`${m} range requires both minimum and maximum values.`);
+        } else {
+          if (typeof min !== 'number' || !Number.isFinite(min) || min < 0) {
+            errors.push(`${m} range min must be a non-negative number.`);
+          }
+          if (typeof max !== 'number' || !Number.isFinite(max) || max < 0) {
+            errors.push(`${m} range max must be a non-negative number.`);
+          }
         }
-        if (typeof max !== 'number' || isNaN(max) || max < 0) {
-          errors.push(`${m} range max must be a non-negative number.`);
-        }
-        if (typeof min === 'number' && typeof max === 'number' && !isNaN(min) && !isNaN(max)) {
+        if (typeof min === 'number' && typeof max === 'number' && Number.isFinite(min) && Number.isFinite(max)) {
           if (min > max) {
             errors.push(`${m} range min (${min}) cannot be greater than max (${max}).`);
           }
-          if (typeof val === 'number' && !isNaN(val)) {
+          if (typeof val === 'number' && Number.isFinite(val)) {
             if (val < min || val > max) {
               errors.push(`${m} value (${val}) must fall within the evidence range [${min}, ${max}].`);
             }
@@ -218,7 +240,14 @@ export function normalizeCustomFood(rawFood) {
   normalized.confidence = finalConf;
   normalized.ranges = finalRanges;
 
-  // Preserve consumption accounting fields
+  // Preserve quantity mode, serving size, and consumption accounting fields
+  const quantityMode = resolveFoodQuantityMode(normalized, state?.ingredients || null);
+  if (quantityMode === QUANTITY_MODES.DISCRETE && (!normalized.unit || String(normalized.unit).trim() === '')) {
+    normalized.unit = 'serving';
+  }
+  const resolvedServingSize = resolveServingSize(normalized, state?.ingredients || null)
+    || (quantityMode === QUANTITY_MODES.DISCRETE ? 1 : null);
+
   const amount = typeof normalized.amount === 'number' ? normalized.amount : 0;
   const logged = typeof rawFood.amountLogged === 'number'
     ? rawFood.amountLogged
@@ -226,15 +255,37 @@ export function normalizeCustomFood(rawFood) {
   const eaten = typeof rawFood.amountEaten === 'number'
     ? rawFood.amountEaten
     : (typeof rawFood.eatenQuantity === 'number' ? rawFood.eatenQuantity : (rawFood.isEaten === false ? 0 : logged));
-  const remaining = typeof rawFood.amountRemaining === 'number'
-    ? rawFood.amountRemaining
-    : Math.max(0, logged - eaten);
 
-  normalized.amountLogged = logged;
-  normalized.amountEaten = eaten;
-  normalized.amountRemaining = remaining;
-  normalized.eatenQuantity = eaten;
-  normalized.isEaten = eaten >= logged;
+  const synced = syncPartialServings({
+    plannedPhysical: logged,
+    eatenPhysical: eaten,
+    servingSize: resolvedServingSize,
+    plannedServings: typeof rawFood.servings === 'number' ? rawFood.servings : (quantityMode === QUANTITY_MODES.DISCRETE ? logged : null),
+  });
+
+  normalized.quantityMode = quantityMode;
+  if (resolvedServingSize && resolvedServingSize > 0) {
+    normalized.servingSize = resolvedServingSize;
+    normalized.servings = synced.plannedServings;
+    normalized.eatenServings = synced.eatenServings;
+    normalized.remainingServings = synced.remainingServings;
+  } else if (typeof rawFood.servings === 'number') {
+    normalized.servings = rawFood.servings;
+    normalized.eatenServings = synced.eatenServings;
+    normalized.remainingServings = synced.remainingServings;
+  } else {
+    normalized.servings = null;
+    normalized.eatenServings = null;
+    normalized.remainingServings = null;
+  }
+
+  normalized.amountLogged = synced.plannedPhysical;
+  normalized.amountEaten = synced.eatenPhysical;
+  normalized.amountRemaining = typeof rawFood.amountRemaining === 'number' && rawFood.amountRemaining === synced.remainingPhysical
+    ? rawFood.amountRemaining
+    : synced.remainingPhysical;
+  normalized.eatenQuantity = synced.eatenPhysical;
+  normalized.isEaten = synced.remainingPhysical <= 0;
 
   return normalized;
 }
@@ -334,6 +385,220 @@ export function getPlanningValue(nutrient, customFood) {
   return null;
 }
 
+/**
+ * Resolves and validates a custom-food nutritional field's estimate, minimum, and maximum inputs.
+ *
+ * Rules:
+ * - Min and max both valid with min <= max and blank estimate -> auto-calculates E = (L + U) / 2.
+ * - All three provided -> preserves manually entered estimate (and validates L <= E <= U).
+ * - Min === max with blank estimate -> uses exact bound value.
+ * - Min > max -> validation error.
+ * - Only min or only max provided -> validation error (never invents the missing bound or midpoint).
+ * - All three blank -> unknown (null).
+ * - Non-numeric or negative input -> validation error.
+ */
+export function resolveCustomFoodRangeInput({
+  estimateRaw = '',
+  minRaw = '',
+  maxRaw = '',
+  mode = 'known',
+  fieldName = 'nutrient',
+  estimateBadInput = false,
+  minBadInput = false,
+  maxBadInput = false
+} = {}) {
+  const parseField = (raw, badInput) => {
+    if (badInput) return { blank: false, valid: false, value: NaN };
+    if (raw === null || raw === undefined) return { blank: true, valid: true, value: null };
+    if (typeof raw === 'number') {
+      if (!Number.isFinite(raw) || raw < 0) return { blank: false, valid: false, value: NaN };
+      return { blank: false, valid: true, value: raw };
+    }
+    const str = String(raw).trim();
+    if (str === '') return { blank: true, valid: true, value: null };
+    const num = Number(str);
+    if (!Number.isFinite(num) || num < 0) return { blank: false, valid: false, value: NaN };
+    return { blank: false, valid: true, value: num };
+  };
+
+  const est = parseField(estimateRaw, estimateBadInput);
+  const min = parseField(minRaw, minBadInput);
+  const max = parseField(maxRaw, maxBadInput);
+  const errors = [];
+
+  if (!est.valid) {
+    errors.push(`${fieldName} must be a non-negative number.`);
+  }
+
+  const hasAnyBound = !min.blank || !max.blank || minBadInput || maxBadInput;
+  if (mode !== 'estimated' && !hasAnyBound) {
+    return {
+      value: est.valid ? est.value : null,
+      confidence: (est.valid && !est.blank) ? 'known' : 'unknown',
+      range: null,
+      errors
+    };
+  }
+
+  if (!min.valid) {
+    errors.push(`${fieldName} minimum must be a non-negative number.`);
+  }
+  if (!max.valid) {
+    errors.push(`${fieldName} maximum must be a non-negative number.`);
+  }
+
+  if (min.blank && max.blank && !minBadInput && !maxBadInput) {
+    return {
+      value: est.valid ? est.value : null,
+      confidence: (est.valid && !est.blank) ? 'estimated' : 'unknown',
+      range: null,
+      errors
+    };
+  }
+
+  if (!min.blank && max.blank && !maxBadInput) {
+    errors.push(`${fieldName} requires both minimum and maximum values when specifying a range.`);
+    return {
+      value: est.valid ? est.value : null,
+      confidence: 'estimated',
+      range: null,
+      errors
+    };
+  }
+
+  if (min.blank && !minBadInput && !max.blank) {
+    errors.push(`${fieldName} requires both minimum and maximum values when specifying a range.`);
+    return {
+      value: est.valid ? est.value : null,
+      confidence: 'estimated',
+      range: null,
+      errors
+    };
+  }
+
+  if (min.valid && max.valid && !min.blank && !max.blank) {
+    if (min.value > max.value) {
+      errors.push(`${fieldName} minimum (${min.value}) cannot be greater than maximum (${max.value}).`);
+      return {
+        value: est.valid ? est.value : null,
+        confidence: 'estimated',
+        range: { min: min.value, max: max.value },
+        errors
+      };
+    }
+
+    const range = { min: min.value, max: max.value };
+    if (est.blank && !estimateBadInput) {
+      const midpoint = min.value === max.value ? min.value : (min.value + max.value) / 2;
+      return {
+        value: midpoint,
+        confidence: 'estimated',
+        range,
+        autoCalculated: true,
+        errors
+      };
+    }
+
+    if (est.valid && !est.blank) {
+      if (est.value < min.value || est.value > max.value) {
+        errors.push(`${fieldName} value (${est.value}) must fall within [${min.value}, ${max.value}].`);
+      }
+      return {
+        value: est.value,
+        confidence: 'estimated',
+        range,
+        autoCalculated: false,
+        errors
+      };
+    }
+  }
+
+  return {
+    value: est.valid ? est.value : null,
+    confidence: 'estimated',
+    range: null,
+    errors
+  };
+}
+
+/**
+ * Builds and validates a canonical custom-food payload from form inputs across all 7 nutrients,
+ * automatically computing midpoint estimates E = (L + U) / 2 when a valid range is supplied
+ * and the estimate input is blank.
+ */
+export function buildCustomFoodPayloadFromForm({
+  name = '',
+  amountRaw = '',
+  amountBadInput = false,
+  unit = '',
+  quantityMode = null,
+  servingSize = null,
+  meal = null,
+  nutrients = {}
+} = {}) {
+  const errors = [];
+  const trimmedName = typeof name === 'string' ? name.trim() : '';
+  const explicitMode = normalizeQuantityMode(quantityMode);
+  let trimmedUnit = typeof unit === 'string' ? unit.trim() : '';
+  const resolvedMode = explicitMode || resolveFoodQuantityMode({ unit: trimmedUnit });
+  if (resolvedMode === QUANTITY_MODES.DISCRETE && !trimmedUnit) {
+    trimmedUnit = 'serving';
+  }
+
+  if (!trimmedName) errors.push('Name is required.');
+
+  const amtStr = amountRaw === null || amountRaw === undefined ? '' : String(amountRaw).trim();
+  const parsedAmount = (amountBadInput || amtStr === '') ? NaN : Number(amtStr);
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    errors.push(resolvedMode === QUANTITY_MODES.DISCRETE
+      ? 'Servings must be a positive number.'
+      : 'Amount must be a positive number.');
+  }
+
+  if (!trimmedUnit) errors.push('Unit is required.');
+
+  const payload = {
+    name: trimmedName,
+    amount: parsedAmount,
+    unit: trimmedUnit,
+    quantityMode: resolvedMode,
+    confidence: {},
+    ranges: {},
+    meal: meal || null
+  };
+  if (typeof servingSize === 'number' && Number.isFinite(servingSize) && servingSize > 0) {
+    payload.servingSize = servingSize;
+  } else if (resolvedMode === QUANTITY_MODES.DISCRETE && Number.isFinite(parsedAmount) && parsedAmount > 0) {
+    payload.servingSize = 1;
+    payload.servings = parsedAmount;
+  }
+
+  NUTRIENTS.forEach(k => {
+    const spec = nutrients[k] || {};
+    const resolved = resolveCustomFoodRangeInput({
+      fieldName: k,
+      ...spec
+    });
+    if (resolved.errors.length > 0) {
+      errors.push(...resolved.errors);
+    }
+    payload[k] = resolved.value;
+    payload.confidence[k] = resolved.confidence;
+    payload.ranges[k] = resolved.range;
+  });
+
+  if (errors.length > 0) {
+    return { errors, payload: null };
+  }
+
+  const schemaErrors = validateCustomFood(payload);
+  if (schemaErrors.length > 0) {
+    return { errors: schemaErrors, payload: null };
+  }
+
+  return { errors: [], payload };
+}
+
 // ── CRUD ────────────────────────────────────
 
 export function addCustomFood(food) {
@@ -350,6 +615,8 @@ export function addCustomFood(food) {
     amountEaten: norm.amountEaten,
     amountRemaining: norm.amountRemaining,
     unit: norm.unit.trim(),
+    quantityMode: norm.quantityMode,
+    servingSize: norm.servingSize ?? null,
     calories: norm.calories ?? null,
     protein: norm.protein ?? null,
     carbs: norm.carbs ?? null,
@@ -363,6 +630,8 @@ export function addCustomFood(food) {
     foodDefId: norm.foodDefId || norm.foodDefinitionId || null,
     foodDefinitionId: norm.foodDefinitionId || norm.foodDefId || null,
     servings: typeof norm.servings === 'number' ? norm.servings : null,
+    eatenServings: typeof norm.eatenServings === 'number' ? norm.eatenServings : null,
+    remainingServings: typeof norm.remainingServings === 'number' ? norm.remainingServings : null,
     isEaten: norm.isEaten,
     eatenQuantity: norm.eatenQuantity
   };
@@ -401,6 +670,8 @@ export function updateCustomFood(id, patch) {
   existing.amountEaten = norm.amountEaten;
   existing.amountRemaining = norm.amountRemaining;
   existing.unit = norm.unit.trim();
+  existing.quantityMode = norm.quantityMode;
+  existing.servingSize = norm.servingSize ?? null;
   existing.calories = norm.calories ?? null;
   existing.protein = norm.protein ?? null;
   existing.carbs = norm.carbs ?? null;
@@ -414,6 +685,8 @@ export function updateCustomFood(id, patch) {
   if (norm.foodDefId !== undefined) existing.foodDefId = norm.foodDefId;
   if (norm.foodDefinitionId !== undefined) existing.foodDefinitionId = norm.foodDefinitionId;
   if (norm.servings !== undefined) existing.servings = norm.servings;
+  if (norm.eatenServings !== undefined) existing.eatenServings = norm.eatenServings;
+  if (norm.remainingServings !== undefined) existing.remainingServings = norm.remainingServings;
   existing.isEaten = norm.isEaten;
   existing.eatenQuantity = norm.eatenQuantity;
 
@@ -449,12 +722,30 @@ export function recordPartialConsumption(id, amountEaten, customState = state) {
     ? entry.amountLogged
     : ((typeof entry.amount === 'number') ? entry.amount : 0);
 
-  const clampedEaten = Math.min(logged, numEaten);
-  entry.amountLogged = logged;
-  entry.amountEaten = clampedEaten;
-  entry.amountRemaining = Math.max(0, logged - clampedEaten);
-  entry.eatenQuantity = clampedEaten;
-  entry.isEaten = clampedEaten >= logged;
+  const knownIngs = customState?.ingredients || state?.ingredients || [];
+  const servingSize = resolveServingSize(entry, knownIngs);
+  const synced = syncPartialServings({
+    plannedPhysical: logged,
+    eatenPhysical: numEaten,
+    servingSize,
+    plannedServings: typeof entry.servings === 'number' ? entry.servings : null,
+    clampEaten: true,
+  });
+
+  entry.amountLogged = synced.plannedPhysical;
+  entry.amountEaten = synced.eatenPhysical;
+  entry.amountRemaining = synced.remainingPhysical;
+  entry.eatenQuantity = synced.eatenPhysical;
+  entry.isEaten = synced.remainingPhysical <= 0;
+  if (servingSize && servingSize > 0) {
+    entry.servingSize = servingSize;
+    entry.servings = synced.plannedServings;
+    entry.eatenServings = synced.eatenServings;
+    entry.remainingServings = synced.remainingServings;
+  } else if (typeof entry.servings === 'number') {
+    entry.eatenServings = synced.eatenServings;
+    entry.remainingServings = synced.remainingServings;
+  }
 
   return { entry, errors: [] };
 }
@@ -467,26 +758,315 @@ export function removeCustomFood(id) {
 }
 
 /**
- * Logs an actual measured amount of an existing ingredient by ingredient ID.
+ * Resolves and validates an ingredient's measurement classification and unit metadata
+ * using existing ingredient fields (`quantityMode`, `servingSize`, `unit`).
  *
- * Requirements:
- * 1. Validate foodDefId is provided and non-empty.
- * 2. Resolve ingredient against existing definitions using exact case-insensitive match.
- * 3. Reject nonexistent IDs without fuzzy/name matching.
- * 4. Validate amount is numeric, finite, and > 0.
- * 5. Restrict units to 'g' and 'mL' only.
- * 6. Validate ingredient serving definition (positive servingSize) and unit compatibility.
- * 7. Derive servings and nutrition linearly directly from source ingredient definition.
- * 8. Create a custom-food entry marked isEaten: true.
- * 9. Append to customFoods and return { entry, errors: [] }.
+ * @param {Object} ingredient - Ingredient definition
+ * @returns {Object} Resolved measurement metadata or `{ valid: false, error }`
+ */
+export function resolveIngredientMeasurement(ingredient) {
+  if (!ingredient || typeof ingredient !== 'object') {
+    return { valid: false, error: 'Missing ingredient measurement metadata.' };
+  }
+
+  const hasRawMode = ingredient.quantityMode !== undefined &&
+    ingredient.quantityMode !== null &&
+    ingredient.quantityMode !== '';
+  if (hasRawMode && ingredient.quantityMode !== 'discrete' && ingredient.quantityMode !== 'continuous') {
+    return {
+      valid: false,
+      error: 'This ingredient has invalid measurement metadata (quantityMode must be "discrete" or "continuous").'
+    };
+  }
+  const mode = hasRawMode ? ingredient.quantityMode : 'continuous';
+
+  const rawServing = ingredient.servingSize;
+  if (rawServing === null || rawServing === undefined || rawServing === '' || typeof rawServing === 'boolean') {
+    return { valid: false, error: 'This ingredient does not have a valid serving size conversion factor.' };
+  }
+  const servingSize = Number(rawServing);
+  if (!Number.isFinite(servingSize) || servingSize <= 0) {
+    return { valid: false, error: 'This ingredient does not have a valid positive serving size conversion factor.' };
+  }
+
+  if (typeof ingredient.unit !== 'string' || ingredient.unit.trim() === '') {
+    return { valid: false, error: 'This ingredient is missing unit measurement metadata.' };
+  }
+  const rawUnit = ingredient.unit.trim();
+  const lowerUnit = rawUnit.toLowerCase();
+  const canonicalIngUnit = lowerUnit === 'g' ? 'g' : (lowerUnit === 'ml' ? 'mL' : rawUnit);
+
+  if (mode === 'discrete') {
+    return {
+      valid: true,
+      mode: 'discrete',
+      inputType: 'servings',
+      inputLabel: 'Servings',
+      unit: 'servings',
+      supportedUnits: ['servings'],
+      servingSize,
+      servingUnit: canonicalIngUnit,
+      allowFractionalServings: ingredient.allowFractionalServings !== false
+    };
+  }
+
+  if (lowerUnit !== 'g' && lowerUnit !== 'ml') {
+    return {
+      valid: false,
+      error: 'This ingredient does not have a valid g/mL serving definition and cannot be logged using this unit.'
+    };
+  }
+
+  return {
+    valid: true,
+    mode: 'continuous',
+    inputType: 'amount',
+    inputLabel: 'Amount',
+    unit: canonicalIngUnit,
+    supportedUnits: [canonicalIngUnit],
+    servingSize,
+    servingUnit: canonicalIngUnit
+  };
+}
+
+/**
+ * Validates primary nutritional values for an ingredient without coercing
+ * missing or invalid macros to zero. Supports explicit values and existing
+ * range/estimated representations via getPlanningValue().
+ *
+ * @param {Object} ingredient - Ingredient definition
+ * @returns {{ valid: boolean, macros?: Object, confidence?: Object, ranges?: Object, hasEstimates?: boolean, missingMacros?: string[], error?: string }}
+ */
+export function validateIngredientMacros(ingredient) {
+  if (!ingredient || typeof ingredient !== 'object') {
+    return { valid: false, error: 'Missing ingredient nutritional definition.', missingMacros: [...MACROS] };
+  }
+
+  const macros = {};
+  const confidence = {};
+  const ranges = {};
+  const missingMacros = [];
+  let hasEstimates = false;
+
+  for (const m of MACROS) {
+    const rawField = ingredient[m];
+    const explicitConf = ingredient.confidence?.[m] ||
+      (rawField && typeof rawField === 'object' ? rawField.status : undefined);
+    const rawRange = ingredient.ranges?.[m] !== undefined
+      ? ingredient.ranges[m]
+      : (ingredient[`${m}Range`] !== undefined
+        ? ingredient[`${m}Range`]
+        : (rawField && typeof rawField === 'object' ? rawField.range : undefined));
+
+    const parsedRange = parseRange(rawRange);
+    const hasValidRange = Boolean(
+      parsedRange &&
+      !parsedRange.invalid &&
+      typeof parsedRange.min === 'number' && Number.isFinite(parsedRange.min) && parsedRange.min >= 0 &&
+      typeof parsedRange.max === 'number' && Number.isFinite(parsedRange.max) && parsedRange.max >= 0 &&
+      parsedRange.min <= parsedRange.max
+    );
+
+    if (parsedRange && !hasValidRange) {
+      return {
+        valid: false,
+        error: `This ingredient has an invalid nutritional range for ${m}.`,
+        missingMacros: [m]
+      };
+    }
+
+    if (explicitConf === 'unknown' && !hasValidRange) {
+      missingMacros.push(m);
+      continue;
+    }
+
+    const planVal = getPlanningValue(m, ingredient);
+    if (planVal !== null && typeof planVal === 'number' && Number.isFinite(planVal) && planVal >= 0) {
+      macros[m] = planVal;
+      if (explicitConf === 'estimated' || hasValidRange) {
+        confidence[m] = 'estimated';
+        ranges[m] = hasValidRange ? { min: parsedRange.min, max: parsedRange.max } : null;
+        hasEstimates = true;
+      } else {
+        confidence[m] = 'known';
+        ranges[m] = null;
+      }
+      continue;
+    }
+
+    if (rawField !== null && rawField !== undefined && rawField !== '' && typeof rawField !== 'boolean') {
+      const strVal = typeof rawField === 'string' ? rawField.trim() : rawField;
+      if (strVal !== '') {
+        const numVal = typeof strVal === 'number' ? strVal : Number(strVal);
+        if (!Number.isFinite(numVal) || numVal < 0) {
+          return {
+            valid: false,
+            error: `This ingredient has an invalid ${m} nutritional value.`,
+            missingMacros: [m]
+          };
+        }
+        macros[m] = numVal;
+        confidence[m] = explicitConf === 'estimated' ? 'estimated' : 'known';
+        if (confidence[m] === 'estimated') hasEstimates = true;
+        ranges[m] = null;
+        continue;
+      }
+    }
+
+    missingMacros.push(m);
+  }
+
+  if (missingMacros.length > 0) {
+    return {
+      valid: false,
+      error: `This ingredient is missing required nutritional values (${missingMacros.join(', ')}) and cannot be logged.`,
+      missingMacros
+    };
+  }
+
+  return {
+    valid: true,
+    macros,
+    confidence,
+    ranges,
+    hasEstimates,
+    missingMacros: []
+  };
+}
+
+/**
+ * Validates a measured quantity input (servings for discrete, g/mL amount for continuous)
+ * against the ingredient's measurement and nutritional metadata.
+ *
+ * @param {Object} ingredient
+ * @param {number|string} quantityInput
+ * @param {string|null|undefined} unit
+ * @returns {Object}
+ */
+export function validateMeasuredQuantityInput(ingredient, quantityInput, unit) {
+  if (!ingredient || typeof ingredient !== 'object') {
+    return { valid: false, error: 'That ingredient ID does not exist. Check the ID shown on the ingredient card and try again.' };
+  }
+
+  const isExplicitDiscrete = ingredient.quantityMode === 'discrete';
+  const parsePositiveNumber = (val) => {
+    if (val === null || val === undefined || val === '' || typeof val === 'boolean') {
+      return null;
+    }
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed === '') return null;
+      const n = Number(trimmed);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    }
+    return (typeof val === 'number' && Number.isFinite(val) && val > 0) ? val : null;
+  };
+
+  if (isExplicitDiscrete) {
+    const meta = resolveIngredientMeasurement(ingredient);
+    if (!meta.valid) {
+      return { valid: false, error: meta.error };
+    }
+
+    const numQty = parsePositiveNumber(quantityInput);
+    if (numQty === null) {
+      return { valid: false, error: 'Enter a valid number of servings greater than 0.' };
+    }
+
+    if (unit !== undefined && unit !== null && unit !== '') {
+      if (typeof unit !== 'string') {
+        return { valid: false, error: 'Discrete ingredients must be logged in servings.' };
+      }
+      const lu = unit.trim().toLowerCase();
+      if (lu !== 'serving' && lu !== 'servings') {
+        return { valid: false, error: 'Discrete ingredients must be logged in servings.' };
+      }
+    }
+
+    if (!meta.allowFractionalServings && !Number.isInteger(numQty)) {
+      return { valid: false, error: 'This discrete ingredient requires whole-number servings.' };
+    }
+
+    const macroCheck = validateIngredientMacros(ingredient);
+    if (!macroCheck.valid) {
+      return { valid: false, error: macroCheck.error };
+    }
+
+    return {
+      valid: true,
+      meta,
+      macroCheck,
+      servings: numQty,
+      physicalAmount: numQty * meta.servingSize,
+      physicalUnit: meta.servingUnit,
+      inputUnit: 'servings'
+    };
+  }
+
+  // Continuous (or invalid/unspecified quantityMode)
+  if (ingredient.quantityMode !== undefined && ingredient.quantityMode !== null && ingredient.quantityMode !== '' && ingredient.quantityMode !== 'continuous') {
+    return {
+      valid: false,
+      error: 'This ingredient has invalid measurement metadata (quantityMode must be "discrete" or "continuous").'
+    };
+  }
+
+  const numAmount = parsePositiveNumber(quantityInput);
+  if (numAmount === null) {
+    return { valid: false, error: 'Enter a valid amount greater than 0 g or mL.' };
+  }
+
+  if (typeof unit !== 'string' || unit.trim() === '') {
+    return { valid: false, error: 'Unit must be either g or mL.' };
+  }
+  const lowerUnit = unit.trim().toLowerCase();
+  let canonicalUnit;
+  if (lowerUnit === 'g') {
+    canonicalUnit = 'g';
+  } else if (lowerUnit === 'ml') {
+    canonicalUnit = 'mL';
+  } else {
+    return { valid: false, error: 'Unit must be either g or mL.' };
+  }
+
+  const meta = resolveIngredientMeasurement(ingredient);
+  if (!meta.valid) {
+    return { valid: false, error: meta.error };
+  }
+
+  if (canonicalUnit !== meta.unit) {
+    return { valid: false, error: 'This ingredient does not have a valid g/mL serving definition and cannot be logged using this unit.' };
+  }
+
+  const macroCheck = validateIngredientMacros(ingredient);
+  if (!macroCheck.valid) {
+    return { valid: false, error: macroCheck.error };
+  }
+
+  return {
+    valid: true,
+    meta,
+    macroCheck,
+    servings: numAmount / meta.servingSize,
+    physicalAmount: numAmount,
+    physicalUnit: meta.unit,
+    inputUnit: meta.unit
+  };
+}
+
+/**
+ * Logs an actual consumed quantity of an existing ingredient by ingredient ID.
+ *
+ * Automatically validates discrete (servings) vs continuous (g/mL) metadata
+ * without silently substituting units or missing nutritional values.
  *
  * @param {string} foodDefId - The ingredient's immutable ID
- * @param {number} actualAmount - The measured mass or volume
- * @param {string} unit - 'g' or 'mL'
+ * @param {number|string} actualQuantity - Servings (for discrete) or physical amount in g/mL (for continuous)
+ * @param {string|null|undefined} unit - 'servings' (discrete) or 'g' / 'mL' (continuous)
  * @param {Object} customState - Application state (defaults to global state)
  * @returns {{ entry?: Object, errors?: string[] }}
  */
-export function createCustomFoodFromIngredient(foodDefId, actualAmount, unit, customState = state) {
+export function createCustomFoodFromIngredient(foodDefId, actualQuantity, unit, customState = state) {
   // 1. Validate ID
   if (foodDefId === undefined || foodDefId === null || typeof foodDefId !== 'string' || foodDefId.trim() === '') {
     return { errors: ['You need to enter an ingredient ID.'] };
@@ -502,74 +1082,50 @@ export function createCustomFoodFromIngredient(foodDefId, actualAmount, unit, cu
     return { errors: ['That ingredient ID does not exist. Check the ID shown on the ingredient card and try again.'] };
   }
 
-  // 3. Validate amount
-  if (
-    actualAmount === null ||
-    actualAmount === undefined ||
-    actualAmount === '' ||
-    typeof actualAmount === 'boolean'
-  ) {
-    return { errors: ['Enter a valid amount greater than 0 g or mL.'] };
-  }
-  const numAmount = Number(actualAmount);
-  if (typeof actualAmount !== 'number' && isNaN(Number(actualAmount))) {
-    return { errors: ['Enter a valid amount greater than 0 g or mL.'] };
-  }
-  if (isNaN(numAmount) || !isFinite(numAmount) || numAmount <= 0) {
-    return { errors: ['Enter a valid amount greater than 0 g or mL.'] };
+  // 3. Validate quantity, measurement metadata, unit compatibility, and macros
+  const validated = validateMeasuredQuantityInput(ingredient, actualQuantity, unit);
+  if (!validated.valid) {
+    return { errors: [validated.error] };
   }
 
-  // 4. Restrict unit to g and mL
-  if (typeof unit !== 'string' || unit.trim() === '') {
-    return { errors: ['Unit must be either g or mL.'] };
-  }
-  const lowerUnit = unit.trim().toLowerCase();
-  let canonicalUnit;
-  if (lowerUnit === 'g') {
-    canonicalUnit = 'g';
-  } else if (lowerUnit === 'ml') {
-    canonicalUnit = 'mL';
-  } else {
-    return { errors: ['Unit must be either g or mL.'] };
-  }
+  const { meta, macroCheck, servings, physicalAmount, physicalUnit } = validated;
 
-  // 5. Validate ingredient serving definition and unit compatibility
-  const ingServingSize = Number(ingredient.servingSize);
-  if (typeof ingServingSize !== 'number' || isNaN(ingServingSize) || ingServingSize <= 0) {
-    return { errors: ['This ingredient does not have a valid g/mL serving definition and cannot be logged using this unit.'] };
-  }
+  // 4. Calculate nutrition directly from source ingredient serving definition
+  const calories = macroCheck.macros.calories * servings;
+  const protein = macroCheck.macros.protein * servings;
+  const carbs = macroCheck.macros.carbs * servings;
+  const fat = macroCheck.macros.fat * servings;
+  const fiber = scaleNutrientByServings(ingredient.fiber, servings);
+  const sodium = scaleNutrientByServings(ingredient.sodium, servings);
+  const potassium = scaleNutrientByServings(ingredient.potassium, servings);
 
-  const ingUnit = (ingredient.unit || '').trim().toLowerCase();
-  if (canonicalUnit === 'g' && ingUnit !== 'g') {
-    return { errors: ['This ingredient does not have a valid g/mL serving definition and cannot be logged using this unit.'] };
-  }
-  if (canonicalUnit === 'mL' && ingUnit !== 'ml') {
-    return { errors: ['This ingredient does not have a valid g/mL serving definition and cannot be logged using this unit.'] };
-  }
+  const scaledRanges = {
+    calories: macroCheck.ranges.calories ? { min: macroCheck.ranges.calories.min * servings, max: macroCheck.ranges.calories.max * servings } : null,
+    protein: macroCheck.ranges.protein ? { min: macroCheck.ranges.protein.min * servings, max: macroCheck.ranges.protein.max * servings } : null,
+    carbs: macroCheck.ranges.carbs ? { min: macroCheck.ranges.carbs.min * servings, max: macroCheck.ranges.carbs.max * servings } : null,
+    fat: macroCheck.ranges.fat ? { min: macroCheck.ranges.fat.min * servings, max: macroCheck.ranges.fat.max * servings } : null,
+    fiber: null,
+    sodium: null,
+    potassium: null
+  };
 
-  // 6. Calculate servings and nutrition directly from source ingredient definition
-  const servings = numAmount / ingServingSize;
-  const calories = (Number(ingredient.calories) || 0) * servings;
-  const protein = (Number(ingredient.protein) || 0) * servings;
-  const carbs = (Number(ingredient.carbs) || 0) * servings;
-  const fat = (Number(ingredient.fat) || 0) * servings;
-  const fiber = scaleNutrientByQuantity(ingredient.fiber, numAmount, ingServingSize);
-  const sodium = scaleNutrientByQuantity(ingredient.sodium, numAmount, ingServingSize);
-  const potassium = scaleNutrientByQuantity(ingredient.potassium, numAmount, ingServingSize);
-
-  // 7. Construct custom food entry
+  // 5. Construct custom food entry
   const customFoodId = generateId('cf');
   const entry = {
     id: customFoodId,
     name: ingredient.name,
     foodDefId: ingredient.id,
     foodDefinitionId: ingredient.id,
-    amount: numAmount,
-    amountLogged: numAmount,
-    amountEaten: numAmount,
+    amount: physicalAmount,
+    amountLogged: physicalAmount,
+    amountEaten: physicalAmount,
     amountRemaining: 0,
-    unit: canonicalUnit,
+    unit: physicalUnit,
     servings,
+    servingSize: meta.servingSize,
+    eatenServings: servings,
+    remainingServings: 0,
+    quantityMode: meta.mode,
     calories,
     protein,
     carbs,
@@ -578,29 +1134,21 @@ export function createCustomFoodFromIngredient(foodDefId, actualAmount, unit, cu
     sodium,
     potassium,
     confidence: {
-      calories: 'known',
-      protein: 'known',
-      carbs: 'known',
+      calories: macroCheck.confidence.calories,
+      protein: macroCheck.confidence.protein,
+      carbs: macroCheck.confidence.carbs,
       fiber: fiber !== null ? 'known' : 'unknown',
-      fat: 'known',
+      fat: macroCheck.confidence.fat,
       sodium: sodium !== null ? 'known' : 'unknown',
       potassium: potassium !== null ? 'known' : 'unknown'
     },
-    ranges: {
-      calories: null,
-      protein: null,
-      carbs: null,
-      fiber: null,
-      fat: null,
-      sodium: null,
-      potassium: null
-    },
+    ranges: scaledRanges,
     meal: null,
     isEaten: true,
-    eatenQuantity: numAmount
+    eatenQuantity: physicalAmount
   };
 
-  // 8. Add to customFoods
+  // 6. Add to customFoods
   const targetFoods = customState?.customFoods || state?.customFoods;
   if (Array.isArray(targetFoods)) {
     targetFoods.push(entry);

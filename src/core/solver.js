@@ -7,7 +7,7 @@
 // deviation linearization with d+/d- auxiliary variables,
 // and immutable actual portion observation locking.
 
-import { state, ensureId, generateId, copyMeal, ensureIngredientId } from './state.js';
+import { state, ensureId, generateId, copyMeal, ensureIngredientId, resolvePreference, DEFAULT_PREFERENCE_WEIGHT } from './state.js';
 import { Validation } from './validation.js';
 import { PRECISION } from './precision.js';
 import {
@@ -16,15 +16,27 @@ import {
   getPlanningValue,
   summarizeCustomFoodTotals,
   combineNutrientTotals,
-  resolveMealTotals
+  resolveMealTotals,
+  recordPartialConsumption
 } from './customFoods.js';
 import { distributeConsolidatedEaten } from './consumption.js';
+import { resolveServingSize, syncPartialServings } from './units.js';
 import {
   ADDITIONAL_NUTRIENTS,
   parseOptionalNutrient,
   scaleNutrientByServings,
   aggregateNutrientFields
 } from './nutrients.js';
+import {
+  findIngredientForLogItem,
+  computeScaledAdditionalNutrient,
+  recalculateIntakeHistory
+} from './history.js';
+import {
+  collectSolveTelemetry,
+  recordSolveStarted,
+  recordSolveCompleted
+} from './solverStats.js';
 
 /**
  * Validates whether a solver-generated allocation is practically meaningful.
@@ -195,7 +207,8 @@ export function extractResults(raw, customState = state) {
       sodium: parseOptionalNutrient(ing.sodium),
       potassium: parseOptionalNutrient(ing.potassium),
       minServings: (ing.minServings === '' || typeof ing.minServings === 'undefined') ? 0 : Number(ing.minServings),
-      maxServings: (ing.maxServings === '' || typeof ing.maxServings === 'undefined') ? 5 : Number(ing.maxServings)
+      maxServings: (ing.maxServings === '' || typeof ing.maxServings === 'undefined') ? 5 : Number(ing.maxServings),
+      preference: resolvePreference(ing.preference)
     };
   });
 
@@ -421,27 +434,7 @@ export function extractResults(raw, customState = state) {
   const combinedTotals = combineNutrientTotals(totals, customFoodTotals, allMealItems.length, cfFoods.length);
 
   // Deviations against ORIGINAL targets (full picture)
-  const combinedDeviations = {};
-  ['calories', 'protein', 'carbs', 'fat'].forEach(m => {
-    const val = combinedTotals[m];
-    if (typeof val !== 'number' || !Number.isFinite(val)) {
-      combinedDeviations[m] = { absolute: 0, percentage: 0 };
-    } else {
-      const absDev = val - targets[m];
-      const pctDev = targets[m] > 0 ? (absDev / targets[m]) * 100 : 0;
-      combinedDeviations[m] = {
-        absolute: absDev,
-        percentage: pctDev
-      };
-    }
-  });
-
-  // Check whether nutritional solution is approximate due to constraints
-  const approximate =
-    Math.abs(combinedDeviations.calories.absolute) > 50 ||
-    Math.abs(combinedDeviations.protein.percentage) > 5 ||
-    Math.abs(combinedDeviations.carbs.percentage) > 5 ||
-    Math.abs(combinedDeviations.fat.percentage) > 5;
+  const { combinedDeviations, approximate } = computeCombinedDeviationsAndApprox(combinedTotals, targets);
 
   return {
     mealResults,
@@ -455,14 +448,50 @@ export function extractResults(raw, customState = state) {
   };
 }
 
-export function solveModel(customState = state, { validate = false, relaxIntegrality = false } = {}) {
-  if (validate) {
-    const errors = Validation.validateAll(customState);
-    if (errors.length > 0) {
-      return { feasible: false, objective: Infinity, raw: null, result: null, errors };
-    }
-  }
+function computeCombinedDeviationsAndApprox(combinedTotals, targets) {
+  const combinedDeviations = {};
+  let allMacrosMatch = Boolean(targets && combinedTotals);
 
+  ['calories', 'protein', 'carbs', 'fat'].forEach(m => {
+    const val = combinedTotals?.[m];
+    const tgt = targets?.[m];
+    if (typeof val !== 'number' || !Number.isFinite(val) || typeof tgt !== 'number' || !Number.isFinite(tgt)) {
+      combinedDeviations[m] = { absolute: 0, percentage: 0 };
+      if (typeof val !== 'number' || !Number.isFinite(val)) {
+        allMacrosMatch = false;
+      }
+    } else {
+      const absDev = val - tgt;
+      const pctDev = tgt > 0 ? (absDev / tgt) * 100 : 0;
+      combinedDeviations[m] = {
+        absolute: absDev,
+        percentage: pctDev
+      };
+      const tol = m === 'calories' ? 1 : 0.05;
+      if (Math.abs(absDev) >= tol) {
+        allMacrosMatch = false;
+      }
+    }
+  });
+
+  const approximate = !allMacrosMatch && (
+    Math.abs(combinedDeviations.calories.absolute) > 50 ||
+    Math.abs(combinedDeviations.protein.percentage) > 5 ||
+    Math.abs(combinedDeviations.carbs.percentage) > 5 ||
+    Math.abs(combinedDeviations.fat.percentage) > 5
+  );
+
+  return { combinedDeviations, approximate };
+}
+
+export function buildDietMilpModel(customState = state, {
+  relaxIntegrality = false,
+  excludeUnrecordedIngredientId = null,
+  excludeVars = null,
+  includeTotalErrorConstraint = null,
+  timeout = 300,
+  tolerance = PRECISION.SOLVER_MIP_GAP_TOLERANCE
+} = {}) {
   const targets = customState.targets || state.targets;
   const meals = customState.meals || state.meals;
   const weights = customState.weights || state.weights;
@@ -490,9 +519,37 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
       sodium: parseOptionalNutrient(ing.sodium),
       potassium: parseOptionalNutrient(ing.potassium),
       minServings: (ing.minServings === '' || typeof ing.minServings === 'undefined') ? 0 : Number(ing.minServings),
-      maxServings: (ing.maxServings === '' || typeof ing.maxServings === 'undefined') ? 5 : Number(ing.maxServings)
+      maxServings: (ing.maxServings === '' || typeof ing.maxServings === 'undefined') ? 5 : Number(ing.maxServings),
+      preference: resolvePreference(ing.preference)
     };
   });
+
+  const prefWeight = (weights && typeof weights.preference === 'number' && Number.isFinite(weights.preference) && weights.preference >= 0)
+    ? weights.preference
+    : DEFAULT_PREFERENCE_WEIGHT;
+
+  const PREF_OBJECTIVE_SCALE = 0.15;
+  const calWeightForBound = (weights && typeof weights.calories === 'number' && Number.isFinite(weights.calories) && weights.calories > 0)
+    ? weights.calories
+    : 0.2;
+
+  const computePreferenceCostPerServing = (ing) => {
+    if (prefWeight <= 0 || ing.preference === 'neutral') return 0;
+    const kcalEquiv = Math.max(ing.calories || 0, 4 * (ing.protein || 0) + 4 * (ing.carbs || 0) + 9 * (ing.fat || 0));
+    const energyShare = targets.calories > 0 ? (kcalEquiv / targets.calories) : 0;
+    const rawStrength = prefWeight * PREF_OBJECTIVE_SCALE;
+
+    if (ing.preference === 'preferred') {
+      if (energyShare <= 0) return 0;
+      const safeStrength = Math.min(rawStrength, 0.35 * calWeightForBound);
+      return -safeStrength * energyShare;
+    }
+    if (ing.preference === 'not_preferred') {
+      const share = energyShare > 0 ? energyShare : 0.02;
+      return rawStrength * share;
+    }
+    return 0;
+  };
 
   const macros = ['calories', 'protein', 'carbs', 'fat'];
   const mw = [weights.calories, weights.protein, weights.carbs, weights.fat];
@@ -505,8 +562,8 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
 
   // Determine if discrete integer/binary selection constraints are actively required
   const needsBinaries = (minIngPerMeal > 1) ||
-                        (maxIngPerMeal > 0 && maxIngPerMeal < ingredients.length) ||
-                        ingredients.some(ing => typeof ing.minServings === 'number' && ing.minServings > 0);
+    (maxIngPerMeal > 0 && maxIngPerMeal < ingredients.length) ||
+    ingredients.some(ing => typeof ing.minServings === 'number' && ing.minServings > 0);
 
   const hasDiscrete = ingredients.some(ing => ing.quantityMode === 'discrete');
 
@@ -516,8 +573,8 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
     constraints: {},
     variables: {},
     options: {
-      timeout: 300,
-      tolerance: PRECISION.SOLVER_MIP_GAP_TOLERANCE
+      timeout,
+      tolerance
     }
   };
 
@@ -532,6 +589,18 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
   // ── Custom food target adjustment ──
   const customFoods = customState.customFoods || state.customFoods || [];
   const remainingTargets = getRemainingTargets(targets, customFoods);
+  const customFoodTotals = summarizeCustomFoodTotals(customFoods, { meals });
+
+  const hasTotalErrBound = typeof includeTotalErrorConstraint === 'number' &&
+    Number.isFinite(includeTotalErrorConstraint) &&
+    includeTotalErrorConstraint >= 0;
+
+  if (hasTotalErrBound) {
+    model.constraints['total_error'] = { max: includeTotalErrorConstraint };
+  }
+
+  // Track which constraint name tracks each macro's deviation for total_error
+  const errorConstraintByMacro = {};
 
   // 1. Daily macro constraints (with deviation variables dP and dM)
   //    Use remaining targets for constraint RHS.
@@ -542,8 +611,31 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
     model.constraints[c] = { equal: constraintTarget };
     // Normalize using original target so weights remain meaningful
     const coeff = targets[m] > 0 ? mw[mi] / targets[m] : 1.0;
-    model.variables[`dP_${m}`] = { cost: coeff, [c]: -1 };
-    model.variables[`dM_${m}`] = { cost: coeff, [c]: 1 };
+    const errCoeff = targets[m] > 0 ? 100 / targets[m] : 0;
+
+    const dP = { cost: coeff, [c]: -1 };
+    const dM = { cost: coeff, [c]: 1 };
+
+    if (hasTotalErrBound) {
+      const customKnownM = (customFoodTotals && customFoodTotals[`${m}HasKnown`] && typeof customFoodTotals[m] === 'number')
+        ? customFoodTotals[m]
+        : 0;
+      const exactRemainingM = targets[m] - customKnownM;
+      if (Math.abs(exactRemainingM - constraintTarget) <= 1e-9) {
+        dP['total_error'] = errCoeff;
+        dM['total_error'] = errCoeff;
+        errorConstraintByMacro[m] = c;
+      } else {
+        const errC = `err_daily_${m}`;
+        model.constraints[errC] = { equal: exactRemainingM };
+        model.variables[`errP_${m}`] = { cost: 0, [errC]: -1, total_error: errCoeff };
+        model.variables[`errM_${m}`] = { cost: 0, [errC]: 1, total_error: errCoeff };
+        errorConstraintByMacro[m] = errC;
+      }
+    }
+
+    model.variables[`dP_${m}`] = dP;
+    model.variables[`dM_${m}`] = dM;
   });
 
   // 1b. Macro-calorie soft reconciliation constraints:
@@ -608,11 +700,18 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
     }
   });
 
+  const excludedIdUpper = excludeUnrecordedIngredientId ? String(excludeUnrecordedIngredientId).trim().toUpperCase() : null;
+  const excludedVarSet = excludeVars instanceof Set
+    ? excludeVars
+    : (Array.isArray(excludeVars) ? new Set(excludeVars) : null);
+  const prefCostByVar = {};
+
   // 5. Decision variables: x_i_j (servings), optional z_i_j (binary selection), and soft boundary excess
   ingredients.forEach((ing, i) => {
     const maxS = typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 10;
     const minS = typeof ing.minServings === 'number' && ing.minServings > 0 ? ing.minServings : 0;
     const prefS = typeof ing.preferredServings === 'number' && ing.preferredServings > 0 ? ing.preferredServings : 1.0;
+    const prefCost = computePreferenceCostPerServing(ing);
     const hasDailyCap = ing.availability in AVAILABILITY_CAPS;
     const dMacro = ing.calories - (4 * ing.protein + 4 * ing.carbs + 9 * ing.fat);
 
@@ -622,6 +721,12 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
         (cf.foodDefinitionId && String(cf.foodDefinitionId).toUpperCase() === String(ing.id).toUpperCase())
       )
     );
+
+    const isTargetExcluded = Boolean(excludedIdUpper && (
+      String(ing.id).toUpperCase() === excludedIdUpper ||
+      (ing.foodDefinitionId && String(ing.foodDefinitionId).toUpperCase() === excludedIdUpper) ||
+      (ing.legacyId && String(ing.legacyId).toUpperCase() === excludedIdUpper)
+    ));
 
     meals.forEach((meal, j) => {
       const v_x = `x_${i}_${j}`;
@@ -644,6 +749,9 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
 
         macros.forEach(m => {
           xEntry[`daily_${m}`] = ing[m];
+          if (errorConstraintByMacro[m] && errorConstraintByMacro[m] !== `daily_${m}`) {
+            xEntry[errorConstraintByMacro[m]] = ing[m];
+          }
         });
         xEntry[`meal_${j}`] = ing.calories;
         xEntry['macro_reconcile_pos'] = dMacro;
@@ -676,8 +784,8 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
         }
 
         model.variables[v_x] = xEntry;
-      } else if (ing.availability === 'out' || isMeasuredEaten) {
-        // Unrecorded item for an OUT ingredient or already-consumed measured ingredient cannot receive additional planned allocations
+      } else if (ing.availability === 'out' || isMeasuredEaten || isTargetExcluded || (excludedVarSet && excludedVarSet.has(v_x))) {
+        // Unrecorded item for an OUT ingredient, already-consumed measured ingredient, or target override cannot receive additional planned allocations
         const fixBnd = `fix_${i}_${j}`;
         model.constraints[fixBnd] = { equal: 0 };
         model.variables[v_x] = { cost: 0, [fixBnd]: 1 };
@@ -692,13 +800,16 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
           model.variables[v_z] = { cost: 0, [fixZ]: 1 };
         }
       } else {
-        // Unfixed decision variable (pure quantity penalty without availability cost distortion)
+        // Unfixed decision variable (pure quantity penalty plus explicit user preference adjustment)
         const xEntry = {
-          cost: quantityPenalty
+          cost: quantityPenalty + prefCost
         };
 
         macros.forEach(m => {
           xEntry[`daily_${m}`] = ing[m];
+          if (errorConstraintByMacro[m] && errorConstraintByMacro[m] !== `daily_${m}`) {
+            xEntry[errorConstraintByMacro[m]] = ing[m];
+          }
         });
         xEntry[`meal_${j}`] = ing.calories;
         xEntry['macro_reconcile_pos'] = dMacro;
@@ -770,34 +881,314 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
           model.ints[v_x] = 1;
         }
 
+        if (prefCost !== 0) {
+          prefCostByVar[v_x] = prefCost;
+        }
+
         model.variables[v_x] = xEntry;
       }
     });
   });
 
-  // Invoke solver
+  return {
+    model,
+    targets,
+    meals,
+    ingredients,
+    actuals,
+    eatenItems,
+    customFoods,
+    customFoodTotals,
+    remainingTargets,
+    errorConstraintByMacro,
+    prefCostByVar,
+    relaxIntegrality,
+    needsBinaries,
+    hasDiscrete
+  };
+}
+
+/**
+ * Executes a MILP/LP model and checks feasibility, boundedness, integrality,
+ * and timeout convergence so callers can distinguish infeasibility from solver failure.
+ */
+export function executeMilpSolve(model) {
+  let solverInstance;
+  try {
+    solverInstance = typeof solver !== 'undefined' ? solver : (typeof window !== 'undefined' ? window.solver : null);
+    if (!solverInstance || typeof solverInstance.Solve !== 'function') {
+      throw new Error('LP Solver library is not loaded. Please ensure solver.js is included.');
+    }
+  } catch (e) {
+    return {
+      ok: false,
+      status: 'solver_error',
+      feasible: false,
+      bounded: true,
+      raw: null,
+      error: e.message || 'LP Solver library is not loaded.'
+    };
+  }
+
+  const t0 = typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
   let raw;
   try {
-    const solverInstance = typeof solver !== 'undefined' ? solver : (typeof window !== 'undefined' ? window.solver : null);
+    raw = solverInstance.Solve(model);
+  } catch (e) {
+    return {
+      ok: false,
+      status: 'solver_error',
+      feasible: false,
+      bounded: true,
+      raw: null,
+      error: 'Solver error: ' + (e.message || 'unknown failure.')
+    };
+  }
+  const elapsedMs = (typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()) - t0;
+
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      status: 'solver_error',
+      feasible: false,
+      bounded: true,
+      raw: null,
+      elapsedMs,
+      error: 'Solver returned an empty response.'
+    };
+  }
+
+  if (raw.bounded === false) {
+    return {
+      ok: false,
+      status: 'unbounded',
+      feasible: Boolean(raw.feasible),
+      bounded: false,
+      raw,
+      elapsedMs,
+      error: 'Optimization problem is unbounded; finite maximum cannot be determined.'
+    };
+  }
+
+  if (!raw.feasible) {
+    return {
+      ok: false,
+      status: 'infeasible',
+      feasible: false,
+      bounded: true,
+      raw,
+      elapsedMs,
+      error: 'No valid solution satisfies all constraints.'
+    };
+  }
+
+  if (typeof raw.result !== 'number' || !Number.isFinite(raw.result)) {
+    return {
+      ok: false,
+      status: 'solver_error',
+      feasible: false,
+      bounded: true,
+      raw,
+      elapsedMs,
+      error: 'Solver produced a non-finite objective result.'
+    };
+  }
+
+  const intKeys = model.ints ? Object.keys(model.ints) : [];
+  const binKeys = model.binaries ? Object.keys(model.binaries) : [];
+  const hasIntegers = intKeys.length > 0 || binKeys.length > 0;
+
+  if (hasIntegers) {
+    const tableau = solverInstance.lastSolvedModel?.tableau;
+    if (tableau && typeof tableau.isIntegral === 'function' && !tableau.isIntegral()) {
+      return {
+        ok: false,
+        status: 'solver_failure',
+        feasible: false,
+        bounded: true,
+        raw,
+        elapsedMs,
+        error: 'MILP solver did not converge to an integral solution.'
+      };
+    }
+
+    for (const k of intKeys) {
+      const v = raw[k] || 0;
+      if (Math.abs(v - Math.round(v)) > 1e-5) {
+        return {
+          ok: false,
+          status: 'solver_failure',
+          feasible: false,
+          bounded: true,
+          raw,
+          elapsedMs,
+          error: `MILP solver returned a non-integer value for ${k}.`
+        };
+      }
+    }
+
+    for (const k of binKeys) {
+      const v = raw[k] || 0;
+      if (Math.abs(v - Math.round(v)) > 1e-5 || (Math.round(v) !== 0 && Math.round(v) !== 1)) {
+        return {
+          ok: false,
+          status: 'solver_failure',
+          feasible: false,
+          bounded: true,
+          raw,
+          elapsedMs,
+          error: `MILP solver returned a non-binary value for ${k}.`
+        };
+      }
+    }
+
+    const timeoutMs = model.options?.timeout;
+    const bcIters = tableau?.branchAndCutIterations || 0;
+    if (typeof timeoutMs === 'number' && timeoutMs > 0 && bcIters > 1 && elapsedMs >= timeoutMs) {
+      return {
+        ok: false,
+        status: 'solver_failure',
+        feasible: false,
+        bounded: true,
+        raw,
+        elapsedMs,
+        error: 'MILP optimization timed out before confirming optimality.'
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    status: 'feasible',
+    feasible: true,
+    bounded: true,
+    raw,
+    elapsedMs
+  };
+}
+
+export function solveModel(customState = state, {
+  validate = false,
+  relaxIntegrality = false,
+  excludeUnrecordedIngredientId = null,
+  excludeVars = null,
+  includeTotalErrorConstraint = null,
+  timeout = 300,
+  captureTelemetry = false
+} = {}) {
+  const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now());
+  const totalT0 = captureTelemetry ? nowMs() : 0;
+
+  if (validate) {
+    const errors = Validation.validateAll(customState);
+    if (errors.length > 0) {
+      if (captureTelemetry) {
+        recordSolveCompleted(collectSolveTelemetry({
+          phase: 'validation_error',
+          errors,
+          timings: { totalMs: nowMs() - totalT0 },
+          customState
+        }));
+      }
+      return { feasible: false, objective: Infinity, raw: null, result: null, errors };
+    }
+  }
+
+  const buildT0 = captureTelemetry ? nowMs() : 0;
+  const built = buildDietMilpModel(customState, {
+    relaxIntegrality,
+    excludeUnrecordedIngredientId,
+    excludeVars,
+    includeTotalErrorConstraint,
+    timeout
+  });
+  const modelBuildMs = captureTelemetry ? (nowMs() - buildT0) : 0;
+  const { model, targets, meals, ingredients, actuals, eatenItems, customFoods } = built;
+
+  // Invoke solver
+  let raw;
+  let solverInstance = null;
+  const solveT0 = captureTelemetry ? nowMs() : 0;
+  try {
+    solverInstance = typeof solver !== 'undefined' ? solver : (typeof window !== 'undefined' ? window.solver : null);
     if (!solverInstance || typeof solverInstance.Solve !== 'function') {
       throw new Error('LP Solver library is not loaded. Please ensure solver.js is included.');
     }
     raw = solverInstance.Solve(model);
   } catch (e) {
-    return { feasible: false, objective: Infinity, raw: null, result: null, errors: ['Solver error: ' + (e.message || 'unknown failure.')] };
+    const errMsg = 'Solver error: ' + (e.message || 'unknown failure.');
+    if (captureTelemetry) {
+      recordSolveCompleted(collectSolveTelemetry({
+        phase: 'solver_error',
+        built,
+        solverInstance,
+        errors: [errMsg],
+        timings: {
+          modelBuildMs,
+          solveMs: nowMs() - solveT0,
+          totalMs: nowMs() - totalT0
+        },
+        customState
+      }));
+    }
+    return { feasible: false, objective: Infinity, raw: null, result: null, errors: [errMsg] };
   }
+  const solveMs = captureTelemetry ? (nowMs() - solveT0) : 0;
 
   if (!raw || !raw.feasible) {
+    const errors = ['Structural infeasibility: No valid solution satisfies the current constraints (e.g. ingredient serving bounds or meal ingredient limits). EATEN ingredients were left unchanged. Try adjusting ingredient limits.'];
+    if (captureTelemetry) {
+      recordSolveCompleted(collectSolveTelemetry({
+        phase: 'infeasible',
+        built,
+        solverInstance,
+        raw: raw || null,
+        errors,
+        timings: {
+          modelBuildMs,
+          solveMs,
+          totalMs: nowMs() - totalT0
+        },
+        customState
+      }));
+    }
     return {
       feasible: false,
       objective: Infinity,
       raw: raw || null,
       result: null,
-      errors: ['Structural infeasibility: No valid solution satisfies the current constraints (e.g. ingredient serving bounds or meal ingredient limits). EATEN ingredients were left unchanged. Try adjusting ingredient limits.']
+      errors
     };
   }
 
+  const extractT0 = captureTelemetry ? nowMs() : 0;
   const result = extractResults(raw, { targets, meals, ingredients, actuals, eatenItems, customFoods });
+  const extractMs = captureTelemetry ? (nowMs() - extractT0) : 0;
+
+  if (captureTelemetry) {
+    recordSolveCompleted(collectSolveTelemetry({
+      phase: 'solve',
+      built,
+      solverInstance,
+      raw,
+      result,
+      errors: [],
+      timings: {
+        modelBuildMs,
+        solveMs,
+        extractMs,
+        totalMs: nowMs() - totalT0
+      },
+      customState
+    }));
+  }
+
   return {
     feasible: true,
     objective: raw.result,
@@ -807,17 +1198,194 @@ export function solveModel(customState = state, { validate = false, relaxIntegra
   };
 }
 
+function shallowEqualFields(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every(k => a[k] === b[k]);
+}
+
+/**
+ * Retroactively calculates sodium, fiber, and potassium on a persisted solver result
+ * (items, meal-level totals, and daily totals) using the exact same aggregation rules
+ * as extractResults() while preserving existing primary macros and quantities.
+ */
+export function recalculateSolverResultMicros(
+  resultObj,
+  ingredients = [],
+  customFoods = [],
+  meals = [],
+  { force = false } = {}
+) {
+  if (!resultObj || typeof resultObj !== 'object' || !Array.isArray(resultObj.mealResults)) {
+    return { result: resultObj, changed: false };
+  }
+
+  let changed = false;
+  const updatedMealResults = resultObj.mealResults.map(meal => {
+    if (!meal || typeof meal !== 'object') return meal;
+
+    const origItems = Array.isArray(meal.items) ? meal.items : [];
+    let mealItemsChanged = false;
+    const mappedItems = origItems.map(item => {
+      if (!item || typeof item !== 'object') return item;
+      const ing = findIngredientForLogItem(item, ingredients);
+      const nextItem = { ...item };
+      let itemChanged = false;
+
+      ADDITIONAL_NUTRIENTS.forEach(k => {
+        const existingPerServ = parseOptionalNutrient(item[`${k}PerServing`]);
+        const ingPerServ = ing ? parseOptionalNutrient(ing[k]) : null;
+        const nextPerServ = force
+          ? (ing ? ingPerServ : existingPerServ)
+          : (existingPerServ !== null ? existingPerServ : ingPerServ);
+
+        if (item[`${k}PerServing`] !== nextPerServ) {
+          nextItem[`${k}PerServing`] = nextPerServ;
+          itemChanged = true;
+        }
+
+        const existingVal = parseOptionalNutrient(item[k]);
+        const computedVal = computeScaledAdditionalNutrient(
+          { ...item, [`${k}PerServing`]: nextPerServ },
+          k,
+          ing,
+          { round: false }
+        );
+        const nextVal = force
+          ? (ing || nextPerServ !== null ? computedVal : existingVal)
+          : (existingVal !== null ? existingVal : computedVal);
+
+        if (item[k] !== nextVal) {
+          nextItem[k] = nextVal;
+          itemChanged = true;
+        }
+      });
+
+      if (itemChanged) {
+        mealItemsChanged = true;
+        changed = true;
+        return nextItem;
+      }
+      return item;
+    });
+    const updatedItems = mealItemsChanged ? mappedItems : origItems;
+
+    const mealMicros = aggregateNutrientFields(updatedItems, ADDITIONAL_NUTRIENTS);
+    const baseOptTotals = (meal.optimizedTotals && typeof meal.optimizedTotals === 'object')
+      ? meal.optimizedTotals
+      : {
+        calories: updatedItems.reduce((s, it) => s + (typeof it.calories === 'number' ? it.calories : 0), 0),
+        protein: updatedItems.reduce((s, it) => s + (typeof it.protein === 'number' ? it.protein : 0), 0),
+        carbs: updatedItems.reduce((s, it) => s + (typeof it.carbs === 'number' ? it.carbs : 0), 0),
+        fat: updatedItems.reduce((s, it) => s + (typeof it.fat === 'number' ? it.fat : 0), 0),
+        caloriesUnknown: false,
+        proteinUnknown: false,
+        carbsUnknown: false,
+        fatUnknown: false
+      };
+    const nextOptimizedTotals = { ...baseOptTotals, ...mealMicros };
+
+    const mealInput = {
+      ...meal,
+      items: updatedItems,
+      optimizedTotals: nextOptimizedTotals
+    };
+    const resolved = resolveMealTotals(mealInput, customFoods, meals);
+
+    const nextMeal = {
+      ...meal,
+      items: updatedItems,
+      fiber: resolved.combinedTotals.fiber,
+      sodium: resolved.combinedTotals.sodium,
+      potassium: resolved.combinedTotals.potassium,
+      fiberUnknown: resolved.combinedTotals.fiberUnknown,
+      sodiumUnknown: resolved.combinedTotals.sodiumUnknown,
+      potassiumUnknown: resolved.combinedTotals.potassiumUnknown,
+      optimizedTotals: resolved.optimizedTotals,
+      customFoodTotals: resolved.customFoodTotals,
+      combinedTotals: resolved.combinedTotals
+    };
+
+    if (
+      updatedItems !== origItems ||
+      meal.fiber !== nextMeal.fiber ||
+      meal.sodium !== nextMeal.sodium ||
+      meal.potassium !== nextMeal.potassium ||
+      meal.fiberUnknown !== nextMeal.fiberUnknown ||
+      meal.sodiumUnknown !== nextMeal.sodiumUnknown ||
+      meal.potassiumUnknown !== nextMeal.potassiumUnknown ||
+      !shallowEqualFields(meal.optimizedTotals, nextMeal.optimizedTotals) ||
+      !shallowEqualFields(meal.customFoodTotals, nextMeal.customFoodTotals) ||
+      !shallowEqualFields(meal.combinedTotals, nextMeal.combinedTotals)
+    ) {
+      changed = true;
+      return nextMeal;
+    }
+
+    return meal;
+  });
+
+  const allMealItems = updatedMealResults.flatMap(m => m.items || []);
+  const totalsMicros = aggregateNutrientFields(allMealItems, ADDITIONAL_NUTRIENTS);
+  const origTotals = (resultObj.totals && typeof resultObj.totals === 'object') ? resultObj.totals : {};
+  const nextTotals = { ...origTotals, ...totalsMicros };
+
+  const cfFoods = Array.isArray(customFoods) ? customFoods : [];
+  const nextCustomFoodTotals = summarizeCustomFoodTotals(cfFoods, { meals });
+  const nextCombinedTotals = combineNutrientTotals(nextTotals, nextCustomFoodTotals, allMealItems.length, cfFoods.length);
+  const nextDevStats = (state && state.targets)
+    ? computeCombinedDeviationsAndApprox(nextCombinedTotals, state.targets)
+    : null;
+
+  if (
+    !shallowEqualFields(origTotals, nextTotals) ||
+    !shallowEqualFields(resultObj.customFoodTotals, nextCustomFoodTotals) ||
+    !shallowEqualFields(resultObj.combinedTotals, nextCombinedTotals) ||
+    (nextDevStats && Boolean(resultObj.approximate) !== nextDevStats.approximate)
+  ) {
+    changed = true;
+  }
+
+  if (!changed) {
+    return { result: resultObj, changed: false };
+  }
+
+  return {
+    result: {
+      ...resultObj,
+      mealResults: updatedMealResults,
+      totals: nextTotals,
+      customFoodTotals: nextCustomFoodTotals,
+      combinedTotals: nextCombinedTotals,
+      ...(nextDevStats ? {
+        combinedDeviations: nextDevStats.combinedDeviations,
+        approximate: nextDevStats.approximate
+      } : {})
+    },
+    changed: true
+  };
+}
+
 export const Optimization = {
   /**
    * Runs validation, builds MILP model, solves, and writes state.result.
    * preserveActuals: whether to keep recorded actual portion constraints (default: false).
    */
   solve({ preserveActuals = false } = {}) {
+    recordSolveStarted();
     const errors = Validation.validateAll();
     if (errors.length > 0) {
       if (!hasAnyEatenItems()) {
         state.result = null;
       }
+      recordSolveCompleted(collectSolveTelemetry({
+        phase: 'validation_error',
+        errors,
+        customState: state
+      }));
       return { errors };
     }
 
@@ -835,13 +1403,72 @@ export const Optimization = {
     state.meals.forEach((m, idx) => ensureId(m, `meal_${idx}`));
     state.ingredients.forEach((ing) => ensureIngredientId(ing, state.ingredients));
 
-    const outcome = solveModel(state, { validate: false });
+    // Keep any historical food-log entries consistent with newly populated ingredient micronutrients
+    const historySync = recalculateIntakeHistory(state.intakeHistory, state.ingredients, {
+      customFoods: state.customFoods
+    });
+    if (historySync.changed) {
+      state.intakeHistory = historySync.intakeHistory;
+    }
+    state.backfillReport = {
+      processedCount: historySync.processedCount,
+      updatedCount: historySync.updatedCount,
+      unavailableCount: historySync.unavailableCount,
+      unavailableRecords: historySync.unavailableRecords
+    };
+
+    const outcome = solveModel(state, { validate: false, captureTelemetry: true });
     if (!outcome.feasible || outcome.errors?.length > 0) {
       return { errors: outcome.errors?.length ? outcome.errors : ['Optimization failed to find a feasible solution.'] };
     }
 
     state.result = outcome.result;
     return { result: state.result };
+  },
+
+  /**
+   * Retroactively calculates sodium, fiber, and potassium across all historical
+   * food-log snapshots and any active solver result.
+   */
+  recalculateHistoricalNutrients(options = {}) {
+    const historyRes = recalculateIntakeHistory(state.intakeHistory, state.ingredients, {
+      customFoods: state.customFoods,
+      ...options
+    });
+    if (historyRes.changed) {
+      state.intakeHistory = historyRes.intakeHistory;
+    }
+    state.backfillReport = {
+      processedCount: historyRes.processedCount,
+      updatedCount: historyRes.updatedCount,
+      unavailableCount: historyRes.unavailableCount,
+      unavailableRecords: historyRes.unavailableRecords
+    };
+
+    let resultChanged = false;
+    if (state.result) {
+      const resultRes = recalculateSolverResultMicros(
+        state.result,
+        state.ingredients,
+        state.customFoods,
+        state.meals,
+        options
+      );
+      if (resultRes.changed) {
+        state.result = resultRes.result;
+        resultChanged = true;
+      }
+    }
+
+    return {
+      intakeHistory: state.intakeHistory,
+      result: state.result,
+      changed: historyRes.changed || resultChanged,
+      processedCount: historyRes.processedCount,
+      updatedCount: historyRes.updatedCount,
+      unavailableCount: historyRes.unavailableCount,
+      unavailableRecords: historyRes.unavailableRecords
+    };
   },
 
   recordActual(mealRef, ingRef, actualQuantity, plannedQuantityAtRecord) {
@@ -886,16 +1513,27 @@ export const Optimization = {
     }
     if (!state.eatenItems) state.eatenItems = {};
     const eatenQty = Number(item.quantity);
+    const plannedQty = Number(item.plannedQuantity ?? item.quantity ?? 0);
+    const synced = syncPartialServings({
+      plannedPhysical: plannedQty,
+      eatenPhysical: eatenQty,
+      servingSize: resolveServingSize(item, state.ingredients),
+      plannedServings: item.servings ?? null,
+    });
     state.eatenItems[`${mealId}_${ingId}`] = {
-      eatenQuantity: eatenQty,
-      plannedQuantity: item.plannedQuantity,
-      // Legacy fields preserved for backward compatibility
-      quantity: eatenQty,
-      servings: item.servings,
+      eatenQuantity: synced.eatenPhysical,
+      plannedQuantity: synced.plannedPhysical,
+      eatenServings: synced.eatenServings,
+      plannedServings: synced.plannedServings,
+      remainingServings: synced.remainingServings,
+      quantity: synced.eatenPhysical,
+      servings: synced.eatenServings,
       actualQuantity: item.actualQuantity ?? null
     };
     item.isEaten = true;
-    item.eatenQuantity = eatenQty;
+    item.eatenQuantity = synced.eatenPhysical;
+    item.eatenServings = synced.eatenServings;
+    item.remainingServings = synced.remainingServings;
     return { result: state.result };
   },
 
@@ -907,6 +1545,8 @@ export const Optimization = {
     if (item) {
       item.isEaten = false;
       item.eatenQuantity = 0;
+      item.eatenServings = 0;
+      item.remainingServings = item.servings ?? 0;
     }
     return { result: state.result };
   },
@@ -933,6 +1573,8 @@ export const Optimization = {
           meal.items.forEach(item => {
             item.isEaten = false;
             item.eatenQuantity = 0;
+            item.eatenServings = 0;
+            item.remainingServings = item.servings ?? 0;
           });
         }
       });
@@ -954,6 +1596,19 @@ export const Optimization = {
     }
     if (!state.eatenItems) state.eatenItems = {};
     distributeConsolidatedEaten(foodDefId, totalEaten, state.result.mealResults, state.eatenItems);
+
+    // Also synchronize any custom food entries matching this foodDefinitionId
+    if (Array.isArray(state.customFoods)) {
+      let rem = Math.max(0, Number(totalEaten) || 0);
+      state.customFoods.forEach(cf => {
+        const cfDefId = cf.foodDefinitionId || cf.foodDefId || cf.id;
+        if (cfDefId !== foodDefId) return;
+        const logged = typeof cf.amountLogged === 'number' ? cf.amountLogged : (cf.amount || 0);
+        const alloc = Math.min(rem, logged);
+        recordPartialConsumption(cf.id, alloc, state);
+        rem -= alloc;
+      });
+    }
     return { result: state.result };
   },
 

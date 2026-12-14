@@ -476,8 +476,11 @@ export function runAppraiserTestSuite() {
 
     assert.ok(wrapMock.innerHTML.includes('Carbohydrate Density'));
     assert.ok(wrapMock.innerHTML.includes('g / 100 kcal'));
-    assert.ok(wrapMock.innerHTML.includes('x = (total_carbs / calories) × 100'));
-    assert.ok(wrapMock.innerHTML.includes('S_range') || wrapMock.innerHTML.includes('S(x) = [S_higher'));
+    assert.ok(wrapMock.innerHTML.includes('<span class="math-frac">'));
+    assert.ok(wrapMock.innerHTML.includes('carbs<sub>total</sub>'));
+    assert.ok(!wrapMock.innerHTML.includes('total_carbs'));
+    assert.ok(wrapMock.innerHTML.includes('<var>S</var><sub>higher</sub>'));
+    assert.ok(wrapMock.innerHTML.includes('<var>P</var><sub>max</sub>'));
     assert.ok(wrapMock.innerHTML.includes('target = 12.5'));
     assert.ok(wrapMock.innerHTML.includes('Values near the configured target range receive higher scores'));
 

@@ -44,7 +44,10 @@ import {
 import {
   createCustomFoodFromIngredient,
   recordPartialConsumption,
-  getRemainingTargets
+  getRemainingTargets,
+  resolveIngredientMeasurement,
+  validateIngredientMacros,
+  validateMeasuredQuantityInput
 } from '../src/core/customFoods.js';
 import {
   aggregateIngredients,
@@ -638,6 +641,148 @@ export function runMeasuredFoodsTestSuite() {
     assert.ok(previewStyles.includes('var(--border-hi') || previewStyles.includes('rgba(255, 255, 255'), 'Must use monochrome --border-hi');
 
     console.log('[PASS] Monochrome Preview Styling Invariant Tests');
+  }
+
+  // ── TEST: Ingredient-Type-Aware Discrete & Continuous Logging + Validation ──
+  {
+    resetTestState();
+    state.ingredients = [
+      { id: 'EGG1', name: 'Eggs', servingSize: 50, unit: 'g', calories: 72, protein: 6.3, carbs: 0.4, fat: 4.8, quantityMode: 'discrete' },
+      { id: 'BAR2', name: 'Whole Bar Only', servingSize: 55, unit: 'g', calories: 200, protein: 20, carbs: 20, fat: 7, quantityMode: 'discrete', allowFractionalServings: false },
+      { id: 'MILK', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fat: 8, quantityMode: 'continuous' },
+      { id: 'CHCK', name: 'Chicken Breast', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, quantityMode: 'continuous' },
+      { id: 'BADM', name: 'Missing Macros', servingSize: 100, unit: 'g', calories: '', protein: '', carbs: '', fat: '', quantityMode: 'continuous' },
+      { id: 'BADS', name: 'Bad Serving Size', servingSize: 0, unit: 'g', calories: 100, protein: 10, carbs: 10, fat: 2, quantityMode: 'continuous' },
+      { id: 'BADQ', name: 'Bad Quantity Mode', servingSize: 100, unit: 'g', calories: 100, protein: 10, carbs: 10, fat: 2, quantityMode: 'invalid_mode' },
+      { id: 'NOUT', name: 'Missing Unit', servingSize: 100, unit: '', calories: 100, protein: 10, carbs: 10, fat: 2, quantityMode: 'discrete' }
+    ];
+
+    // Measurement classification
+    const eggMeta = resolveIngredientMeasurement(state.ingredients[0]);
+    assert.strictEqual(eggMeta.valid, true);
+    assert.strictEqual(eggMeta.mode, 'discrete');
+    assert.strictEqual(eggMeta.inputLabel, 'Servings');
+    assert.strictEqual(eggMeta.unit, 'servings');
+
+    const milkMeta = resolveIngredientMeasurement(state.ingredients[2]);
+    assert.strictEqual(milkMeta.valid, true);
+    assert.strictEqual(milkMeta.mode, 'continuous');
+    assert.strictEqual(milkMeta.inputLabel, 'Amount');
+    assert.strictEqual(milkMeta.unit, 'mL');
+    assert.deepStrictEqual(milkMeta.supportedUnits, ['mL']);
+
+    // Discrete whole & fractional servings
+    const eggWhole = createCustomFoodFromIngredient('EGG1', 2, 'servings');
+    assert.strictEqual(eggWhole.errors.length, 0);
+    assert.strictEqual(eggWhole.entry.servings, 2);
+    assert.strictEqual(eggWhole.entry.amount, 100);
+    assert.strictEqual(eggWhole.entry.unit, 'g');
+    assert.ok(approxEqual(eggWhole.entry.calories, 144));
+    assert.ok(approxEqual(eggWhole.entry.protein, 12.6));
+
+    const eggHalf = createCustomFoodFromIngredient('EGG1', 1.5, 'servings');
+    assert.strictEqual(eggHalf.errors.length, 0);
+    assert.strictEqual(eggHalf.entry.servings, 1.5);
+    assert.strictEqual(eggHalf.entry.amount, 75);
+    assert.ok(approxEqual(eggHalf.entry.calories, 108));
+
+    // Discrete rejects g/mL manual unit mismatch
+    const eggInGrams = createCustomFoodFromIngredient('EGG1', 100, 'g');
+    assert.ok(eggInGrams.errors.length > 0, 'Discrete ingredient logging must reject g unit');
+
+    // Invalid fractional servings
+    const eggBadFrac1 = createCustomFoodFromIngredient('EGG1', '1/2', 'servings');
+    assert.ok(eggBadFrac1.errors.length > 0);
+    const eggBadFrac2 = createCustomFoodFromIngredient('EGG1', '1..5', 'servings');
+    assert.ok(eggBadFrac2.errors.length > 0);
+    const barFracDisallowed = createCustomFoodFromIngredient('BAR2', 0.5, 'servings');
+    assert.ok(barFracDisallowed.errors.length > 0, 'Ingredient disallowing fractional servings must reject 0.5');
+    const barWholeAllowed = createCustomFoodFromIngredient('BAR2', 2, 'servings');
+    assert.strictEqual(barWholeAllowed.errors.length, 0);
+
+    // Missing macros, invalid conversion factor, invalid quantityMode, missing unit
+    assert.strictEqual(validateIngredientMacros(state.ingredients[4]).valid, false);
+    assert.ok(createCustomFoodFromIngredient('BADM', 50, 'g').errors.length > 0);
+    assert.ok(createCustomFoodFromIngredient('BADS', 50, 'g').errors.length > 0);
+    assert.ok(createCustomFoodFromIngredient('BADQ', 50, 'g').errors.length > 0);
+    assert.ok(createCustomFoodFromIngredient('NOUT', 1, 'servings').errors.length > 0);
+    assert.strictEqual(validateMeasuredQuantityInput(state.ingredients[3], 50, 'mL').valid, false);
+
+    // Automatic UI input selection mock DOM test
+    const mkDomEl = () => {
+      const classes = new Set();
+      const listeners = {};
+      return {
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        placeholder: '',
+        dataset: {},
+        validity: { badInput: false },
+        classList: {
+          add: (...c) => c.forEach(x => classes.add(x)),
+          remove: (...c) => c.forEach(x => classes.delete(x)),
+          contains: (c) => classes.has(c)
+        },
+        addEventListener: (ev, fn) => {
+          if (!listeners[ev]) listeners[ev] = [];
+          listeners[ev].push(fn);
+        },
+        dispatchEvent: (ev) => (listeners[ev.type] || []).forEach(fn => fn({ target: null })),
+        click: () => (listeners.click || []).forEach(fn => fn({ target: null }))
+      };
+    };
+
+    const dom = {
+      'measured-food-id-input': mkDomEl(),
+      'measured-food-amount-input': mkDomEl(),
+      'measured-food-amount-label': mkDomEl(),
+      'measured-food-unit-display': mkDomEl(),
+      'measured-food-preview': mkDomEl(),
+      'measured-food-error': mkDomEl(),
+      'add-measured-food-btn': mkDomEl()
+    };
+
+    const prevDoc = global.document;
+    global.document = {
+      getElementById: (id) => dom[id] || null,
+      querySelector: () => null,
+      querySelectorAll: () => []
+    };
+
+    UI.renderMeasuredFoodSection();
+
+    // Enter discrete ID -> auto selects Servings input
+    dom['measured-food-id-input'].value = 'EGG1';
+    dom['measured-food-id-input'].dispatchEvent({ type: 'input' });
+    assert.strictEqual(dom['measured-food-amount-label'].textContent, 'Servings');
+    assert.strictEqual(dom['measured-food-unit-display'].textContent, 'servings');
+
+    // Enter continuous mL ID -> auto selects Amount + mL
+    dom['measured-food-id-input'].value = 'MILK';
+    dom['measured-food-id-input'].dispatchEvent({ type: 'input' });
+    assert.strictEqual(dom['measured-food-amount-label'].textContent, 'Amount');
+    assert.strictEqual(dom['measured-food-unit-display'].textContent, 'mL');
+
+    // Invalid fractional badInput in DOM
+    dom['measured-food-id-input'].value = 'EGG1';
+    dom['measured-food-id-input'].dispatchEvent({ type: 'input' });
+    dom['measured-food-amount-input'].validity.badInput = true;
+    dom['measured-food-amount-input'].dispatchEvent({ type: 'input' });
+    assert.strictEqual(dom['measured-food-error'].classList.contains('hidden'), false);
+    dom['measured-food-amount-input'].validity.badInput = false;
+
+    // Submit 1.5 servings of EGG1 via UI button
+    const prevCustomLen = state.customFoods.length;
+    dom['measured-food-amount-input'].value = '1.5';
+    dom['measured-food-amount-input'].dispatchEvent({ type: 'input' });
+    assert.ok(dom['measured-food-preview'].innerHTML.includes('Servings:'));
+    dom['add-measured-food-btn'].click();
+    assert.strictEqual(state.customFoods.length, prevCustomLen + 1);
+    assert.strictEqual(state.customFoods[state.customFoods.length - 1].servings, 1.5);
+
+    global.document = prevDoc;
+    console.log('[PASS] Ingredient-Type-Aware Discrete & Continuous Logging Tests');
   }
 
   resetTestState();

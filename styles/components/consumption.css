@@ -36,10 +36,10 @@
 }
 
 .consumption-title {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 1.1rem;
-  font-weight: 700;
-  letter-spacing: 2px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.96rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--white);
 }
@@ -56,13 +56,13 @@
 }
 
 .btn-clear-ate {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 1px;
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.65rem;
+  font-weight: 500;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   padding: 4px 10px;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.05);
   border: 1px solid var(--border);
   color: var(--silver);
   border-radius: 4px;
@@ -76,15 +76,16 @@
   border-color: var(--border-hi);
 }
 
-/* ── REMAINING MACRO HERO BANNER ── */
+/* ── LEFT IN PLAN HERO BANNER ── */
 .remaining-hero-banner {
-  background: rgba(255, 255, 255, 0.025);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 8px;
-  padding: 12px 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 14px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
 .remaining-hero-header {
@@ -95,30 +96,78 @@
   gap: 6px;
 }
 
+.remaining-hero-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
 .remaining-hero-title {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.78rem;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 0.9rem;
   font-weight: 700;
-  letter-spacing: 1.5px;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
+  color: var(--white);
+}
+
+.remaining-hero-note {
+  font-size: 0.74rem;
   color: var(--silver);
 }
 
-.remaining-hero-sub {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.72rem;
-  color: var(--dim);
+.remaining-cal-hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.remaining-cal-label {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--white);
+}
+
+.remaining-macro-val.remaining-cal-val {
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--white);
+}
+
+.remaining-macro-val.remaining-cal-val .unit {
+  font-size: 0.85rem;
+  color: var(--silver);
 }
 
 .remaining-macro-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
+}
+
+.remaining-micro-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.remaining-micro-heading {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--silver);
 }
 
 .remaining-micro-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -129,34 +178,88 @@
   background: rgba(0, 0, 0, 0.35);
   padding: 8px 10px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  min-width: 0;
 }
 
 .remaining-macro-label {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 1px;
-  color: var(--muted);
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--silver);
   text-transform: uppercase;
 }
 
 .remaining-macro-val {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 1.02rem;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 1.04rem;
   font-weight: 600;
   color: var(--white);
   font-variant-numeric: tabular-nums;
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
+  gap: 4px;
+}
+
+.remaining-micro-pill .remaining-macro-val {
+  font-size: 0.92rem;
 }
 
 .remaining-macro-val .unit {
-  font-size: 0.72rem;
+  font-size: 0.74rem;
   font-weight: 400;
-  color: var(--dim);
-  margin-left: 6px;
-  letter-spacing: 0.5px;
+  color: var(--muted);
+  margin-left: 0;
+  letter-spacing: 0.02em;
+}
+
+.remaining-eaten-panel {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.remaining-eaten-title {
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--silver);
+}
+
+.remaining-eaten-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px 10px;
+}
+
+.remaining-eaten-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.remaining-eaten-lbl {
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+
+.remaining-eaten-val {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--silver);
+  font-variant-numeric: tabular-nums;
+}
+
+.remaining-eaten-val .unit {
+  font-size: 0.7rem;
+  font-weight: 400;
+  color: var(--muted);
 }
 
 /* ── CONSOLIDATED INGREDIENTS TABLE ── */
@@ -174,19 +277,19 @@
 
 .consumption-table th {
   text-align: left;
-  font-family: 'Barlow Condensed', sans-serif;
-  font-weight: 700;
-  font-size: 0.72rem;
-  letter-spacing: 1.2px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-weight: 600;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--dim);
-  padding: 8px 12px;
+  color: var(--muted);
+  padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
 
 .consumption-table td {
-  padding: 12px;
+  padding: 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.04);
   vertical-align: middle;
 }
@@ -201,8 +304,10 @@
 
 .col-food {
   display: flex;
-  align-items: center;
-  min-width: 140px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 150px;
 }
 
 .consumption-food-name {
@@ -211,8 +316,22 @@
   font-size: 0.88rem;
   color: var(--white);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+}
+
+.consumption-food-name .custom-badge,
+.consumption-food-name .unplanned-tag {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.consumption-food-id {
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.66rem;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .unplanned-tag {
@@ -282,15 +401,15 @@ input[type="number"].ate-so-far-input:focus {
 }
 
 .btn-apply-eaten {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.8px;
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.66rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid var(--border);
   color: var(--white);
-  padding: 3px 8px;
+  padding: 4px 8px;
   border-radius: 4px;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -322,10 +441,10 @@ input[type="number"].ate-so-far-input:focus {
 
 /* ── COPY MEAL BUTTON IN RESULT CARD HEADER ── */
 .btn-copy-meal {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 1px;
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.65rem;
+  font-weight: 500;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid var(--border);
@@ -349,9 +468,20 @@ input[type="number"].ate-so-far-input:focus {
 
 @media (max-width: 600px) {
   .remaining-macro-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .remaining-micro-grid {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .remaining-eaten-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 360px) {
+  .remaining-macro-grid,
+  .remaining-micro-grid,
+  .remaining-eaten-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

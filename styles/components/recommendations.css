@@ -119,10 +119,10 @@
 
 
 .recommend-card-title {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 1.25rem;
-  font-weight: 700;
-  letter-spacing: 0.5px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 1.04rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--white);
   margin-bottom: 6px;
 }
@@ -207,12 +207,29 @@
   line-height: 1.3;
 }
 
+.recommend-hint-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.recommend-hint-pill {
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.66rem;
+  color: var(--silver);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-variant-numeric: tabular-nums;
+}
+
 .btn-apply-rec {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.95rem;
-  font-weight: 700;
-  letter-spacing: 1px;
-  padding: 6px 18px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  padding: 6px 16px;
   background: rgba(255, 255, 255, 0.1);
   color: var(--white);
   border: 1px solid var(--border-hi);
@@ -274,8 +291,8 @@
 }
 
 .recommend-empty-title {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 1.15rem;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 1rem;
   font-weight: 600;
   color: var(--silver);
   margin-bottom: 6px;
@@ -348,10 +365,10 @@
 }
 
 .recommend-section-heading {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 1.1rem;
-  font-weight: 700;
-  letter-spacing: 0.8px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.96rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
   color: var(--white);
   text-transform: uppercase;
   display: flex;

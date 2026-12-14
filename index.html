@@ -19,7 +19,7 @@
   <link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="assets/img/apple-touch-icon-180x180.png" />
   <link
-    href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;900&family=IBM+Plex+Mono:wght@400;500&family=Barlow:wght@300;400;500&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
     rel="stylesheet" />
   <link rel="stylesheet" href="./styles/base/main.css" />
 </head>
@@ -142,13 +142,10 @@
                   <input type="text" id="measured-food-id-input" placeholder="e.g. 7F9K" autocomplete="off" spellcheck="false" />
                 </div>
                 <div class="field-group">
-                  <label for="measured-food-amount-input">Amount</label>
+                  <label for="measured-food-amount-input" id="measured-food-amount-label">Quantity</label>
                   <div class="amount-unit-row">
-                    <input type="number" id="measured-food-amount-input" min="0" step="any" placeholder="34" inputmode="decimal" />
-                    <select id="measured-food-unit-select" class="unit-select">
-                      <option value="g" selected>g</option>
-                      <option value="mL">mL</option>
-                    </select>
+                    <input type="number" id="measured-food-amount-input" min="0" step="any" placeholder="Enter ID first" inputmode="decimal" />
+                    <span id="measured-food-unit-display" class="unit-badge" aria-live="polite">—</span>
                   </div>
                 </div>
               </div>
@@ -164,41 +161,50 @@
         </div>
       </section>
 
-      <!-- 4c. NUTRITIONAL ERROR SAFETY CHECKER -->
-      <section class="section" id="safety-checker-section">
+      <!-- 4c. MAXIMUM INGREDIENT CONSUMPTION -->
+      <section class="section" id="max-consumption-section">
         <div class="section-header">
-          <span>Nutritional Error Safety Checker</span>
+          <span>Maximum Ingredient Consumption</span>
         </div>
         <div class="section-content">
           <div class="section-content-inner">
-            <div class="card safety-checker-card">
-              <div class="safety-checker-inputs">
+            <div class="card max-consumption-card">
+              <div class="max-consumption-inputs">
                 <div class="field-group">
-                  <label for="safety-food-id-input">Food ID</label>
-                  <input type="text" id="safety-food-id-input" placeholder="e.g. 7F9K" autocomplete="off" spellcheck="false" />
+                  <label for="max-consumption-id-input">Ingredient ID</label>
+                  <input type="text" id="max-consumption-id-input" placeholder="e.g. 7F9K" autocomplete="off" spellcheck="false" />
                 </div>
                 <div class="field-group">
-                  <label for="safety-amount-input">Amount</label>
+                  <label for="max-consumption-threshold-input">Max Total Error (%)</label>
+                  <input type="number" id="max-consumption-threshold-input" min="0" step="any" placeholder="3" inputmode="decimal" />
+                </div>
+                <div class="field-group">
+                  <label for="max-consumption-check-input" id="max-consumption-check-label">Check Amount (Optional)</label>
                   <div class="amount-unit-row">
-                    <input type="number" id="safety-amount-input" min="0" step="any" placeholder="200" inputmode="decimal" />
-                    <select id="safety-unit-select" class="unit-select">
-                      <option value="g" selected>g</option>
-                      <option value="mL">mL</option>
-                    </select>
+                    <input type="number" id="max-consumption-check-input" min="0" step="any" placeholder="Test safety" inputmode="decimal" />
+                    <span id="max-consumption-check-unit-display" class="unit-badge" aria-live="polite">—</span>
                   </div>
                 </div>
                 <div class="field-group">
-                  <label for="safety-threshold-input">Max Allowed Error %</label>
-                  <input type="number" id="safety-threshold-input" min="0" step="any" placeholder="3" inputmode="decimal" />
+                  <label for="max-consumption-limit-input" id="max-consumption-limit-label">Max Limit (Optional)</label>
+                  <div class="amount-unit-row">
+                    <input type="number" id="max-consumption-limit-input" min="0" step="any" placeholder="None" inputmode="decimal" />
+                    <span id="max-consumption-unit-display" class="unit-badge" aria-live="polite">—</span>
+                  </div>
                 </div>
               </div>
 
-              <div id="safety-checker-preview" class="safety-checker-preview hidden"></div>
-              <div id="safety-checker-error" class="safety-checker-error hidden"></div>
-              <div id="safety-checker-result" class="safety-checker-result hidden"></div>
+              <label class="max-consumption-bounds-toggle" for="max-consumption-respect-bounds">
+                <input type="checkbox" id="max-consumption-respect-bounds" checked />
+                <span>Respect existing bounds &amp; availability</span>
+              </label>
 
-              <div class="safety-checker-actions">
-                <button type="button" class="btn btn-primary" id="check-safety-btn">CHECK SAFETY</button>
+              <div id="max-consumption-preview" class="max-consumption-preview hidden"></div>
+              <div id="max-consumption-error" class="max-consumption-error hidden"></div>
+              <div id="max-consumption-result" class="max-consumption-result hidden"></div>
+
+              <div class="max-consumption-actions">
+                <button type="button" class="btn btn-primary" id="calc-max-consumption-btn">CHECK &amp; CALCULATE MAX</button>
               </div>
             </div>
           </div>
@@ -247,13 +253,28 @@
       <section class="section" id="ingredients-section">
         <div class="section-header">
           <span>Ingredients Database</span>
-          <div class="ingredient-search-wrap">
-            <input type="text" id="ingredient-search-input" class="ingredient-search-input" placeholder="Search..." aria-label="Search ingredients by name" autocomplete="off" />
-            <button type="button" id="ingredient-search-clear" class="ingredient-search-clear hidden" aria-label="Clear search" title="Clear">×</button>
+          <div class="section-header-actions">
+            <button type="button" id="appraisal-key-toggle-btn" class="appraisal-key-toggle-btn" aria-label="Score key" aria-expanded="false" aria-controls="appraisal-key" title="Score key">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 18h6" />
+                <path d="M10 22h4" />
+                <path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14" />
+              </svg>
+            </button>
+            <div class="ingredient-search-wrap">
+              <input type="text" id="ingredient-search-input" class="ingredient-search-input" placeholder="Search..." aria-label="Search ingredients by name" autocomplete="off" />
+              <button type="button" id="ingredient-search-clear" class="ingredient-search-clear hidden" aria-label="Clear search" title="Clear">×</button>
+            </div>
           </div>
         </div>
         <div class="card">
-          <div id="appraisal-key" class="appraisal-key"></div>
+          <div class="ingredient-top-actions">
+            <button type="button" class="btn ingredient-add-top-btn" id="add-ingredient-top-btn">
+              <span class="ingredient-add-icon" aria-hidden="true">+</span>
+              <span>Add Ingredient</span>
+            </button>
+          </div>
+          <div id="appraisal-key" class="appraisal-key hidden"></div>
           <div id="ingredient-search-empty" class="empty-state hidden">
             <div class="empty-title">No matches found</div>
             <div class="empty-desc">No ingredients match "<span class="search-query-text"></span>".</div>
@@ -289,11 +310,45 @@
         </div>
       </section>
 
+      <!-- ═══ TIME TO GOAL ═══ -->
+      <section class="section" id="weight-goal-section">
+        <div class="section-header">
+          <span>Time to Goal</span>
+          <div class="section-header-actions">
+            <div class="nutrition-window-selector" id="goal-window-selector" role="group" aria-label="Goal forecast trend window">
+              <button type="button" class="nutrition-window-pill goal-window-pill active" data-days="14" id="goal-pill-14">14D</button>
+              <button type="button" class="nutrition-window-pill goal-window-pill" data-days="30" id="goal-pill-30">30D</button>
+            </div>
+          </div>
+        </div>
+        <div class="card weight-goal-card">
+          <div class="weight-goal-input-row">
+            <label class="weight-goal-input-label" for="target-weight-input">Target Weight</label>
+            <div class="weight-input-wrap">
+              <input type="number" id="target-weight-input" class="daily-weight-input" min="50" max="500" step="0.1" inputmode="decimal" placeholder="175.0" />
+              <span class="weight-unit-label">lb</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" id="save-target-weight-btn">SET GOAL</button>
+            <button type="button" class="btn btn-sm hidden" id="clear-target-weight-btn">CLEAR</button>
+          </div>
+          <div id="weight-goal-error" class="weight-goal-error hidden"></div>
+          <div id="weight-goal-forecast" class="weight-goal-forecast">
+            <!-- Populated by renderWeightTab() -->
+          </div>
+        </div>
+      </section>
+
       <!-- ═══ WEIGHT TREND SUMMARY ═══ -->
       <section class="section" id="weight-trend-section">
         <div class="section-header">
           <span>Weight Trend Summary</span>
           <div class="section-header-actions">
+            <div class="nutrition-window-selector" id="weight-window-selector" role="group" aria-label="Weight statistics timeframe">
+              <button type="button" class="nutrition-window-pill weight-window-pill" data-days="14" id="weight-pill-14">14D</button>
+              <button type="button" class="nutrition-window-pill weight-window-pill" data-days="30" id="weight-pill-30">30D</button>
+              <button type="button" class="nutrition-window-pill weight-window-pill" data-days="90" id="weight-pill-90">90D</button>
+              <button type="button" class="nutrition-window-pill weight-window-pill active" data-days="all" id="weight-pill-all">ALL</button>
+            </div>
             <button type="button" class="btn btn-sm" id="copy-weight-trend-btn" title="Copy weight trend statistics and longitudinal history to clipboard">Copy Weight Trend</button>
           </div>
         </div>
@@ -301,6 +356,9 @@
           <!-- Populated by renderWeightTab() -->
         </div>
         <div class="weight-hac-card" id="weight-hac-card">
+          <!-- Populated by renderWeightTab() -->
+        </div>
+        <div class="weight-descriptive-sections" id="weight-descriptive-sections">
           <!-- Populated by renderWeightTab() -->
         </div>
       </section>
@@ -372,6 +430,19 @@
       </section>
     </div>
 
+
+    <!-- ═══ STATS FOR NERDS (ABSOLUTE BOTTOM) ═══ -->
+    <section class="section collapsed" id="stats-for-nerds-section">
+      <div class="section-header">
+        <span>Stats for Nerds</span>
+        <span class="sfn-header-status" id="sfn-header-status">IDLE</span>
+      </div>
+      <div class="section-content">
+        <div class="section-content-inner">
+          <div class="card sfn-card" id="stats-for-nerds-body"></div>
+        </div>
+      </div>
+    </section>
 
     <input type="file" id="import-file-input" accept=".json,application/json" />
 

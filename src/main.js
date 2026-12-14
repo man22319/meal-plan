@@ -4,6 +4,7 @@
 
 import { state, generateId } from './core/state.js';
 import { Optimization } from './core/solver.js';
+import { resetSolverTelemetry } from './core/solverStats.js';
 import { formatDailySummary, formatWeightTrendAndHistorySummary, formatNutritionalTrendSummary } from './core/formatters.js';
 import { Persistence, ImportExport } from './io/persistence.js';
 import { UI } from './ui/render.js';
@@ -84,9 +85,9 @@ function setupEventListeners() {
 
   // Copy nutritional trend summary
   const copyNutrBtn = document.getElementById('copy-nutrition-trend-btn') ||
-                      document.getElementById('copy-nutritional-trend-btn') ||
-                      document.getElementById('copy-nutritional-trend-summary-btn') ||
-                      document.getElementById('copy-nutrition-summary-btn');
+    document.getElementById('copy-nutritional-trend-btn') ||
+    document.getElementById('copy-nutritional-trend-summary-btn') ||
+    document.getElementById('copy-nutrition-summary-btn');
   copyNutrBtn?.addEventListener('click', async () => {
     const activeDays = (UI.getActiveNutritionWindowDays && typeof UI.getActiveNutritionWindowDays === 'function')
       ? UI.getActiveNutritionWindowDays()
@@ -156,6 +157,7 @@ function setupEventListeners() {
     if (document.activeElement && typeof document.activeElement.blur === 'function') {
       document.activeElement.blur();
     }
+    UI.renderStatsForNerds({ solving: true });
     const outcome = Optimization.solve({ preserveActuals: false });
     if (outcome.errors && outcome.errors.length > 0) {
       UI.showErrors(outcome.errors);
@@ -172,6 +174,7 @@ function setupEventListeners() {
       UI.clearErrors();
       UI.renderResults();
     }
+    UI.renderStatsForNerds();
     Persistence.save();
   });
 
@@ -201,10 +204,8 @@ function setupEventListeners() {
     }
   });
 
-  // Add ingredient
-  document.getElementById('add-ingredient-btn')?.addEventListener('click', () => {
-    UI.addIngredient();
-  });
+  // Add ingredient triggers (top and bottom buttons share UI.addIngredient)
+  UI.initIngredientAddTriggers();
 
   // Import
   const fileInput = document.getElementById('import-file-input');
@@ -221,9 +222,14 @@ function setupEventListeners() {
         fileInput.files[0],
         () => {
           if (searchInput) searchInput.value = '';
+          UI.renderTargets();
+          UI.renderMeals();
           UI.renderIngredients();
           UI.renderWeights();
           UI.renderCustomFoods();
+          UI.renderMaxConsumptionSection({ resetThreshold: true });
+          UI.renderWeightTab();
+          resetSolverTelemetry();
           UI.hideResults();
           UI.clearErrors();
         },
@@ -248,7 +254,9 @@ function setupEventListeners() {
     UI.renderIngredients();
     UI.renderWeights();
     UI.renderCustomFoods();
+    UI.renderMaxConsumptionSection({ resetThreshold: true });
     UI.renderWeightTab();
+    resetSolverTelemetry();
     UI.hideResults();
     UI.clearErrors();
   });
@@ -287,7 +295,13 @@ function setupEventListeners() {
     recommendPanel?.classList.toggle('hidden', !isRecommend);
     recommendPanel?.classList.toggle('active', isRecommend);
 
-    if (isWeight) {
+    if (isSolver) {
+      UI.updateMeasuredFoodPreview();
+      UI.updateMaxConsumptionPreview();
+      if (state.result) {
+        UI.renderResults({ scroll: false });
+      }
+    } else if (isWeight) {
       UI.renderWeightTab();
     } else if (isRecommend) {
       UI.renderRecommendationsTab();
@@ -329,6 +343,58 @@ function setupEventListeners() {
       e.preventDefault();
       handleRecordWeight();
     }
+  });
+
+  // Target Weight Goal Actions
+  const handleSaveTargetWeight = () => {
+    const input = document.getElementById('target-weight-input');
+    const errEl = document.getElementById('weight-goal-error');
+    if (!input) return;
+    const raw = input.value.trim();
+    if (raw === '') {
+      state.targetWeight = null;
+      if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+      }
+      Persistence.save();
+      UI.renderWeightTab();
+      return;
+    }
+    const val = Number(raw);
+    if (!Number.isFinite(val) || val <= 0) {
+      if (errEl) {
+        errEl.textContent = 'Target weight must be a positive number.';
+        errEl.classList.remove('hidden');
+      }
+      input.focus();
+      return;
+    }
+    state.targetWeight = Math.round(val * 10) / 10;
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+    }
+    Persistence.save();
+    UI.renderWeightTab();
+  };
+
+  document.getElementById('save-target-weight-btn')?.addEventListener('click', handleSaveTargetWeight);
+  document.getElementById('target-weight-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleSaveTargetWeight();
+    }
+  });
+  document.getElementById('clear-target-weight-btn')?.addEventListener('click', () => {
+    const errEl = document.getElementById('weight-goal-error');
+    state.targetWeight = null;
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+    }
+    Persistence.save();
+    UI.renderWeightTab();
   });
 
   // Meal count stepper
@@ -374,11 +440,12 @@ document.addEventListener('DOMContentLoaded', () => {
   UI.renderIngredients();
   UI.renderWeights();
   UI.renderCustomFoods();
-  UI.renderSafetyCheckerSection();
+  UI.renderMaxConsumptionSection();
   UI.renderWeightTab();
   if (state.result) {
     UI.renderResults();
   }
+  UI.renderStatsForNerds();
   setupEventListeners();
   UI.initCollapsibleSections();
 });

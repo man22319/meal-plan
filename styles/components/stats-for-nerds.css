@@ -1,0 +1,214 @@
+/* ══════════════════════════════════════════
+   STATS FOR NERDS — Monochrome technical instrument panel
+   ══════════════════════════════════════════ */
+
+.section-header.collapsible .sfn-header-status {
+  margin-left: auto;
+}
+
+.sfn-header-status {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.65rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--muted, #8e8e93);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.10));
+  border-radius: 4px;
+  padding: 2px 7px;
+  text-transform: uppercase;
+}
+
+.sfn-header-status.status-ok {
+  color: var(--status-success);
+  border-color: var(--status-success-border);
+}
+
+.sfn-header-status.status-warn {
+  color: var(--status-warning);
+  border-color: var(--status-warning-border);
+}
+
+.sfn-header-status.status-err {
+  color: var(--status-error);
+  border-color: var(--status-error-border);
+}
+
+.sfn-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.74rem;
+}
+
+.sfn-banner {
+  border: 1px solid var(--border-hi, rgba(255, 255, 255, 0.20));
+  background: var(--bg2, rgba(40, 40, 40, 0.4));
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  line-height: 1.4;
+}
+
+.sfn-banner.sfn-banner-error {
+  border-color: var(--status-error-border);
+  background: var(--status-error-bg);
+  color: var(--status-error);
+}
+
+.sfn-banner-title {
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.sfn-banner-sub {
+  color: var(--silver, #d1d1d6);
+  font-size: 0.7rem;
+}
+
+.sfn-group {
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.10));
+  background: rgba(0, 0, 0, 0.22);
+  border-radius: 6px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sfn-group-title {
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--white);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 4px;
+}
+
+.sfn-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px 12px;
+}
+
+@media (max-width: 480px) {
+  .sfn-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.sfn-kv {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.06);
+  padding-bottom: 4px;
+  min-width: 0;
+}
+
+.sfn-k {
+  color: var(--muted);
+  font-size: 0.68rem;
+  flex-shrink: 0;
+}
+
+.sfn-v {
+  color: var(--white);
+  font-weight: 500;
+  text-align: right;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.sfn-v.is-unavailable {
+  color: var(--dim, #48484a);
+  font-style: italic;
+  font-weight: 400;
+}
+
+.sfn-v.is-ok {
+  color: var(--status-success);
+}
+
+.sfn-v.is-err {
+  color: var(--status-error);
+}
+
+.sfn-sublist-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+}
+
+.sfn-sublist-label {
+  color: var(--muted, #8e8e93);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.sfn-list {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--silver, #d1d1d6);
+  line-height: 1.45;
+  font-size: 0.7rem;
+}
+
+.sfn-debug-details {
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.10));
+  background: rgba(0, 0, 0, 0.28);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.sfn-debug-summary {
+  cursor: pointer;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--silver);
+  user-select: none;
+}
+
+.sfn-debug-summary:hover {
+  color: var(--white, #ffffff);
+}
+
+.sfn-debug-content {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.10));
+  padding-top: 8px;
+}
+
+.sfn-debug-pre {
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.10));
+  border-radius: 4px;
+  padding: 6px 8px;
+  color: var(--silver, #d1d1d6);
+  font-size: 0.68rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0;
+}
+
+.sfn-empty {
+  color: var(--muted, #8e8e93);
+  font-family: 'Barlow', sans-serif;
+  font-size: 0.82rem;
+}

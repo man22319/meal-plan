@@ -18,6 +18,8 @@
 //     genuinely inapplicable metrics (e.g., 0 kcal denominator or non-mass units).
 //   - All thresholds are descriptive comparison heuristics, not clinical standards.
 
+import { mathFrac, mathSymbol } from './mathRender.js';
+
 /**
  * Parses a nutritional value strictly without turning missing/blank values into 0.
  *
@@ -452,7 +454,8 @@ export const APPRAISAL_METRICS = Object.freeze([
     unit: 'g / 100 kcal',
     direction: 'higher',
     directionLabel: 'Higher values receive higher scores',
-    rawFormula: 'x = (protein / calories) × 100',
+    rawFormula: 'x = (protein ÷ calories) × 100',
+    rawFormulaHtml: `<span class="math-expr"><var>x</var> = ${mathFrac('protein', 'calories')} × 100</span>`,
     legendDescription: 'Grams of protein per 100 kcal',
     explanation: 'Measures protein concentration relative to calories (higher score = more protein per 100 kcal). Descriptive comparison heuristic.',
     evaluate(ing) {
@@ -468,7 +471,8 @@ export const APPRAISAL_METRICS = Object.freeze([
     unit: 'g / 100 kcal',
     direction: 'range',
     directionLabel: 'Values near the configured target range receive higher scores',
-    rawFormula: 'x = (total_carbs / calories) × 100',
+    rawFormula: 'x = (carbs_total ÷ calories) × 100',
+    rawFormulaHtml: `<span class="math-expr"><var>x</var> = ${mathFrac('carbs<sub>total</sub>', 'calories')} × 100</span>`,
     legendDescription: 'Grams of carbohydrates per 100 kcal (target range)',
     explanation: 'Measures total carbohydrate concentration per 100 kcal against a configurable reference range; scores peak near target and decline toward either extreme.',
     evaluate(ing) {
@@ -484,7 +488,8 @@ export const APPRAISAL_METRICS = Object.freeze([
     unit: 'g / 100 kcal',
     direction: 'higher',
     directionLabel: 'Higher values receive higher scores',
-    rawFormula: 'x = (dietary_fiber / calories) × 100',
+    rawFormula: 'x = (fiber_dietary ÷ calories) × 100',
+    rawFormulaHtml: `<span class="math-expr"><var>x</var> = ${mathFrac('fiber<sub>dietary</sub>', 'calories')} × 100</span>`,
     legendDescription: 'Grams of dietary fiber per 100 kcal',
     explanation: 'Measures dietary fiber concentration per 100 kcal (higher score = more fiber per 100 kcal). Inapplicable for zero-carbohydrate ingredients.',
     evaluate(ing) {
@@ -527,7 +532,8 @@ export const APPRAISAL_METRICS = Object.freeze([
     unit: 'g / 100 kcal',
     direction: 'range',
     directionLabel: 'Values near the configured target range receive higher scores',
-    rawFormula: 'x = (total_fat / calories) × 100',
+    rawFormula: 'x = (fat_total ÷ calories) × 100',
+    rawFormulaHtml: `<span class="math-expr"><var>x</var> = ${mathFrac('fat<sub>total</sub>', 'calories')} × 100</span>`,
     legendDescription: 'Grams of total fat per 100 kcal (target range)',
     explanation: 'Measures total fat concentration per 100 kcal against a configurable reference range; scores peak near target and decline toward either extreme.',
     evaluate(ing) {
@@ -543,7 +549,8 @@ export const APPRAISAL_METRICS = Object.freeze([
     unit: 'g / 100 kcal',
     direction: 'higher',
     directionLabel: 'Higher values receive higher scores',
-    rawFormula: 'x = (mass_g / calories) × 100',
+    rawFormula: 'x = (mass_g ÷ calories) × 100',
+    rawFormulaHtml: `<span class="math-expr"><var>x</var> = ${mathFrac('mass<sub>g</sub>', 'calories')} × 100</span>`,
     legendDescription: 'Grams of food per 100 kcal',
     explanation: 'Measures physical food mass in grams per 100 kcal (higher score = more grams of food per 100 kcal). Requires mass units (g).',
     evaluate(ing) {
@@ -587,7 +594,8 @@ export const APPRAISAL_METRICS = Object.freeze([
     unit: 'mg / 100 kcal',
     direction: 'lower',
     directionLabel: 'Lower values receive higher scores',
-    rawFormula: 'x = (sodium_mg / calories) × 100',
+    rawFormula: 'x = (sodium_mg ÷ calories) × 100',
+    rawFormulaHtml: `<span class="math-expr"><var>x</var> = ${mathFrac('Na<sub>mg</sub>', 'calories')} × 100</span>`,
     legendDescription: 'Milligrams of sodium per 100 kcal (lower = higher score)',
     explanation: 'Measures sodium concentration per 100 kcal (lower sodium per calorie receives a higher moderation score).',
     evaluate(ing) {
@@ -603,7 +611,8 @@ export const APPRAISAL_METRICS = Object.freeze([
     unit: 'mg / 100 kcal',
     direction: 'higher',
     directionLabel: 'Higher values receive higher scores',
-    rawFormula: 'x = (potassium_mg / calories) × 100',
+    rawFormula: 'x = (potassium_mg ÷ calories) × 100',
+    rawFormulaHtml: `<span class="math-expr"><var>x</var> = ${mathFrac('K<sub>mg</sub>', 'calories')} × 100</span>`,
     legendDescription: 'Milligrams of potassium per 100 kcal',
     explanation: 'Measures potassium concentration per 100 kcal (higher score = more potassium per 100 kcal).',
     evaluate(ing) {
@@ -621,7 +630,8 @@ export const APPRAISAL_METRICS = Object.freeze([
     unit: 'g / serving',
     direction: 'higher',
     directionLabel: 'Higher contribution per serving yields a higher allocation score',
-    rawFormula: 'x = protein_per_base_serving × servings',
+    rawFormula: 'x = protein_base × servings',
+    rawFormulaHtml: `<span class="math-expr"><var>x</var> = protein<sub>base serv</sub> × servings</span>`,
     legendDescription: 'Grams of protein in the selected serving',
     explanation: 'Communicates absolute protein contribution for the selected serving quantity relative to the allocation reference; does not measure protein density.',
     evaluate(ing, options) {
@@ -637,7 +647,8 @@ export const APPRAISAL_METRICS = Object.freeze([
     unit: 'g / serving',
     direction: 'higher',
     directionLabel: 'Higher contribution per serving yields a higher allocation score',
-    rawFormula: 'x = total_carbs_per_base_serving × servings',
+    rawFormula: 'x = carbs_base × servings',
+    rawFormulaHtml: `<span class="math-expr"><var>x</var> = carbs<sub>base serv</sub> × servings</span>`,
     legendDescription: 'Grams of carbohydrates in the selected serving',
     explanation: 'Communicates absolute carbohydrate allocation for the selected serving quantity relative to the reference; higher or lower scores reflect portion contribution, not healthfulness.',
     evaluate(ing, options) {
@@ -653,7 +664,8 @@ export const APPRAISAL_METRICS = Object.freeze([
     unit: 'g / serving',
     direction: 'higher',
     directionLabel: 'Higher contribution per serving yields a higher allocation score',
-    rawFormula: 'x = total_fat_per_base_serving × servings',
+    rawFormula: 'x = fat_base × servings',
+    rawFormulaHtml: `<span class="math-expr"><var>x</var> = fat<sub>base serv</sub> × servings</span>`,
     legendDescription: 'Grams of total fat in the selected serving',
     explanation: 'Communicates absolute fat allocation for the selected serving quantity relative to the reference; higher or lower scores reflect portion contribution, not healthfulness.',
     evaluate(ing, options) {
@@ -669,7 +681,8 @@ export const APPRAISAL_METRICS = Object.freeze([
     unit: 'kcal / serving',
     direction: 'higher',
     directionLabel: 'Higher kcal per serving yields a higher allocation score',
-    rawFormula: 'x = calories_per_base_serving × servings',
+    rawFormula: 'x = kcal_base × servings',
+    rawFormulaHtml: `<span class="math-expr"><var>x</var> = kcal<sub>base serv</sub> × servings</span>`,
     legendDescription: 'Kilocalories in the selected serving',
     explanation: 'Communicates the calorie budget share occupied by the selected serving quantity relative to the allocation reference.',
     evaluate(ing, options) {
@@ -684,12 +697,14 @@ function buildScoringMeta(metricConfig, rawValue, score) {
   if (metricConfig.direction === 'range') {
     const { rangeMin, rangeMax, target, k } = metricConfig;
     const scoringFormula = 'S(x) = [S_higher(x; k, min) × S_lower(x; k, max)] / P_max';
+    const scoringFormulaHtml = `<span class="math-expr">${mathSymbol('S')}(<var>x</var>) = ${mathFrac(`${mathSymbol('S', 'higher')}(<var>x</var>; <var>k</var>, min) × ${mathSymbol('S', 'lower')}(<var>x</var>; <var>k</var>, max)`, mathSymbol('P', 'max'))}</span>`;
     const paramsDisplay = `target = ${target} ${metricConfig.unit} (range ${rangeMin}–${rangeMax} ${metricConfig.unit}) · k = ${k}`;
     const scoringEvaluated = score !== null
       ? `S(${xStr}) = ${score.toFixed(3)} (target ${target}, range ${rangeMin}–${rangeMax}, k=${k})`
       : 'N/A';
     return {
       scoringFormula,
+      scoringFormulaHtml,
       params: { rangeMin, rangeMax, target, k },
       paramsDisplay,
       scoringEvaluated
@@ -698,19 +713,28 @@ function buildScoringMeta(metricConfig, rawValue, score) {
 
   const { x0, k, direction } = metricConfig;
   const scoringFormula = direction === 'lower'
-    ? 'S(x) = 1 / (1 + exp(k × (x - x0)))'
-    : 'S(x) = 1 / (1 + exp(-k × (x - x0)))';
-  const signExpr = direction === 'lower' ? `${k}` : `-${k}`;
-  const paramsDisplay = `x0 = ${x0} ${metricConfig.unit} · k = ${k}`;
+    ? 'S(x) = 1 / (1 + exp(k × (x − x₀)))'
+    : 'S(x) = 1 / (1 + exp(-k × (x − x₀)))';
+  const signSymbol = direction === 'lower' ? '' : '−';
+  const scoringFormulaHtml = `<span class="math-expr">${mathSymbol('S')}(<var>x</var>) = ${mathFrac('1', `1 + exp(${signSymbol}<var>k</var>(<var>x</var> − <var>x</var><sub>0</sub>))`)}</span>`;
+  const signExpr = direction === 'lower' ? `${k}` : `−${k}`;
+  const paramsDisplay = `x₀ = ${x0} ${metricConfig.unit} · k = ${k}`;
+  const paramsDisplayHtml = `<span class="math-expr"><var>x</var><sub>0</sub> = ${x0} ${metricConfig.unit}</span> <span class="math-param-sep"></span> <span class="math-expr"><var>k</var> = ${k}</span>`;
   const scoringEvaluated = score !== null
-    ? `S(${xStr}) = 1 / (1 + exp(${signExpr} × (${xStr} - ${x0}))) = ${score.toFixed(3)}`
+    ? `S(${xStr}) = 1 / (1 + exp(${signExpr} × (${xStr} − ${x0}))) = ${score.toFixed(3)}`
+    : 'N/A';
+  const scoringEvaluatedHtml = score !== null
+    ? `<span class="math-expr">${mathSymbol('S')}(${xStr}) = ${mathFrac('1', `1 + exp(${signExpr} × (${xStr} − ${x0}))`)} = ${score.toFixed(3)}</span>`
     : 'N/A';
 
   return {
     scoringFormula,
+    scoringFormulaHtml,
     params: { x0, k },
     paramsDisplay,
-    scoringEvaluated
+    paramsDisplayHtml,
+    scoringEvaluated,
+    scoringEvaluatedHtml
   };
 }
 
@@ -745,10 +769,14 @@ export function evaluateMetric(ingredient, metric, options = {}) {
       rawValue: null,
       rawDisplay: 'N/A',
       rawFormula: metric.rawFormula,
+      rawFormulaHtml: metric.rawFormulaHtml,
       scoringFormula: meta.scoringFormula,
+      scoringFormulaHtml: meta.scoringFormulaHtml,
       scoringEvaluated: `N/A — ${reason}`,
+      scoringEvaluatedHtml: `N/A — ${reason}`,
       params: meta.params,
       paramsDisplay: meta.paramsDisplay,
+      paramsDisplayHtml: meta.paramsDisplayHtml || meta.paramsDisplay,
       direction: metricConfig.direction,
       directionLabel: metric.directionLabel,
       explanation: metric.explanation,
@@ -781,10 +809,14 @@ export function evaluateMetric(ingredient, metric, options = {}) {
       rawValue: null,
       rawDisplay: 'N/A',
       rawFormula: metric.rawFormula,
+      rawFormulaHtml: metric.rawFormulaHtml,
       scoringFormula: meta.scoringFormula,
+      scoringFormulaHtml: meta.scoringFormulaHtml,
       scoringEvaluated: 'N/A — Invalid numerical input or scoring parameter.',
+      scoringEvaluatedHtml: 'N/A — Invalid numerical input or scoring parameter.',
       params: meta.params,
       paramsDisplay: meta.paramsDisplay,
+      paramsDisplayHtml: meta.paramsDisplayHtml || meta.paramsDisplay,
       direction: metricConfig.direction,
       directionLabel: metric.directionLabel,
       explanation: metric.explanation,
@@ -811,10 +843,14 @@ export function evaluateMetric(ingredient, metric, options = {}) {
     rawValue: evalOutcome.rawValue,
     rawDisplay: evalOutcome.rawDisplay,
     rawFormula: metric.rawFormula,
+    rawFormulaHtml: metric.rawFormulaHtml,
     scoringFormula: meta.scoringFormula,
+    scoringFormulaHtml: meta.scoringFormulaHtml,
     scoringEvaluated: meta.scoringEvaluated,
+    scoringEvaluatedHtml: meta.scoringEvaluatedHtml || meta.scoringEvaluated,
     params: meta.params,
     paramsDisplay: meta.paramsDisplay,
+    paramsDisplayHtml: meta.paramsDisplayHtml || meta.paramsDisplay,
     direction: metricConfig.direction,
     directionLabel: metric.directionLabel,
     explanation: metric.explanation,

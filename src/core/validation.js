@@ -2,7 +2,7 @@
 // VALIDATION — target, meal, ingredient checks
 // ══════════════════════════════════════════
 
-import { AVAILABILITY_STATES, state } from './state.js';
+import { AVAILABILITY_STATES, PREFERENCE_STATES, state } from './state.js';
 import { PRECISION } from './precision.js';
 import { formatPercent } from './formatters.js';
 import { getPlanningValue } from './customFoods.js';
@@ -123,6 +123,9 @@ export const Validation = {
       }
       if (typeof ing.availability !== 'undefined' && !AVAILABILITY_STATES.includes(ing.availability)) {
         errors.push(`"${label}": availability must be "normal", "low", "limited", or "out".`);
+      }
+      if (typeof ing.preference !== 'undefined' && !PREFERENCE_STATES.includes(ing.preference)) {
+        errors.push(`"${label}": preference must be "preferred", "neutral", or "not_preferred".`);
       }
     });
     return errors;

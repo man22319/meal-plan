@@ -21,7 +21,9 @@ import {
   recordPartialConsumption,
   getCustomFoodsForMeal,
   getUnassignedCustomFoods,
-  resolveMealTotals
+  resolveMealTotals,
+  resolveCustomFoodRangeInput,
+  buildCustomFoodPayloadFromForm
 } from '../src/core/customFoods.js';
 import { solveModel } from '../src/core/solver.js';
 import { UI } from '../src/ui/render.js';
@@ -1233,12 +1235,199 @@ export function runCustomFoodsTestSuite() {
 
     // Stale/unrecognized meal custom food appears in Unassigned card
     assert.ok(unassignedHtml.includes('Orphan Snack'), 'Stale-meal custom food rendered in unassigned card');
-    assert.ok(summaryHtml.includes('CUSTOM FOODS'), 'Daily summary includes custom foods breakdown');
+    assert.ok(
+      summaryHtml.includes('daily-summary-table') &&
+      summaryHtml.includes('Custom') &&
+      summaryHtml.includes('Optimized') &&
+      summaryHtml.includes('Total') &&
+      summaryHtml.includes('Target') &&
+      summaryHtml.includes('Calorie difference'),
+      'Daily summary renders merged Custom/Optimized/Total/Target table and calorie difference'
+    );
   } finally {
     global.document = prevDoc;
   }
 
   console.log('[CF-29] Meal-Level Accounting, Partitioning & UI Card Scope Reconciliation: PASSED');
+}
+
+// ── TEST 30: Custom Meal Min/Max with Optional Estimate & Midpoint Auto-Calculation (Feature 7) ──
+{
+  // 1. Min & max provided, estimate empty -> auto-calculates midpoint without rounding loss
+  const rMid = resolveCustomFoodRangeInput({
+    estimateRaw: '', minRaw: '400', maxRaw: '601', mode: 'estimated', fieldName: 'calories'
+  });
+  assert.strictEqual(rMid.errors.length, 0);
+  assert.strictEqual(rMid.value, 500.5);
+  assert.strictEqual(rMid.confidence, 'estimated');
+  assert.deepStrictEqual(rMid.range, { min: 400, max: 601 });
+  assert.strictEqual(rMid.autoCalculated, true);
+
+  // 2. All three provided -> preserves manually entered estimate
+  const rPreserved = resolveCustomFoodRangeInput({
+    estimateRaw: '450', minRaw: '400', maxRaw: '600', mode: 'estimated', fieldName: 'calories'
+  });
+  assert.strictEqual(rPreserved.errors.length, 0);
+  assert.strictEqual(rPreserved.value, 450);
+  assert.strictEqual(rPreserved.autoCalculated, false);
+
+  // 3. Min === max, estimate empty -> uses exact value
+  const rEqual = resolveCustomFoodRangeInput({
+    estimateRaw: '', minRaw: '320', maxRaw: '320', mode: 'estimated', fieldName: 'calories'
+  });
+  assert.strictEqual(rEqual.errors.length, 0);
+  assert.strictEqual(rEqual.value, 320);
+
+  // 4. Min > max -> validation error
+  const rInverted = resolveCustomFoodRangeInput({
+    estimateRaw: '', minRaw: '700', maxRaw: '500', mode: 'estimated', fieldName: 'calories'
+  });
+  assert.ok(rInverted.errors.some(e => e.includes('cannot be greater than maximum')));
+
+  // 5. Only min provided -> validation error, does not invent max or midpoint
+  const rOnlyMin = resolveCustomFoodRangeInput({
+    estimateRaw: '', minRaw: '400', maxRaw: '', mode: 'estimated', fieldName: 'calories'
+  });
+  assert.ok(rOnlyMin.errors.some(e => e.includes('requires both minimum and maximum')));
+  assert.strictEqual(rOnlyMin.value, null);
+
+  // 6. Only max provided -> validation error, does not invent min or midpoint
+  const rOnlyMax = resolveCustomFoodRangeInput({
+    estimateRaw: '', minRaw: '', maxRaw: '600', mode: 'estimated', fieldName: 'calories'
+  });
+  assert.ok(rOnlyMax.errors.some(e => e.includes('requires both minimum and maximum')));
+  assert.strictEqual(rOnlyMax.value, null);
+
+  // 7. All three empty -> unknown (null), no error
+  const rBlank = resolveCustomFoodRangeInput({
+    estimateRaw: '', minRaw: '', maxRaw: '', mode: 'estimated', fieldName: 'calories'
+  });
+  assert.strictEqual(rBlank.errors.length, 0);
+  assert.strictEqual(rBlank.value, null);
+  assert.strictEqual(rBlank.confidence, 'unknown');
+
+  // 8. Invalid numeric input -> clear validation error
+  const rInvalid = resolveCustomFoodRangeInput({
+    estimateRaw: 'abc', minRaw: '100', maxRaw: '200', mode: 'estimated', fieldName: 'calories'
+  });
+  assert.ok(rInvalid.errors.some(e => e.includes('must be a non-negative number')));
+
+  // 9. Form payload builder across all 7 nutrients (including fiber/sodium/potassium)
+  const built = buildCustomFoodPayloadFromForm({
+    name: 'Restaurant Bowl',
+    amountRaw: '1',
+    unit: 'bowl',
+    meal: 'meal_lunch',
+    nutrients: {
+      calories: { estimateRaw: '', minRaw: '550', maxRaw: '750', mode: 'estimated' },
+      protein: { estimateRaw: '40', minRaw: '35', maxRaw: '48', mode: 'estimated' },
+      carbs: { estimateRaw: '', minRaw: '50', maxRaw: '70', mode: 'estimated' },
+      fat: { estimateRaw: '', minRaw: '', maxRaw: '', mode: 'known' },
+      fiber: { estimateRaw: '', minRaw: '6', maxRaw: '10', mode: 'estimated' },
+      sodium: { estimateRaw: '', minRaw: '800', maxRaw: '1200', mode: 'estimated' },
+      potassium: { estimateRaw: '450', minRaw: '', maxRaw: '', mode: 'known' }
+    }
+  });
+  assert.strictEqual(built.errors.length, 0);
+  assert.strictEqual(built.payload.calories, 650, 'Blank estimate auto-computed midpoint (550+750)/2');
+  assert.strictEqual(built.payload.protein, 40, 'Explicit estimate preserved');
+  assert.strictEqual(built.payload.carbs, 60);
+  assert.strictEqual(built.payload.fat, null);
+  assert.strictEqual(built.payload.fiber, 8);
+  assert.strictEqual(built.payload.sodium, 1000);
+  assert.strictEqual(built.payload.potassium, 450);
+  assert.strictEqual(built.payload.confidence.calories, 'estimated');
+  assert.strictEqual(built.payload.confidence.fat, 'unknown');
+  assert.strictEqual(built.payload.confidence.potassium, 'known');
+
+  // Verify addCustomFood saves the built payload and UI renders the calculated estimate
+  resetTestState();
+  const addRes = addCustomFood(built.payload);
+  assert.ok(addRes.entry);
+  assert.strictEqual(addRes.entry.calories, 650);
+  assert.strictEqual(addRes.entry.protein, 40);
+
+  // Full UI form DOM simulation: Est mode with Min/Max and empty estimate saves cleanly
+  const prevDoc = global.document;
+  const domById = new Map();
+  const makeMockInput = (id, value = '') => {
+    const el = {
+      id,
+      value,
+      validity: { badInput: false },
+      classList: { add() {}, remove() {}, toggle() {} },
+      listeners: {},
+      addEventListener(evt, fn) { this.listeners[evt] = fn; },
+      focus() {}
+    };
+    domById.set(id, el);
+    return el;
+  };
+  const errBox = { id: 'cf-form-error', textContent: '', classList: { add() {}, remove() {} } };
+  const saveBtn = { id: 'cf-save-btn', clickFn: null, addEventListener(evt, fn) { if (evt === 'click') this.clickFn = fn; } };
+  const cancelBtn = { id: 'cf-cancel-btn', addEventListener() {} };
+  const listEl = { innerHTML: '', querySelectorAll: () => [] };
+  const totalsContainer = { innerHTML: '', classList: { add() {}, remove() {} } };
+  const wrapEl = {
+    innerHTML: '',
+    classList: { add() {}, remove() {} },
+    querySelectorAll: () => [],
+    querySelector: (sel) => {
+      const m = sel.match(/data-macro="([^"]+)"/);
+      if (m) {
+        const macro = m[1];
+        return {
+          querySelector: () => ({ dataset: { val: macro === 'calories' ? 'estimated' : 'known' } })
+        };
+      }
+      return null;
+    }
+  };
+  domById.set('custom-food-form-wrap', wrapEl);
+  domById.set('custom-food-main-actions', { classList: { add() {}, remove() {} } });
+  domById.set('custom-foods-list', listEl);
+  domById.set('custom-foods-totals-container', totalsContainer);
+  domById.set('custom-foods-count', { textContent: '' });
+  domById.set('cf-form-error', errBox);
+  domById.set('cf-save-btn', saveBtn);
+  domById.set('cf-cancel-btn', cancelBtn);
+
+  makeMockInput('cf-input-name', 'Cafe Sandwich');
+  makeMockInput('cf-input-amount', '1');
+  makeMockInput('cf-input-unit', 'sandwich');
+  makeMockInput('cf-select-meal', 'meal_lunch');
+  makeMockInput('cf-macro-cal', ''); // BLANK ESTIMATE!
+  makeMockInput('cf-range-min-cal', '520');
+  makeMockInput('cf-range-max-cal', '680');
+  ['pro', 'carb', 'fat', 'fiber', 'sodium', 'potassium'].forEach(s => {
+    makeMockInput(`cf-macro-${s}`, '');
+    makeMockInput(`cf-range-min-${s}`, '');
+    makeMockInput(`cf-range-max-${s}`, '');
+  });
+
+  global.document = {
+    getElementById: (id) => domById.get(id) || null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: () => ({ _t: '', set textContent(v) { this._t = v; }, get innerHTML() { return String(this._t); } })
+  };
+
+  try {
+    resetTestState();
+    UI.openCustomFoodForm(null);
+    assert.ok(typeof saveBtn.clickFn === 'function');
+    saveBtn.clickFn();
+    assert.strictEqual(errBox.textContent, '', 'No error when Min & Max provided with blank estimate');
+    assert.strictEqual(state.customFoods.length, 1);
+    assert.strictEqual(state.customFoods[0].calories, 600, 'UI Save populates midpoint (520+680)/2 = 600');
+    assert.strictEqual(state.customFoods[0].confidence.calories, 'estimated');
+    assert.deepStrictEqual(state.customFoods[0].ranges.calories, { min: 520, max: 680 });
+    assert.ok(listEl.innerHTML.includes('~600 kcal'), 'Rendered list shows auto-calculated midpoint');
+  } finally {
+    global.document = prevDoc;
+  }
+
+  console.log('[CF-30] Custom Meal Min/Max with Optional Estimate & Auto-Midpoint: PASSED');
 }
 
   // Reset state back to defaults so other test suites are clean

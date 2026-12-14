@@ -123,5 +123,32 @@ console.log('══════════════════════�
   assert('Today snapshot record was updated with new timestamp', state.intakeHistory[today].recordedAt === '2026-08-26T20:00:00Z');
 }
 
+// ── TEST 3: Late Snapshot Metadata & Duplicate Overwrite Safeguard (Feature 5) ──
+{
+  const today = '2026-12-06';
+  const yesterday = '2026-12-05';
+  const snapToday = createIntakeSnapshot(state, today, '2026-12-06T12:00:00Z', { todayDate: today });
+  assert('Today snapshot has isLate === false', snapToday.isLate === false && snapToday.date === today);
+
+  const snapLate = createIntakeSnapshot(state, yesterday, '2026-12-06T12:30:00Z', { todayDate: today });
+  assert('Late snapshot has isLate === true and separate date & recordedAt',
+    snapLate.isLate === true && snapLate.date === yesterday && snapLate.recordedAt === '2026-12-06T12:30:00Z');
+
+  // Record late snapshot on empty date succeeds with allowOverwrite=false
+  const resFirst = recordIntakeSnapshot({}, snapLate, { allowOverwrite: false });
+  assert('Recording new late snapshot succeeds with allowOverwrite=false', !resFirst.error && resFirst.intakeHistory[yesterday].isLate === true);
+
+  // Attempting to record another snapshot for same date without allowOverwrite returns duplicate error
+  const snapLate2 = createIntakeSnapshot(state, yesterday, '2026-12-06T14:00:00Z', { todayDate: today });
+  const resDup = recordIntakeSnapshot(resFirst.intakeHistory, snapLate2, { allowOverwrite: false });
+  assert('Duplicate snapshot blocked when allowOverwrite=false',
+    Boolean(resDup.error) && resDup.duplicate === true && resFirst.intakeHistory[yesterday].recordedAt === '2026-12-06T12:30:00Z');
+
+  // Explicit overwrite replaces cleanly
+  const resOverwrite = recordIntakeSnapshot(resFirst.intakeHistory, snapLate2, { allowOverwrite: true });
+  assert('Explicit overwrite updates snapshot for date',
+    !resOverwrite.error && resOverwrite.intakeHistory[yesterday].recordedAt === '2026-12-06T14:00:00Z');
+}
+
 console.log(`\nImmutability Tests Completed: ${failed === 0 ? 'ALL PASSED' : `${failed} FAILED`}\n`);
 if (failed > 0) process.exit(1);

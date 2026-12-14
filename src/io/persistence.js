@@ -8,6 +8,9 @@ import {
   ensureIngredientId,
   resolveAvailability,
   AVAILABILITY_STATES,
+  resolvePreference,
+  PREFERENCE_STATES,
+  DEFAULT_PREFERENCE_WEIGHT,
   STORAGE_KEY,
   SETTINGS_KEY,
   TARGETS_KEY,
@@ -22,7 +25,10 @@ import {
   DEFAULT_MEALS,
   DEFAULT_MAX_TOTAL_ERROR
 } from '../core/state.js';
-import { isValidCustomFoodEntry } from '../core/customFoods.js';
+import { isValidCustomFoodEntry, normalizeCustomFood } from '../core/customFoods.js';
+import { resolveServingSize, syncPartialServings } from '../core/units.js';
+import { recalculateIntakeHistory } from '../core/history.js';
+import { recalculateSolverResultMicros } from '../core/solver.js';
 
 export const Persistence = {
   save() {
@@ -33,7 +39,10 @@ export const Persistence = {
         weights: state.weights,
         maxTotalError: (typeof state.maxTotalError === 'number' && !isNaN(state.maxTotalError) && state.maxTotalError >= 0)
           ? state.maxTotalError
-          : DEFAULT_MAX_TOTAL_ERROR
+          : DEFAULT_MAX_TOTAL_ERROR,
+        targetWeight: (typeof state.targetWeight === 'number' && Number.isFinite(state.targetWeight) && state.targetWeight > 0)
+          ? state.targetWeight
+          : null
       }));
       localStorage.setItem(TARGETS_KEY, JSON.stringify(state.targets));
       localStorage.setItem(MEALS_KEY, JSON.stringify(state.meals));
@@ -86,7 +95,8 @@ export const Persistence = {
               minServings: (ing.minServings === '' || typeof ing.minServings === 'undefined') ? '' : (typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0),
               maxServings: (ing.maxServings === '' || typeof ing.maxServings === 'undefined') ? '' : (typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5),
               quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
-              availability: resolveAvailability(ing.availability)
+              availability: resolveAvailability(ing.availability),
+              preference: resolvePreference(ing.preference)
             };
           }).filter(Boolean);
 
@@ -110,9 +120,17 @@ export const Persistence = {
           }
           if (parsedSettings.weights && typeof parsedSettings.weights === 'object') {
             Object.assign(state.weights, parsedSettings.weights);
+            if (typeof state.weights.preference !== 'number' || !Number.isFinite(state.weights.preference) || state.weights.preference < 0) {
+              state.weights.preference = DEFAULT_PREFERENCE_WEIGHT;
+            }
           }
           if (typeof parsedSettings.maxTotalError === 'number' && !isNaN(parsedSettings.maxTotalError) && parsedSettings.maxTotalError >= 0) {
             state.maxTotalError = parsedSettings.maxTotalError;
+          }
+          if (parsedSettings.targetWeight === null) {
+            state.targetWeight = null;
+          } else if (typeof parsedSettings.targetWeight === 'number' && Number.isFinite(parsedSettings.targetWeight) && parsedSettings.targetWeight > 0) {
+            state.targetWeight = Math.round(parsedSettings.targetWeight * 10) / 10;
           }
         }
       }
@@ -167,8 +185,8 @@ export const Persistence = {
         try {
           const parsedCustomFoods = JSON.parse(rawCustomFoods);
           if (Array.isArray(parsedCustomFoods)) {
-            // Discard malformed entries rather than crashing
-            state.customFoods = parsedCustomFoods.filter(isValidCustomFoodEntry);
+            // Discard malformed entries rather than crashing, then normalize schema fields
+            state.customFoods = parsedCustomFoods.filter(isValidCustomFoodEntry).map(normalizeCustomFood);
           }
         } catch {
           state.customFoods = [];
@@ -207,12 +225,63 @@ export const Persistence = {
                   if (rec) {
                     const eatenQty = typeof rec === 'object' ? (rec.eatenQuantity ?? rec.quantity ?? 0) : Number(rec);
                     const plannedQty = item.plannedQuantity ?? item.quantity ?? 0;
-                    item.eatenQuantity = eatenQty;
-                    item.isEaten = eatenQty >= plannedQty;
+                    const synced = syncPartialServings({
+                      plannedPhysical: plannedQty,
+                      eatenPhysical: eatenQty,
+                      servingSize: resolveServingSize(item, state.ingredients),
+                      plannedServings: item.servings ?? null,
+                    });
+                    item.eatenQuantity = synced.eatenPhysical;
+                    item.eatenServings = synced.eatenServings;
+                    item.remainingServings = synced.remainingServings;
+                    item.isEaten = synced.remainingPhysical <= 0;
                   }
                 });
               }
             });
+          }
+        }
+      }
+
+      if (state.intakeHistory && Object.keys(state.intakeHistory).length > 0) {
+        const historyRes = recalculateIntakeHistory(state.intakeHistory, state.ingredients, {
+          customFoods: state.customFoods
+        });
+        if (historyRes.changed) {
+          state.intakeHistory = historyRes.intakeHistory;
+          try {
+            localStorage.setItem(INTAKE_KEY, JSON.stringify(state.intakeHistory));
+          } catch {
+            // quota exceeded or private mode
+          }
+        }
+        state.backfillReport = {
+          processedCount: historyRes.processedCount,
+          updatedCount: historyRes.updatedCount,
+          unavailableCount: historyRes.unavailableCount,
+          unavailableRecords: historyRes.unavailableRecords
+        };
+      } else {
+        state.backfillReport = null;
+      }
+
+      if (state.result) {
+        const resultRes = recalculateSolverResultMicros(
+          state.result,
+          state.ingredients,
+          state.customFoods,
+          state.meals
+        );
+        if (resultRes.changed) {
+          state.result = resultRes.result;
+          try {
+            localStorage.setItem(RESULT_KEY, JSON.stringify({
+              ...state.result,
+              actuals: state.actuals || {},
+              eatenItems: state.eatenItems || {}
+            }));
+          } catch {
+            // quota exceeded or private mode
           }
         }
       }
@@ -234,12 +303,12 @@ export const Persistence = {
       localStorage.removeItem(CUSTOM_FOODS_KEY);
       localStorage.removeItem(CONSUMPTION_KEY);
       localStorage.removeItem(RESULT_KEY);
-    } catch {}
+    } catch { }
     state.targets = JSON.parse(JSON.stringify(DEFAULT_TARGETS));
     state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
     state.ingredients = JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS));
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
-    state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5 };
+    state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT };
     state.maxTotalError = DEFAULT_MAX_TOTAL_ERROR;
     state.actuals = {};
     state.eatenItems = {};
@@ -248,6 +317,8 @@ export const Persistence = {
     state.customFoods = [];
     state.ateSoFar = {};
     state.result = null;
+    state.backfillReport = null;
+    state.targetWeight = null;
   }
 };
 
@@ -255,6 +326,7 @@ export const ImportExport = {
   exportJSON() {
     const data = {
       ingredients: state.ingredients.map(ing => ({
+        id: ensureIngredientId(ing, state.ingredients),
         name: ing.name,
         servingSize: (ing.servingSize === '' || typeof ing.servingSize === 'undefined') ? 100 : Number(ing.servingSize),
         unit: ing.unit,
@@ -268,7 +340,8 @@ export const ImportExport = {
         minServings: (ing.minServings === '' || typeof ing.minServings === 'undefined') ? 0 : (typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0),
         maxServings: (ing.maxServings === '' || typeof ing.maxServings === 'undefined') ? 5 : (typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5),
         quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
-        availability: resolveAvailability(ing.availability)
+        availability: resolveAvailability(ing.availability),
+        preference: resolvePreference(ing.preference)
       })),
       mealConstraints: {
         minIngredients: state.mealConstraints?.minIngredients ?? 1,
@@ -280,9 +353,15 @@ export const ImportExport = {
         carbs: state.weights?.carbs ?? 0.5,
         fat: state.weights?.fat ?? 0.5,
         mealAllocation: state.weights?.mealAllocation ?? 0.2,
-        macroReconciliation: state.weights?.macroReconciliation ?? 0.5
+        macroReconciliation: state.weights?.macroReconciliation ?? 0.5,
+        preference: (typeof state.weights?.preference === 'number' && Number.isFinite(state.weights.preference) && state.weights.preference >= 0)
+          ? state.weights.preference
+          : DEFAULT_PREFERENCE_WEIGHT
       },
       maxTotalError: state.maxTotalError ?? DEFAULT_MAX_TOTAL_ERROR,
+      targetWeight: (typeof state.targetWeight === 'number' && Number.isFinite(state.targetWeight) && state.targetWeight > 0)
+        ? state.targetWeight
+        : null,
       weightHistory: state.weightHistory || {},
       intakeHistory: state.intakeHistory || {},
       customFoods: state.customFoods || [],
@@ -324,7 +403,8 @@ export const ImportExport = {
           minServings: typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0,
           maxServings: typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5,
           quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
-          availability: resolveAvailability(ing.availability)
+          availability: resolveAvailability(ing.availability),
+          preference: resolvePreference(ing.preference)
         }));
 
         if (parsed.mealConstraints && typeof parsed.mealConstraints === 'object') {
@@ -338,9 +418,9 @@ export const ImportExport = {
         }
 
         if (parsed.weights && typeof parsed.weights === 'object') {
-          if (!state.weights) state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5 };
-          ['calories', 'protein', 'carbs', 'fat', 'mealAllocation', 'macroReconciliation'].forEach(k => {
-            if (typeof parsed.weights[k] === 'number') {
+          if (!state.weights) state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT };
+          ['calories', 'protein', 'carbs', 'fat', 'mealAllocation', 'macroReconciliation', 'preference'].forEach(k => {
+            if (typeof parsed.weights[k] === 'number' && Number.isFinite(parsed.weights[k]) && parsed.weights[k] >= 0) {
               state.weights[k] = parsed.weights[k];
             }
           });
@@ -348,6 +428,14 @@ export const ImportExport = {
 
         if (typeof parsed.maxTotalError === 'number' && !isNaN(parsed.maxTotalError) && parsed.maxTotalError >= 0) {
           state.maxTotalError = parsed.maxTotalError;
+        }
+
+        if (parsed.targetWeight === null) {
+          state.targetWeight = null;
+        } else if (typeof parsed.targetWeight === 'number' && Number.isFinite(parsed.targetWeight) && parsed.targetWeight > 0) {
+          state.targetWeight = Math.round(parsed.targetWeight * 10) / 10;
+        } else if (!('targetWeight' in parsed)) {
+          state.targetWeight = null;
         }
 
         if (parsed.weightHistory && typeof parsed.weightHistory === 'object' && !Array.isArray(parsed.weightHistory)) {
@@ -372,6 +460,22 @@ export const ImportExport = {
 
         state.eatenItems = {};
         state.result = null;
+        if (state.intakeHistory && Object.keys(state.intakeHistory).length > 0) {
+          const historyRes = recalculateIntakeHistory(state.intakeHistory, state.ingredients, {
+            customFoods: state.customFoods
+          });
+          if (historyRes.changed) {
+            state.intakeHistory = historyRes.intakeHistory;
+          }
+          state.backfillReport = {
+            processedCount: historyRes.processedCount,
+            updatedCount: historyRes.updatedCount,
+            unavailableCount: historyRes.unavailableCount,
+            unavailableRecords: historyRes.unavailableRecords
+          };
+        } else {
+          state.backfillReport = null;
+        }
         Persistence.save();
         if (onSuccess) onSuccess();
       } catch {
@@ -413,6 +517,9 @@ export const ImportExport = {
         return;
       }
       const label = ing.name || `#${idx}`;
+      if (typeof ing.id !== 'undefined' && (typeof ing.id !== 'string' || ing.id.trim() === '')) {
+        errors.push(`"${label}": "id" must be a non-empty string when provided.`);
+      }
       fields.forEach(f => {
         if (typeof ing[f.key] !== f.type) {
           errors.push(`"${label}": "${f.key}" must be a ${f.type}.`);
@@ -455,6 +562,9 @@ export const ImportExport = {
       if (typeof ing.availability !== 'undefined' && !AVAILABILITY_STATES.includes(ing.availability)) {
         errors.push(`"${label}": availability must be "normal", "low", "limited", or "out".`);
       }
+      if (typeof ing.preference !== 'undefined' && !PREFERENCE_STATES.includes(ing.preference)) {
+        errors.push(`"${label}": preference must be "preferred", "neutral", or "not_preferred".`);
+      }
     });
 
     if (typeof data.mealConstraints !== 'undefined') {
@@ -483,13 +593,25 @@ export const ImportExport = {
         errors.push('weights must be an object.');
       } else {
         const w = data.weights;
-        ['calories', 'protein', 'carbs', 'fat', 'mealAllocation', 'macroReconciliation'].forEach(k => {
+        ['calories', 'protein', 'carbs', 'fat', 'mealAllocation', 'macroReconciliation', 'preference'].forEach(k => {
           if (typeof w[k] !== 'undefined') {
-            if (typeof w[k] !== 'number' || isNaN(w[k]) || w[k] < 0) {
+            if (typeof w[k] !== 'number' || !Number.isFinite(w[k]) || w[k] < 0) {
               errors.push(`weights.${k} must be a non-negative number.`);
             }
           }
         });
+      }
+    }
+
+    if (typeof data.maxTotalError !== 'undefined') {
+      if (typeof data.maxTotalError !== 'number' || !Number.isFinite(data.maxTotalError) || data.maxTotalError < 0) {
+        errors.push('maxTotalError must be a non-negative number.');
+      }
+    }
+
+    if (typeof data.targetWeight !== 'undefined' && data.targetWeight !== null) {
+      if (typeof data.targetWeight !== 'number' || !Number.isFinite(data.targetWeight) || data.targetWeight <= 0) {
+        errors.push('targetWeight must be a positive number or null.');
       }
     }
 
@@ -526,6 +648,9 @@ export const ImportExport = {
           if (!rec.totals || typeof rec.totals !== 'object') {
             errors.push(`intakeHistory["${date}"]: missing "totals" object.`);
             return;
+          }
+          if (typeof rec.isLate !== 'undefined' && typeof rec.isLate !== 'boolean') {
+            errors.push(`intakeHistory["${date}"].isLate must be a boolean.`);
           }
           ['calories', 'protein', 'carbs', 'fat', 'fiber', 'sodium', 'potassium'].forEach(k => {
             const v = rec.totals[k];

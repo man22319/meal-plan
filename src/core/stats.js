@@ -241,8 +241,19 @@ export function fitLinearRegression(observations) {
 
   const df = n - 2;
   const s2 = rss / df;
+  const residualSD = Math.sqrt(Math.max(0, s2));
   const olsVarBeta = s2 / Sxx;
   const olsSeBeta = Math.sqrt(Math.max(0, olsVarBeta));
+
+  // Lag-1 sample autocorrelation of OLS residuals: sum(e_i * e_{i-1}) / sum(e_i^2)
+  let residualAutocorrelation = null;
+  if (n >= 4 && rss > 1e-12) {
+    let num = 0;
+    for (let i = 1; i < n; i++) {
+      num += residuals[i] * residuals[i - 1];
+    }
+    residualAutocorrelation = num / rss;
+  }
 
   return {
     n,
@@ -259,6 +270,8 @@ export function fitLinearRegression(observations) {
     ratePerWeek: beta * 7,
     residuals,
     rss,
+    residualSD,
+    residualAutocorrelation,
     olsVarBeta,
     olsSeBeta
   };
@@ -536,6 +549,8 @@ export function calculateWeightTrend(weightHistory, { windowDays = 14, minObserv
     degreesOfFreedom: model.df,
     bandwidth: autoBandwidth,
     isSmallSample: model.n < 30,
+    residualSD: model.residualSD,
+    residualAutocorrelation: model.residualAutocorrelation,
     standardErrorPerWeek: autoHac.standardErrorPerWeek,
     confidenceInterval95: autoHac.confidenceInterval95,
     hac,
@@ -707,6 +722,8 @@ export function getCombinedHistoryRows(weightHistory = {}, intakeHistory = {}) {
         sodiumUnknown: Boolean(totals?.sodiumUnknown),
         potassiumUnknown: Boolean(totals?.potassiumUnknown),
         hasIntake: totals !== null,
+        isLate: Boolean(intakeRec?.isLate),
+        recordedAt: intakeRec?.recordedAt || null,
         items: intakeRec?.items || []
       };
     })
@@ -808,6 +825,613 @@ export function calculateNutritionalTrendComparison(intakeHistory, {
       stats: previousStats
     },
     deltas
+  };
+}
+
+/**
+ * Computes quantile p in [0, 1] from a pre-sorted ascending numeric array
+ * using standard Type-7 linear interpolation:
+ *   pos = p * (n - 1), q = sorted[lo] * (1 - frac) + sorted[hi] * frac
+ */
+export function calculateQuantile(sortedValues, p) {
+  if (!Array.isArray(sortedValues) || sortedValues.length === 0) return null;
+  if (typeof p !== 'number' || !Number.isFinite(p) || p < 0 || p > 1) return null;
+  const n = sortedValues.length;
+  if (n === 1) return sortedValues[0];
+  const pos = p * (n - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  const frac = pos - lo;
+  return sortedValues[lo] * (1 - frac) + sortedValues[hi] * frac;
+}
+
+/**
+ * Computes Monday-start calendar week bounds (YYYY-MM-DD) for a UTC midnight ms timestamp.
+ */
+function getIsoWeekBounds(ms) {
+  const d = new Date(ms);
+  const dayOfWeek = d.getUTCDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+  const offsetFromMon = (dayOfWeek + 6) % 7;
+  const weekStartMs = ms - offsetFromMon * 86400000;
+  const weekEndMs = weekStartMs + 6 * 86400000;
+  return {
+    weekStartMs,
+    weekStart: formatDateStr(weekStartMs),
+    weekEnd: formatDateStr(weekEndMs)
+  };
+}
+
+/**
+ * Calculates rigorous descriptive statistics exclusively on actual weight observations.
+ * Never treats missing observations as zero.
+ *
+ * @param {Object} weightHistory
+ * @param {Object} [options={}]
+ * @param {number|null} [options.windowDays=null] - Calendar window days (null = all available history)
+ * @param {string|null} [options.referenceDate=null] - YYYY-MM-DD reference end date
+ * @param {string} [options.unit='lb'] - Measurement unit label
+ * @returns {Object} Structured weight descriptive statistics
+ */
+export function calculateWeightDescriptiveStats(weightHistory, {
+  windowDays = null,
+  referenceDate = null,
+  unit = 'lb'
+} = {}) {
+  const obs = getWeightObservations(weightHistory, windowDays, referenceDate);
+  const n = obs.length;
+  const refDateStr = referenceDate || (n > 0 ? obs[n - 1].date : null);
+
+  let windowStartDate = null;
+  let windowEndDate = refDateStr;
+  if (windowDays !== null && refDateStr) {
+    const refMs = parseDateToMs(refDateStr);
+    if (!isNaN(refMs)) {
+      windowStartDate = formatDateStr(refMs - (windowDays - 1) * 86400000);
+    }
+  }
+
+  if (n === 0) {
+    return {
+      unit,
+      windowDays,
+      windowLabel: windowDays === null ? 'All recorded history' : `Last ${windowDays} days`,
+      windowStartDate,
+      windowEndDate,
+      observationCount: 0,
+      dateRange: { start: null, end: null },
+      calendarSpanDays: 0,
+      missingObservations: windowDays !== null ? windowDays : 0,
+      missingInObservedSpan: 0,
+      missingInWindow: windowDays !== null ? windowDays : null,
+      isSmallSample: true,
+      centralTendency: { mean: null, median: null },
+      dispersion: {
+        populationSD: null,
+        sampleSD: null,
+        q1: null,
+        q3: null,
+        iqr: null,
+        mad: null,
+        cvPercent: null
+      },
+      extremes: {
+        min: null,
+        max: null,
+        range: null,
+        first: null,
+        latest: null,
+        absoluteChange: null,
+        percentChange: null
+      },
+      weeklySummaries: []
+    };
+  }
+
+  const startObs = obs[0];
+  const endObs = obs[n - 1];
+  const calendarSpanDays = Math.round((endObs.ms - startObs.ms) / 86400000) + 1;
+  const missingInObservedSpan = Math.max(0, calendarSpanDays - n);
+  const missingInWindow = windowDays !== null ? Math.max(0, windowDays - n) : null;
+  const missingObservations = windowDays !== null ? missingInWindow : missingInObservedSpan;
+
+  const weights = obs.map(o => o.weight);
+  const sorted = [...weights].sort((a, b) => a - b);
+
+  // Central tendency
+  const sum = weights.reduce((acc, w) => acc + w, 0);
+  const mean = sum / n;
+  const median = calculateQuantile(sorted, 0.5);
+
+  // Dispersion
+  const sumSqDiff = weights.reduce((acc, w) => acc + Math.pow(w - mean, 2), 0);
+  const populationSD = Math.sqrt(sumSqDiff / n);
+  const sampleSD = n >= 2 ? Math.sqrt(sumSqDiff / (n - 1)) : null;
+
+  const q1 = n >= 2 ? calculateQuantile(sorted, 0.25) : null;
+  const q3 = n >= 2 ? calculateQuantile(sorted, 0.75) : null;
+  const iqr = (q1 !== null && q3 !== null) ? (q3 - q1) : null;
+
+  let mad = null;
+  if (n >= 2) {
+    const absDevs = weights.map(w => Math.abs(w - median)).sort((a, b) => a - b);
+    mad = calculateQuantile(absDevs, 0.5);
+  }
+
+  const cvPercent = (sampleSD !== null && mean > 0) ? (sampleSD / mean) * 100 : null;
+
+  // Extremes & longitudinal delta
+  let minObs = obs[0];
+  let maxObs = obs[0];
+  for (let i = 1; i < n; i++) {
+    if (obs[i].weight < minObs.weight) minObs = obs[i];
+    if (obs[i].weight > maxObs.weight) maxObs = obs[i];
+  }
+  const range = maxObs.weight - minObs.weight;
+  const absoluteChange = n >= 2 ? endObs.weight - startObs.weight : null;
+  const percentChange = (n >= 2 && startObs.weight > 0)
+    ? ((endObs.weight - startObs.weight) / startObs.weight) * 100
+    : null;
+
+  // Weekly summaries grouped by Monday-start calendar week (ascending first to compute week-over-week deltas, then reversed)
+  const weekBuckets = new Map();
+  for (const o of obs) {
+    const bounds = getIsoWeekBounds(o.ms);
+    let bucket = weekBuckets.get(bounds.weekStart);
+    if (!bucket) {
+      bucket = {
+        weekStart: bounds.weekStart,
+        weekEnd: bounds.weekEnd,
+        weekStartMs: bounds.weekStartMs,
+        entries: []
+      };
+      weekBuckets.set(bounds.weekStart, bucket);
+    }
+    bucket.entries.push(o);
+  }
+
+  const sortedWeeksAsc = Array.from(weekBuckets.values()).sort((a, b) => a.weekStartMs - b.weekStartMs);
+  const weeklySummariesAsc = sortedWeeksAsc.map((wk, idx) => {
+    const wkWeights = wk.entries.map(e => e.weight);
+    const wkSorted = [...wkWeights].sort((a, b) => a - b);
+    const wkMean = wkWeights.reduce((acc, w) => acc + w, 0) / wkWeights.length;
+    const wkMedian = calculateQuantile(wkSorted, 0.5);
+    const wkFirst = wk.entries[0].weight;
+    const wkLast = wk.entries[wk.entries.length - 1].weight;
+    const withinWeekChange = wk.entries.length >= 2 ? (wkLast - wkFirst) : null;
+    const prevMean = idx > 0 ? sortedWeeksAsc[idx - 1]._mean : null;
+    wk._mean = wkMean;
+    const weeklyChange = prevMean !== null ? (wkMean - prevMean) : null;
+
+    return {
+      weekStart: wk.weekStart,
+      weekEnd: wk.weekEnd,
+      observationCount: wk.entries.length,
+      missingDays: Math.max(0, 7 - wk.entries.length),
+      mean: wkMean,
+      median: wkMedian,
+      weeklyChange,
+      withinWeekChange
+    };
+  });
+
+  return {
+    unit,
+    windowDays,
+    windowLabel: windowDays === null ? 'All recorded history' : `Last ${windowDays} days`,
+    windowStartDate: windowStartDate || startObs.date,
+    windowEndDate: windowEndDate || endObs.date,
+    observationCount: n,
+    dateRange: { start: startObs.date, end: endObs.date },
+    calendarSpanDays,
+    missingObservations,
+    missingInObservedSpan,
+    missingInWindow,
+    isSmallSample: n < 5,
+    centralTendency: {
+      mean,
+      median
+    },
+    dispersion: {
+      populationSD,
+      sampleSD,
+      q1,
+      q3,
+      iqr,
+      mad,
+      cvPercent
+    },
+    extremes: {
+      min: { value: minObs.weight, date: minObs.date },
+      max: { value: maxObs.weight, date: maxObs.date },
+      range,
+      first: { value: startObs.weight, date: startObs.date },
+      latest: { value: endObs.weight, date: endObs.date },
+      absoluteChange,
+      percentChange
+    },
+    weeklySummaries: weeklySummariesAsc.reverse()
+  };
+}
+
+/**
+ * Computes rolling regression slopes and diagnostics across multiple observation windows
+ * using the existing calculateWeightTrend engine.
+ */
+export function calculateRollingWeightTrends(weightHistory, {
+  windows = [7, 14, 30],
+  minObservations = 3,
+  referenceDate = null
+} = {}) {
+  return windows.map(w => {
+    const label = w === null ? 'All' : `${w}D`;
+    const trend = calculateWeightTrend(weightHistory, {
+      windowDays: w,
+      minObservations,
+      referenceDate
+    });
+    const obsCount = getWeightObservations(weightHistory, w, referenceDate).length;
+    return {
+      windowDays: w,
+      label,
+      observationCount: obsCount,
+      trend
+    };
+  });
+}
+
+/**
+ * Adds whole calendar days to a YYYY-MM-DD local date string and returns YYYY-MM-DD
+ * using local calendar arithmetic.
+ */
+export function addLocalCalendarDays(dateStr, daysToAdd) {
+  if (!dateStr || typeof dateStr !== 'string' || !Number.isFinite(daysToAdd)) return null;
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return null;
+  const d = new Date(parts[0], parts[1] - 1, parts[2] + Math.round(daysToAdd));
+  return getLocalDateString(d);
+}
+
+/**
+ * Forecasts time until weight goal using existing weight observations and regression trend.
+ * Enforces safeguards against zero trends, diverging trends, insufficient sample sizes,
+ * already-at-goal states, and unbounded regression confidence intervals.
+ */
+export function calculateWeightGoalForecast(weightHistory, targetWeight, {
+  windowDays = 14,
+  minObservations = 3,
+  referenceDate = null,
+  unit = 'lb'
+} = {}) {
+  const allObs = getWeightObservations(weightHistory, null, referenceDate);
+  const currentWeight = allObs.length > 0 ? allObs[allObs.length - 1].weight : null;
+  const latestObsDate = allObs.length > 0 ? allObs[allObs.length - 1].date : null;
+  const refDate = referenceDate || latestObsDate || getLocalDateString();
+
+  const parsedTarget = (typeof targetWeight === 'number' && Number.isFinite(targetWeight) && targetWeight > 0)
+    ? targetWeight
+    : null;
+
+  if (parsedTarget === null) {
+    return {
+      status: 'no_target',
+      reason: 'Enter a positive target weight to calculate a goal forecast.',
+      unit,
+      windowDays,
+      referenceDate: refDate,
+      currentWeight,
+      targetWeight: null,
+      deltaWeight: null,
+      absRemaining: null,
+      ratePerWeek: null,
+      remainingWeeks: null,
+      remainingDays: null,
+      projectedDate: null,
+      uncertainty: null,
+      trend: null
+    };
+  }
+
+  if (currentWeight === null) {
+    return {
+      status: 'no_weight_data',
+      reason: 'Record at least one weight observation to calculate a goal forecast.',
+      unit,
+      windowDays,
+      referenceDate: refDate,
+      currentWeight: null,
+      targetWeight: parsedTarget,
+      deltaWeight: null,
+      absRemaining: null,
+      ratePerWeek: null,
+      remainingWeeks: null,
+      remainingDays: null,
+      projectedDate: null,
+      uncertainty: null,
+      trend: null
+    };
+  }
+
+  const deltaWeight = currentWeight - parsedTarget;
+  const absRemaining = Math.abs(deltaWeight);
+  const goalDirection = deltaWeight > 0 ? 'lose' : 'gain';
+
+  if (absRemaining <= 0.05) {
+    return {
+      status: 'at_goal',
+      reason: 'Current weight is at your configured target weight.',
+      unit,
+      windowDays,
+      referenceDate: refDate,
+      currentWeight,
+      targetWeight: parsedTarget,
+      deltaWeight: 0,
+      absRemaining: 0,
+      goalDirection: 'at_goal',
+      ratePerWeek: null,
+      remainingWeeks: 0,
+      remainingDays: 0,
+      projectedDate: refDate,
+      uncertainty: null,
+      trend: calculateWeightTrend(weightHistory, { windowDays, minObservations, referenceDate: refDate })
+    };
+  }
+
+  const windowObs = getWeightObservations(weightHistory, windowDays, refDate);
+  const trend = calculateWeightTrend(weightHistory, {
+    windowDays,
+    minObservations,
+    referenceDate: refDate
+  });
+
+  if (!trend) {
+    return {
+      status: 'insufficient_data',
+      reason: `Need at least ${minObservations} weight observations across distinct dates in the ${windowDays}-day window (currently ${windowObs.length}).`,
+      unit,
+      windowDays,
+      referenceDate: refDate,
+      currentWeight,
+      targetWeight: parsedTarget,
+      deltaWeight,
+      absRemaining,
+      goalDirection,
+      observationCount: windowObs.length,
+      ratePerWeek: null,
+      remainingWeeks: null,
+      remainingDays: null,
+      projectedDate: null,
+      uncertainty: null,
+      trend: null
+    };
+  }
+
+  const ratePerWeek = trend.ratePerWeek;
+  const RATE_EPS = 1e-4;
+
+  if (Math.abs(ratePerWeek) <= RATE_EPS) {
+    return {
+      status: 'zero_trend',
+      reason: `Estimated ${windowDays}-day trend is approximately zero (0.00 ${unit}/wk); cannot project a finite completion date.`,
+      unit,
+      windowDays,
+      referenceDate: refDate,
+      currentWeight,
+      targetWeight: parsedTarget,
+      deltaWeight,
+      absRemaining,
+      goalDirection,
+      observationCount: trend.observationCount,
+      ratePerWeek,
+      remainingWeeks: null,
+      remainingDays: null,
+      projectedDate: null,
+      uncertainty: null,
+      trend
+    };
+  }
+
+  const movingTowardTarget = goalDirection === 'lose'
+    ? ratePerWeek < -RATE_EPS
+    : ratePerWeek > RATE_EPS;
+
+  if (!movingTowardTarget) {
+    const dirSign = ratePerWeek > 0 ? '+' : '−';
+    return {
+      status: 'moving_away',
+      reason: `Estimated ${windowDays}-day trend (${dirSign}${Math.abs(ratePerWeek).toFixed(2)} ${unit}/wk) is moving away from your ${parsedTarget.toFixed(1)} ${unit} target; cannot project a finite completion date.`,
+      unit,
+      windowDays,
+      referenceDate: refDate,
+      currentWeight,
+      targetWeight: parsedTarget,
+      deltaWeight,
+      absRemaining,
+      goalDirection,
+      observationCount: trend.observationCount,
+      ratePerWeek,
+      remainingWeeks: null,
+      remainingDays: null,
+      projectedDate: null,
+      uncertainty: null,
+      trend
+    };
+  }
+
+  const remainingWeeks = absRemaining / Math.abs(ratePerWeek);
+  const remainingDays = remainingWeeks * 7;
+  const projectedDate = addLocalCalendarDays(refDate, remainingDays);
+
+  // Translate regression 95% CI into projected duration/date uncertainty
+  const ci = trend.confidenceInterval95;
+  let uncertainty = null;
+  if (ci && typeof ci.lower === 'number' && typeof ci.upper === 'number') {
+    const bothToward = goalDirection === 'lose'
+      ? (ci.lower < -RATE_EPS && ci.upper < -RATE_EPS)
+      : (ci.lower > RATE_EPS && ci.upper > RATE_EPS);
+
+    const fastRate = goalDirection === 'lose'
+      ? (ci.lower < -RATE_EPS ? Math.abs(ci.lower) : null)
+      : (ci.upper > RATE_EPS ? Math.abs(ci.upper) : null);
+    const slowRate = bothToward
+      ? (goalDirection === 'lose' ? Math.abs(ci.upper) : Math.abs(ci.lower))
+      : null;
+
+    const minWeeks = fastRate !== null ? absRemaining / fastRate : null;
+    const maxWeeks = slowRate !== null ? absRemaining / slowRate : null;
+    const minDays = minWeeks !== null ? minWeeks * 7 : null;
+    const maxDays = maxWeeks !== null ? maxWeeks * 7 : null;
+
+    uncertainty = {
+      bounded: bothToward,
+      ciRateLower: ci.lower,
+      ciRateUpper: ci.upper,
+      minWeeks,
+      maxWeeks,
+      minDays,
+      maxDays,
+      earliestDate: minDays !== null ? addLocalCalendarDays(refDate, minDays) : null,
+      latestDate: maxDays !== null ? addLocalCalendarDays(refDate, maxDays) : null,
+      note: bothToward
+        ? 'Range reflects 95% HAC confidence bounds on the linear trend rate, assuming constant continuation.'
+        : '95% confidence interval includes zero or trend reversal; slower completion bound is unbounded.'
+    };
+  }
+
+  return {
+    status: 'forecast',
+    reason: null,
+    unit,
+    windowDays,
+    referenceDate: refDate,
+    currentWeight,
+    targetWeight: parsedTarget,
+    deltaWeight,
+    absRemaining,
+    goalDirection,
+    observationCount: trend.observationCount,
+    isSmallSample: trend.isSmallSample,
+    ratePerWeek,
+    remainingWeeks,
+    remainingDays,
+    projectedDate,
+    uncertainty,
+    trend
+  };
+}
+
+/**
+ * Generates a plain-language conclusion from 14-day and 30-day weight trends.
+ * Direction is only stated when a 95% confidence interval strictly excludes zero;
+ * otherwise states that there is no clear trend.
+ */
+export function summarizeWeightConclusion(trend14, trend30, unit = 'lb') {
+  const RATE_EPS = 1e-4;
+  const fmtSigned = (v) => {
+    const clean = Math.abs(v) < 0.0005 ? 0 : v;
+    const sign = clean > 0.001 ? '+' : clean < -0.001 ? '−' : '';
+    return `${sign}${Math.abs(clean).toFixed(2)}`;
+  };
+  const fmtRate = (v) => `${fmtSigned(v)} ${unit}/wk`;
+  const fmtCi = (ci) => `${fmtSigned(ci.lower)} to ${fmtSigned(ci.upper)} ${unit}/wk`;
+
+  const classify = (t) => {
+    const ci = t?.confidenceInterval95;
+    if (!t || !ci || typeof ci.lower !== 'number' || typeof ci.upper !== 'number' ||
+        !Number.isFinite(ci.lower) || !Number.isFinite(ci.upper)) {
+      return 'unavailable';
+    }
+    if (ci.upper < -RATE_EPS) return 'losing';
+    if (ci.lower > RATE_EPS) return 'gaining';
+    return 'unclear';
+  };
+
+  const c14 = classify(trend14);
+  const c30 = classify(trend30);
+  const fluidNote = 'Short-term scale changes may include water and glycogen shifts rather than tissue change alone.';
+
+  if (c14 === 'unavailable' && c30 === 'unavailable') {
+    return {
+      direction: 'insufficient',
+      headline: 'Not enough recent weight data for a trend conclusion.',
+      summary: 'Record at least 3 weight entries over a 14- or 30-day window to estimate weekly change and confidence intervals.',
+      fluidNote,
+      classification14: c14,
+      classification30: c30
+    };
+  }
+
+  let direction = 'none';
+  let headline = 'No clear weight trend.';
+  let summary = '';
+
+  const s14 = c14 !== 'unavailable'
+    ? `14-day rate is ${fmtRate(trend14.ratePerWeek)} (95% CI ${fmtCi(trend14.confidenceInterval95)})`
+    : null;
+  const s30 = c30 !== 'unavailable'
+    ? `30-day rate is ${fmtRate(trend30.ratePerWeek)} (95% CI ${fmtCi(trend30.confidenceInterval95)})`
+    : null;
+
+  if (c14 === 'losing' && (c30 === 'losing' || c30 === 'unavailable')) {
+    direction = 'losing';
+    headline = c30 === 'losing' ? 'Weight is trending down across 14 and 30 days.' : 'Weight is trending down over 14 days.';
+    summary = c30 === 'losing'
+      ? `Both intervals exclude zero: the ${s14}, and the ${s30}.`
+      : `The 95% interval excludes zero: the ${s14}.`;
+  } else if (c14 === 'gaining' && (c30 === 'gaining' || c30 === 'unavailable')) {
+    direction = 'gaining';
+    headline = c30 === 'gaining' ? 'Weight is trending up across 14 and 30 days.' : 'Weight is trending up over 14 days.';
+    summary = c30 === 'gaining'
+      ? `Both intervals exclude zero: the ${s14}, and the ${s30}.`
+      : `The 95% interval excludes zero: the ${s14}.`;
+  } else if (c14 === 'unclear' && (c30 === 'unclear' || c30 === 'unavailable')) {
+    direction = 'none';
+    headline = 'No clear weight trend.';
+    summary = c30 === 'unclear'
+      ? `Both the 14-day and 30-day 95% intervals include zero (${s14}; ${s30}), so there is no clear trend.`
+      : `The ${s14}, which includes zero, so there is no clear trend.`;
+  } else if (c14 === 'losing' && c30 === 'unclear') {
+    direction = 'losing_14d';
+    headline = '14-day trend is downward, while the 30-day window shows no clear trend.';
+    summary = `Over 14 days the interval excludes zero (${s14}), while over 30 days the interval includes zero (${s30}).`;
+  } else if (c14 === 'gaining' && c30 === 'unclear') {
+    direction = 'gaining_14d';
+    headline = '14-day trend is upward, while the 30-day window shows no clear trend.';
+    summary = `Over 14 days the interval excludes zero (${s14}), while over 30 days the interval includes zero (${s30}).`;
+  } else if (c14 === 'unclear' && (c30 === 'losing' || c30 === 'gaining')) {
+    direction = c30 === 'losing' ? 'none_14d_losing_30d' : 'none_14d_gaining_30d';
+    const dirWord = c30 === 'losing' ? 'downward' : 'upward';
+    headline = `No clear 14-day trend; 30-day trend is ${dirWord}.`;
+    summary = `The ${s14}, whose 95% interval includes zero (no clear short-term trend), whereas the ${s30}, whose 95% interval excludes zero.`;
+  } else if (c14 !== 'unavailable' && c30 !== 'unavailable') {
+    direction = 'mixed';
+    headline = 'No consistent direction across 14- and 30-day windows.';
+    const d14 = c14 === 'losing' ? 'downward' : 'upward';
+    const d30 = c30 === 'losing' ? 'downward' : 'upward';
+    summary = `The 14-day window points ${d14} (${s14}), while the 30-day window points ${d30} (${s30}).`;
+  } else {
+    // Only 30-day window has >= 3 points
+    if (c30 === 'losing') {
+      direction = 'losing';
+      headline = 'Weight is trending down over 30 days.';
+      summary = `The ${s30}, with the 95% interval entirely below zero.`;
+    } else if (c30 === 'gaining') {
+      direction = 'gaining';
+      headline = 'Weight is trending up over 30 days.';
+      summary = `The ${s30}, with the 95% interval entirely above zero.`;
+    } else {
+      direction = 'none';
+      headline = 'No clear 30-day weight trend.';
+      summary = `The ${s30}, which includes zero, so there is no clear trend.`;
+    }
+  }
+
+  return {
+    direction,
+    headline,
+    summary,
+    fluidNote,
+    classification14: c14,
+    classification30: c30
   };
 }
 

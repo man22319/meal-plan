@@ -52,13 +52,13 @@
 }
 
 .partial-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
   font-size: 0.58rem;
   font-weight: 500;
-  letter-spacing: 0.8px;
-  color: #e6c07b;
-  background: rgba(230, 192, 123, 0.12);
-  border: 1px solid rgba(230, 192, 123, 0.28);
+  letter-spacing: 0.05em;
+  color: var(--status-warning);
+  background: var(--status-warning-bg);
+  border: 1px solid var(--status-warning-border);
   padding: 2px 6px;
   border-radius: 3px;
   text-transform: uppercase;
@@ -110,20 +110,21 @@
 }
 
 .result-meal-name {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-weight: 700;
-  font-size: 1.05rem;
-  letter-spacing: 2px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-weight: 600;
+  font-size: 0.96rem;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--white);
 }
 
 .result-meal-pct {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.75rem;
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.74rem;
   font-weight: 500;
   color: var(--silver);
-  letter-spacing: 1px;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Visually dominant calorie readout */
@@ -137,10 +138,11 @@
 }
 
 .result-cal-actual {
-  font-family: 'Barlow Condensed', sans-serif;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
   font-weight: 600;
-  font-size: 1.35rem;
-  letter-spacing: 1px;
+  font-size: 1.28rem;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
   color: var(--white);
   line-height: 1;
 }
@@ -356,82 +358,208 @@
   border-radius: 12px;
   padding: 14px 16px;
   margin-bottom: 10px;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   box-shadow:
     0 8px 32px rgba(0, 0, 0, 0.35),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .summary-title {
-  font-family: 'Barlow Condensed', sans-serif;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-weight: 700;
-  font-size: 0.75rem;
-  letter-spacing: 3px;
+  font-size: 0.92rem;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--dim);
-  margin-bottom: 8px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--border);
+  color: var(--white);
+  margin-bottom: 0;
 }
 
-.consolidated-summary-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.summary-table-wrap {
+  width: 100%;
+  overflow-x: visible;
+  margin-top: 8px;
 }
 
-.consolidated-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  padding: 5px 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+.daily-summary-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-variant-numeric: tabular-nums;
 }
 
-.consolidated-row:last-child {
+.daily-summary-table thead th {
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 0 4px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.daily-summary-table tbody th,
+.daily-summary-table tbody td {
+  padding: 8px 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  vertical-align: middle;
+}
+
+.daily-summary-table tbody tr:last-child th,
+.daily-summary-table tbody tr:last-child td {
   border-bottom: none;
 }
 
-.macro-name {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.65rem;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  color: var(--dim);
-  min-width: 55px;
+.summary-col-metric {
+  text-align: left;
+  width: 28%;
+  font-weight: 500;
 }
 
-.macro-values {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.78rem;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
-.macro-actual {
+.summary-metric-name {
+  display: inline;
+  font-size: 0.82rem;
+  font-weight: 600;
   color: var(--white);
-  font-weight: 500;
 }
 
-.macro-target,
-.macro-slash {
-  color: var(--dim);
+.summary-metric-unit {
+  display: inline-block;
+  margin-left: 3px;
+  font-size: 0.68rem;
+  font-weight: 400;
+  color: var(--muted);
 }
 
-.macro-dev {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.74rem;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
+.summary-col-num {
   text-align: right;
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.macro-dev-pct {
-  font-size: 0.62rem;
-  opacity: 0.85;
+.summary-col-muted {
+  color: var(--silver);
+  font-weight: 400;
+}
+
+.summary-col-total {
+  color: var(--white);
+  font-weight: 700;
+}
+
+.summary-col-target {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+@media (max-width: 390px) {
+  .summary-card {
+    padding: 12px;
+  }
+  .daily-summary-table thead th {
+    font-size: 0.62rem;
+    padding: 0 2px 6px;
+  }
+  .daily-summary-table tbody th,
+  .daily-summary-table tbody td {
+    padding: 7px 2px;
+  }
+  .summary-col-metric {
+    width: 30%;
+  }
+  .summary-metric-name {
+    font-size: 0.76rem;
+  }
+  .summary-metric-unit {
+    display: block;
+    margin-left: 0;
+    font-size: 0.62rem;
+  }
+  .summary-col-num {
+    font-size: 0.78rem;
+  }
+}
+
+.summary-cal-diff-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 6px;
+}
+
+.summary-cal-diff-lbl {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--silver);
+}
+
+.summary-cal-diff-val {
+  font-size: 0.84rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-micros-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.summary-micros-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.summary-micros-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.summary-micro-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.summary-micro-name {
+  font-size: 0.8rem;
+  color: var(--silver);
+}
+
+.summary-micro-right {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.summary-micro-val {
+  font-size: 0.84rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--white);
+}
+
+.summary-micro-tag {
+  font-size: 0.7rem;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  padding: 1px 6px;
 }
 
 /* ── Deviation colors: any error/deviation is red, zero is neutral dim ── */
@@ -442,17 +570,16 @@
 }
 
 .deviation-zero {
-  color: var(--dim);
+  color: var(--silver);
 }
 
 /* ── Approximate notice ── */
 .approx-notice {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.6rem;
-  color: var(--dim);
-  letter-spacing: 0.5px;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 0.76rem;
+  color: var(--silver);
   text-align: center;
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
 /* ── Actual Portion Modal Backdrop ── */
@@ -497,8 +624,15 @@
 }
 
 @keyframes modalPop {
-  0% { transform: scale(0.95); opacity: 0; }
-  100% { transform: scale(1); opacity: 1; }
+  0% {
+    transform: scale(0.95);
+    opacity: 0;
+  }
+
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
 }
 
 .modal-header {
@@ -523,10 +657,10 @@
 }
 
 .modal-ingredient-name {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-weight: 700;
-  font-size: 1.25rem;
-  letter-spacing: 1px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-weight: 600;
+  font-size: 1.1rem;
+  letter-spacing: 0.03em;
   text-transform: uppercase;
   color: var(--white);
 }
@@ -649,31 +783,44 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 8px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
 }
 
 .snapshot-status-badge {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.62rem;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  font-weight: 500;
   color: var(--silver);
   background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   padding: 2px 8px;
   border-radius: 4px;
-  text-transform: uppercase;
 }
 
 .summary-actions {
   margin-top: 12px;
   display: flex;
-  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.summary-actions .btn {
+  flex: 1 1 150px;
 }
 
 .btn-snapshot {
   background: rgba(255, 255, 255, 0.08);
   color: var(--white);
   border: 1px solid rgba(255, 255, 255, 0.2);
-  width: 100%;
 }
 
 .btn-snapshot:hover {
@@ -685,7 +832,6 @@
   background: rgba(255, 255, 255, 0.06);
   color: var(--silver);
   border: 1px solid rgba(255, 255, 255, 0.18);
-  width: 100%;
 }
 
 .btn-update-snapshot:hover {
@@ -755,11 +901,11 @@
   width: auto;
   min-width: 100px;
   height: 44px;
-  padding: 0 20px;
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 1rem;
-  font-weight: 800;
-  letter-spacing: 1.5px;
+  padding: 0 18px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.88rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
   border-radius: 8px;
   display: inline-flex;
   align-items: center;
@@ -803,6 +949,7 @@
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: 8px;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
 .stat-card {
@@ -818,25 +965,25 @@
 }
 
 .stat-label {
-  font-family: 'Barlow Condensed', sans-serif;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 1.5px;
-  color: var(--dim);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--muted);
   text-transform: uppercase;
 }
 
 .stat-value {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 1.15rem;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 1.2rem;
   font-weight: 600;
   color: var(--white);
   font-variant-numeric: tabular-nums;
 }
 
 .stat-unit {
-  font-size: 0.75rem;
-  color: var(--dim);
+  font-size: 0.78rem;
+  color: var(--muted);
   font-weight: 400;
 }
 
@@ -878,11 +1025,11 @@
 }
 
 .hac-title {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.76rem;
-  font-weight: 700;
-  letter-spacing: 1.5px;
-  color: var(--dim);
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--muted);
   text-transform: uppercase;
 }
 
@@ -909,11 +1056,11 @@
 .hac-table-header {
   display: grid;
   grid-template-columns: 1.1fr 1.2fr 1.2fr;
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 1.2px;
-  color: var(--dim);
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--muted);
   text-transform: uppercase;
   padding: 0 10px 4px 10px;
 }
@@ -935,11 +1082,11 @@
 }
 
 .hac-horizon-name {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.85rem;
-  font-weight: 700;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.82rem;
+  font-weight: 600;
   color: var(--white);
-  letter-spacing: 0.5px;
+  letter-spacing: 0.02em;
 }
 
 .hac-lag-tag {
@@ -988,11 +1135,11 @@
 }
 
 .hac-empty-title {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.76rem;
-  font-weight: 700;
-  letter-spacing: 1.2px;
-  color: var(--dim);
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--muted);
   text-transform: uppercase;
 }
 
@@ -1084,62 +1231,513 @@
 }
 
 .hac-horizon-title {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  font-size: 0.78rem;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 0.82rem;
   font-weight: 600;
-  color: #e5e7eb;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  color: var(--white);
+  white-space: normal;
+  line-height: 1.25;
 }
 
 .hac-horizon-slope {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 1.05rem;
-  font-weight: 600;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 1.12rem;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: #ffffff;
+  color: var(--white);
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .hac-horizon-slope .stat-unit {
-  font-size: 0.72rem;
+  font-size: 0.74rem;
   font-weight: 400;
-  color: var(--dim);
+  color: var(--muted);
   margin-left: 2px;
 }
 
 .hac-horizon-substats {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 14px;
+  gap: 6px 14px;
   padding-top: 6px;
-  border-top: 1px solid rgba(255, 255, 255, 0.04);
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .hac-horizon-subitem {
   display: flex;
   align-items: baseline;
-  gap: 4px;
-  white-space: nowrap;
+  gap: 5px;
 }
 
 .subitem-label {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  font-size: 0.68rem;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 0.72rem;
   font-weight: 500;
-  color: var(--dim);
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
+  color: var(--muted);
 }
 
 .subitem-val {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.75rem;
-  font-weight: 500;
-  color: #e5e7eb;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--white);
   font-variant-numeric: tabular-nums;
+}
+
+/* ── Weight Conclusion, Rates, Details & Descriptive Stats (Section 12.5 / Feature 3 & 4) ── */
+.weight-conclusion-box {
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.weight-conclusion-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--silver);
+}
+
+.weight-conclusion-headline {
+  font-size: 1.02rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--white);
+}
+
+.weight-conclusion-summary {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--silver);
+  font-variant-numeric: tabular-nums;
+}
+
+.hac-rates-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 520px) {
+  .hac-rates-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.hac-rate-ci-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.hac-ci-label {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.hac-ci-val {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--silver);
+}
+
+.hac-rate-status {
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  align-self: flex-start;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--silver);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.hac-rate-status.is-losing {
+  color: var(--status-success);
+  border-color: var(--status-success-border);
+}
+
+.hac-rate-status.is-gaining {
+  color: var(--status-error);
+  border-color: var(--status-error-border);
+}
+
+.hac-rate-meta {
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.hac-details-section {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 8px;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.hac-details-toggle {
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--silver);
+  padding: 4px 2px;
+  user-select: none;
+}
+
+.hac-details-toggle:hover {
+  color: var(--white);
+}
+
+.hac-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.hac-detail-tech-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .hac-detail-tech-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.hac-detail-tech-card {
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hac-detail-tech-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--silver);
+}
+
+.hac-footnote {
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+/* Weight Descriptive Cards & Meta Strip */
+.weight-meta-strip {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 8px;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.weight-meta-pill {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.weight-meta-pill strong {
+  color: var(--silver);
+  font-weight: 600;
+}
+
+.weight-descriptive-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.weight-desc-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.weight-desc-grid .weight-desc-card:last-child {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 680px) {
+  .weight-desc-grid {
+    grid-template-columns: 1fr;
+  }
+  .weight-desc-grid .weight-desc-card:last-child {
+    grid-column: auto;
+  }
+}
+
+.weight-desc-card {
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.weight-desc-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.weight-desc-note {
+  display: inline-flex;
+  gap: 8px;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.weight-desc-empty {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.weight-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.weight-kv-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+.weight-kv-lbl {
+  font-size: 0.78rem;
+  color: var(--silver);
+  min-width: 0;
+}
+
+.weight-kv-val {
+  font-size: 0.84rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--white);
+  text-align: right;
+  overflow-wrap: break-word;
+}
+
+.weight-weekly-table {
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.weight-weekly-more {
+  margin-top: 6px;
+  font-size: 0.76rem;
+  color: var(--silver);
+}
+
+.weight-weekly-more summary {
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+/* Time to Goal Styles */
+.weight-goal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.weight-goal-input-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.weight-goal-input-row .btn {
+  width: auto;
+  flex: 1 1 110px;
+}
+
+.weight-goal-input-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--silver);
+  margin-right: auto;
+}
+
+.weight-goal-error {
+  font-size: 0.76rem;
+  color: var(--status-error);
+  background: var(--status-error-bg);
+  border: 1px solid var(--status-error-border);
+  border-radius: 6px;
+  padding: 6px 9px;
+}
+
+.weight-goal-forecast {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.weight-goal-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 540px) {
+  .weight-goal-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.weight-goal-stat {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.weight-goal-lbl {
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.weight-goal-val {
+  font-size: 0.92rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--white);
+}
+
+.weight-goal-central {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+@media (max-width: 480px) {
+  .weight-goal-central {
+    grid-template-columns: 1fr;
+  }
+}
+
+.weight-goal-primary-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.weight-goal-big-val,
+.weight-goal-date-val {
+  font-size: 1.06rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--white);
+}
+
+.weight-goal-sub-days {
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--silver);
+}
+
+.weight-goal-uncertainty {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.weight-goal-unc-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--silver);
+}
+
+.weight-goal-unc-val {
+  font-size: 0.84rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--white);
+}
+
+.weight-goal-unc-note,
+.weight-goal-disclaimer {
+  font-size: 0.74rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.weight-goal-status {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  padding: 9px 11px;
+}
+
+.weight-goal-status-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--white);
+  margin-bottom: 3px;
+}
+
+.weight-goal-status-desc {
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--silver);
 }
 
 .hac-subitem-spec {
@@ -1183,12 +1781,12 @@
 }
 
 .hac-sens-table th {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
   font-size: 0.64rem;
   font-weight: 600;
-  color: var(--dim);
+  color: var(--muted);
   text-transform: uppercase;
-  letter-spacing: 0.3px;
+  letter-spacing: 0.04em;
   padding: 4px 6px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   white-space: nowrap;
@@ -1203,20 +1801,20 @@
 .sens-th-horizon,
 .sens-td-horizon {
   text-align: left;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
   font-size: 0.72rem;
   font-weight: 500;
-  color: #d1d5db;
+  color: var(--silver);
 }
 
 .sens-th-num,
 .sens-td-num {
   text-align: right;
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.75rem;
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.74rem;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-  color: #ffffff;
+  color: var(--white);
 }
 
 .hac-influential-note {
@@ -1249,10 +1847,10 @@
 }
 
 .heuristic-tag {
-  color: var(--dim);
-  font-family: 'Barlow Condensed', sans-serif;
-  font-weight: 700;
-  letter-spacing: 0.8px;
+  color: var(--muted);
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-weight: 600;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   font-size: 0.68rem;
 }
@@ -1327,11 +1925,11 @@
 }
 
 .nutrition-hero-label {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 1.5px;
-  color: var(--dim);
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.70rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--muted);
   text-transform: uppercase;
 }
 
@@ -1499,11 +2097,11 @@
 }
 
 .substat-label {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.65rem;
-  font-weight: 700;
-  letter-spacing: 1px;
-  color: var(--dim);
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.64rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
   text-transform: uppercase;
 }
 
@@ -1576,11 +2174,11 @@
 }
 
 .nutrition-breakdown-title {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 1.5px;
-  color: var(--dim);
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.70rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--muted);
   text-transform: uppercase;
 }
 
@@ -1623,12 +2221,15 @@
     grid-template-columns: repeat(2, 1fr);
     gap: 6px;
   }
+
   .nutrition-macro-card {
     padding: 8px 6px;
   }
+
   .nutrition-macro-card .stat-value {
     font-size: 0.95rem;
   }
+
   .nutrition-hero-val {
     font-size: 1.5rem;
   }
@@ -1663,19 +2264,21 @@
 
 .history-table th {
   background: rgba(255, 255, 255, 0.03);
-  color: var(--dim);
+  color: var(--muted);
   font-size: 0.62rem;
-  letter-spacing: 1px;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
-  padding: 10px 10px;
+  padding: 9px 10px;
   font-weight: 600;
+  white-space: nowrap;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .history-table td {
-  padding: 10px 10px;
+  padding: 9px 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.04);
   color: var(--silver);
+  white-space: nowrap;
 }
 
 .history-table tbody tr:hover {
@@ -1771,18 +2374,131 @@
 }
 
 @keyframes hint-fade-in {
-  from { opacity: 0; transform: translateY(-4px); }
-  to   { opacity: 1; transform: translateY(0); }
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .snapshot-inline-hint--warn {
-  color: rgba(255, 210, 100, 0.90);
-  background: rgba(255, 180, 0, 0.08);
-  border-color: rgba(255, 180, 0, 0.20);
+  color: var(--status-warning);
+  background: var(--status-warning-bg);
+  border-color: var(--status-warning-border);
 }
 
 .snapshot-inline-hint--error {
-  color: var(--red-text);
-  background: var(--red);
-  border-color: rgba(200, 60, 50, 0.30);
+  color: var(--status-error);
+  background: var(--status-error-bg);
+  border-color: var(--status-error-border);
+}
+
+/* ── Late Snapshot Panel & Badge ── */
+.summary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.late-snapshot-panel {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.late-snapshot-panel.hidden {
+  display: none;
+}
+
+.late-snapshot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.late-snapshot-label {
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--silver);
+}
+
+.late-snapshot-date-input {
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.76rem;
+  color: var(--white);
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--border-hi);
+  border-radius: 6px;
+  padding: 5px 8px;
+  color-scheme: dark;
+}
+
+.late-snapshot-warning {
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.68rem;
+  line-height: 1.4;
+  color: var(--status-warning);
+  background: var(--status-warning-bg);
+  border: 1px solid var(--status-warning-border);
+  border-radius: 6px;
+  padding: 6px 9px;
+}
+
+.late-snapshot-overwrite-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.76rem;
+  color: var(--silver);
+  cursor: pointer;
+}
+
+.late-snapshot-error {
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.68rem;
+  color: var(--status-error);
+  background: var(--status-error-bg);
+  border: 1px solid var(--status-error-border);
+  border-radius: 6px;
+  padding: 6px 9px;
+}
+
+.late-snapshot-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.late-snapshot-actions .btn {
+  width: auto;
+  flex: 1 1 140px;
+}
+
+.late-snapshot-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 0.54rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--status-warning);
+  background: var(--status-warning-bg);
+  border: 1px solid var(--status-warning-border);
+  vertical-align: middle;
 }

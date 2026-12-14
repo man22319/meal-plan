@@ -107,14 +107,25 @@
   flex-wrap: wrap;
 }
 
+.custom-food-macros {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
 .custom-food-micros {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
   font-size: 0.72rem;
   color: var(--muted);
 }
 
-.custom-food-macros .cf-sep,
-.custom-food-micros .cf-sep {
-  color: var(--dim);
+.cf-stat-item {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .custom-food-entry-bottom {
@@ -134,7 +145,7 @@
 }
 
 .custom-food-confidence-badge.has-estimated {
-  color: #e5a93c;
+  color: var(--status-warning);
 }
 
 .custom-food-entry-actions {
@@ -143,7 +154,7 @@
 }
 
 .btn-cf-action {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
   font-size: 0.68rem;
   background: transparent;
   border: 1px solid var(--border);
@@ -155,20 +166,20 @@
 }
 
 .btn-cf-action:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.08);
   color: var(--white);
   border-color: var(--border-hi);
 }
 
 .btn-cf-remove:hover {
-  color: var(--red-text);
-  border-color: rgba(220, 80, 70, 0.4);
-  background: rgba(200, 60, 50, 0.12);
+  color: var(--status-error);
+  border-color: var(--status-error-border);
+  background: var(--status-error-bg);
 }
 
 /* ── Custom Food Totals Row ── */
 .custom-foods-totals-container {
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.03);
   border: 1px dashed var(--border);
   border-radius: 6px;
   padding: 8px 12px;
@@ -176,27 +187,38 @@
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 
 .cf-totals-label {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.85rem;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.78rem;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.06em;
   color: var(--silver);
 }
 
 .cf-totals-values {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.78rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
   color: var(--white);
+}
+
+.cf-total-pill {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
 }
 
 /* ── Inline Add/Edit Form ── */
 .custom-food-form-wrap {
-  background: rgba(20, 20, 24, 0.95);
+  background: var(--bg2);
   border: 1px solid var(--border-hi);
   border-radius: 8px;
   padding: 14px;
@@ -207,12 +229,42 @@
 }
 
 .cf-form-title {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-weight: 700;
-  font-size: 0.95rem;
-  letter-spacing: 1px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-weight: 600;
+  font-size: 0.88rem;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--white);
+}
+
+.cf-mode-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px;
+}
+
+.cf-mode-btn {
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.68rem;
+  padding: 6px 8px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  text-align: center;
+}
+
+.cf-mode-btn.active {
+  background: rgba(255, 255, 255, 0.10);
+  color: var(--white);
+  border-color: var(--border-hi);
+  font-weight: 500;
 }
 
 .cf-form-helper {
@@ -324,7 +376,7 @@
 }
 
 .cf-conf-btn.active.est {
-  color: #e5a93c;
+  color: var(--status-warning);
 }
 
 .cf-range-row {
@@ -363,21 +415,21 @@
 
 .cf-input-range:focus {
   outline: none;
-  border-color: rgba(229, 169, 60, 0.6);
-  background: rgba(229, 169, 60, 0.05);
+  border-color: var(--border-hi);
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .cf-range-sep {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
   font-size: 0.65rem;
   color: var(--dim);
 }
 
 .cf-form-error-msg {
-  background: rgba(220, 53, 69, 0.15);
-  border: 1px solid rgba(220, 53, 69, 0.4);
-  color: #ff6b6b;
-  font-family: 'IBM Plex Mono', monospace;
+  background: var(--status-error-bg);
+  border: 1px solid var(--status-error-border);
+  color: var(--status-error);
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
   font-size: 0.70rem;
   padding: 6px 8px;
   border-radius: 4px;
@@ -390,6 +442,12 @@
   justify-content: flex-end;
   gap: 8px;
   margin-top: 6px;
+}
+
+.custom-food-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .custom-food-add-trigger {
@@ -426,13 +484,13 @@
 }
 
 .custom-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
   font-size: 0.58rem;
   font-weight: 500;
-  letter-spacing: 0.8px;
-  color: #e5a93c;
-  background: rgba(229, 169, 60, 0.12);
-  border: 1px solid rgba(229, 169, 60, 0.25);
+  letter-spacing: 0.05em;
+  color: var(--silver);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-hi);
   padding: 2px 6px;
   border-radius: 3px;
   text-transform: uppercase;
@@ -440,8 +498,9 @@
 
 /* ── Plan Adjustment Warning Banner ── */
 .plan-adjustment-card {
-  background: rgba(200, 60, 50, 0.12);
-  border: 1px solid rgba(220, 80, 70, 0.4);
+  background: var(--bg2);
+  border: 1px solid var(--status-error-border);
+  border-left: 3px solid var(--status-error);
   border-radius: 8px;
   padding: 12px 14px;
   margin-bottom: 12px;
@@ -451,12 +510,12 @@
 }
 
 .plan-adjustment-title {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.95rem;
-  font-weight: 700;
-  letter-spacing: 0.8px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--red-text);
+  color: var(--status-error);
 }
 
 .plan-adjustment-body {
@@ -472,58 +531,9 @@
   color: var(--muted);
 }
 
-/* ── Daily Summary Breakdown Table/Grid ── */
-.summary-breakdown-box {
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 6px;
-  padding: 10px 12px;
-  margin-bottom: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.summary-breakdown-row {
-  display: grid;
-  grid-template-columns: 130px 1fr;
-  align-items: baseline;
-  column-gap: 10px;
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.75rem;
-  color: var(--silver);
-}
-
-.summary-breakdown-row > span:last-child {
-  text-align: right;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.summary-breakdown-row.is-total {
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  padding-top: 7px;
-  margin-top: 1px;
-  font-weight: 600;
-  color: var(--white);
-}
-
-.summary-breakdown-lbl {
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.summary-breakdown-row.is-total .summary-breakdown-lbl {
-  color: var(--silver);
-}
-
 @media (max-width: 480px) {
-  .cf-macros-grid {
+  .cf-macros-grid,
+  .cf-micros-grid {
     grid-template-columns: repeat(2, 1fr);
   }
 
@@ -534,22 +544,16 @@
 
 /* ── Remove All Button ── */
 .btn-cf-remove-all {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.72rem;
-  letter-spacing: 0.02em;
+  width: 100%;
   background: transparent;
-  border: 1px solid rgba(220, 80, 70, 0.35);
-  color: var(--red-text, #e05555);
-  padding: 5px 12px;
-  border-radius: 4px;
-  cursor: pointer;
-  transition: all 0.15s ease;
+  border: 1px solid var(--status-error-border);
+  color: var(--status-error);
 }
 
-.btn-cf-remove-all:hover {
-  background: rgba(200, 60, 50, 0.15);
-  border-color: rgba(220, 80, 70, 0.65);
-  color: #ff6b6b;
+.btn-cf-remove-all:hover:not(:disabled) {
+  background: var(--status-error-bg);
+  border-color: var(--status-error);
+  color: var(--status-error);
 }
 
 /* ══════════════════════════════════════════
@@ -658,7 +662,7 @@
 }
 
 .measured-food-inputs input:focus {
-  border-color: var(--accent, #3b82f6);
+  border-color: var(--border-hi, rgba(255, 255, 255, 0.20));
   outline: none;
 }
 
@@ -669,6 +673,22 @@
 
 .amount-unit-row input[type="number"] {
   flex: 1;
+}
+
+.amount-unit-row .unit-badge {
+  min-width: 76px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.82rem;
+  color: var(--silver, #d1d1d6);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: 6px;
+  padding: 0 8px;
+  user-select: none;
+  white-space: nowrap;
 }
 
 .amount-unit-row select.unit-select {
@@ -720,33 +740,40 @@
 
 .preview-nutrition-grid {
   display: flex;
-  gap: 10px;
   flex-wrap: wrap;
+  gap: 6px 12px;
   align-items: center;
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.8rem;
-  color: var(--white, #f0f4f8);
-  background: rgba(0, 0, 0, 0.2);
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--white);
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--border);
   padding: 8px 10px;
   border-radius: 6px;
+}
+
+.preview-stat-item {
+  white-space: nowrap;
+}
+
+.preview-sub-unit {
+  color: var(--muted);
+  font-size: 0.7rem;
 }
 
 .preview-nutrition-grid span.p-val {
   font-weight: 600;
 }
 
-.preview-nutrition-grid span.p-sep {
-  color: var(--muted, #6c7885);
-}
-
 .measured-food-error {
-  background: rgba(239, 68, 68, 0.08);
-  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: var(--status-error-bg);
+  border: 1px solid var(--status-error-border);
   border-radius: 6px;
   padding: 8px 12px;
-  font-family: 'Barlow', sans-serif;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
   font-size: 0.82rem;
-  color: #fca5a5;
+  color: var(--status-error);
   animation: fadeIn 0.15s ease;
 }
 

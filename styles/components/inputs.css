@@ -380,7 +380,7 @@ label {
 }
 
 .del-btn:active {
-  background: rgba(200, 30, 30, 0.08);
+  background: var(--status-error-bg);
 }
 
 .ing-grid {
@@ -548,6 +548,32 @@ label {
   letter-spacing: 0.35px;
 }
 
+.segmented-control.segmented-control-pref .segmented-btn {
+  font-size: 0.60rem;
+  padding: 6px 6px;
+  letter-spacing: 0.25px;
+  white-space: nowrap;
+}
+
+.ingredient-card[data-preference="preferred"] {
+  border-left: 2px solid rgba(255, 255, 255, 0.55);
+}
+
+.ingredient-card[data-preference="not_preferred"] {
+  border-left: 2px dashed rgba(255, 255, 255, 0.22);
+}
+
+.ingredient-card[data-preference="preferred"] .segmented-control-pref .segmented-btn.active {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.ingredient-card[data-preference="not_preferred"] .segmented-control-pref .segmented-btn.active {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--muted);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
 .ingredient-actions {
   display: flex;
   gap: 8px;
@@ -561,10 +587,10 @@ label {
 }
 
 .empty-title {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 0.95rem;
-  font-weight: 700;
-  letter-spacing: 2px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-size: 0.92rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--silver);
   margin-bottom: 4px;
@@ -620,12 +646,12 @@ label {
   background: var(--white);
   color: var(--bg);
   border: 1px solid var(--white);
-  font-family: 'Barlow Condensed', sans-serif;
-  font-weight: 900;
-  font-size: 1.1rem;
-  letter-spacing: 2px;
-  padding: 14px;
-  border-radius: 14px;
+  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-weight: 700;
+  font-size: 0.94rem;
+  letter-spacing: 0.08em;
+  padding: 13px 16px;
+  border-radius: 12px;
   text-transform: uppercase;
   transition: all 0.15s ease;
 }
@@ -650,6 +676,48 @@ label {
   font-size: 0.55rem;
   padding: 5px 8px;
   border-radius: 6px;
+}
+
+.ingredient-top-actions {
+  display: flex;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ingredient-add-top-btn {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 1.2px;
+  color: var(--white);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--border-hi);
+  border-radius: 10px;
+}
+
+.ingredient-add-top-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.35);
+  color: var(--white);
+}
+
+.ingredient-add-top-btn:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.75);
+  outline-offset: 2px;
+}
+
+.ingredient-add-icon {
+  font-size: 1rem;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--silver);
 }
 
 .solve-row {
@@ -714,9 +782,9 @@ label {
 
 /* ── Errors ── */
 .error-card {
-  background: rgba(200, 60, 50, 0.06);
-  border: 1px solid rgba(200, 60, 50, 0.2);
-  border-radius: 12px;
+  background: var(--status-error-bg);
+  border: 1px solid var(--status-error-border);
+  border-radius: 10px;
   padding: 12px 16px;
 }
 
@@ -726,16 +794,16 @@ label {
 }
 
 .error-list li {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.65rem;
-  color: var(--red-text);
+  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-size: 0.68rem;
+  color: var(--status-error);
   padding: 3px 0;
-  letter-spacing: 0.3px;
+  letter-spacing: 0.02em;
   line-height: 1.4;
 }
 
 .error-list li + li {
-  border-top: 1px solid rgba(200, 60, 50, 0.1);
+  border-top: 1px solid var(--status-error-border);
   padding-top: 5px;
   margin-top: 2px;
 }

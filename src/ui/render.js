@@ -1,7 +1,8 @@
-import { resolveAvailability, state, generateIngredientId, generateStateFingerprint, ensureIngredientId, findIngredientById, COLLAPSE_KEY, COLLAPSE_KEY_PREFIX, DEFAULT_MAX_TOTAL_ERROR } from '../core/state.js';
+import { resolveAvailability, resolvePreference, DEFAULT_PREFERENCE_WEIGHT, state, generateIngredientId, generateStateFingerprint, ensureIngredientId, findIngredientById, COLLAPSE_KEY, COLLAPSE_KEY_PREFIX, DEFAULT_MAX_TOTAL_ERROR } from '../core/state.js';
 import { Persistence } from '../io/persistence.js';
 import { Optimization } from '../core/solver.js';
-import { checkNutritionalSafety } from '../core/safetyChecker.js';
+import { getStatsForNerdsSnapshot } from '../core/solverStats.js';
+import { findMaxIngredientConsumption } from '../core/maxConsumption.js';
 import { bindPressAndHold } from './pressHold.js';
 import { getRecommendationsAsync, applyRecommendation } from '../recommendation/recommendation.js';
 import {
@@ -9,13 +10,19 @@ import {
   calculateCurrentWeight,
   calculateMovingAverage,
   calculateWeightTrend,
+  calculateWeightDescriptiveStats,
+  calculateRollingWeightTrends,
+  calculateWeightGoalForecast,
+  summarizeWeightConclusion,
+  addLocalCalendarDays,
   getWeightObservations,
   calculateIntakeStats,
   getCombinedHistoryRows
 } from '../core/stats.js';
 import {
   createIntakeSnapshot,
-  recordIntakeSnapshot
+  recordIntakeSnapshot,
+  recalculateIntakeHistory
 } from '../core/history.js';
 import {
   addCustomFood,
@@ -30,18 +37,42 @@ import {
   combineNutrientTotals,
   resolveMealTotals,
   UNIT_OPTIONS,
-  validateCustomFood
+  validateCustomFood,
+  buildCustomFoodPayloadFromForm,
+  resolveIngredientMeasurement,
+  validateIngredientMacros,
+  validateMeasuredQuantityInput,
+  recordPartialConsumption
 } from '../core/customFoods.js';
 import {
   aggregateIngredients,
   calculateConsumption
 } from '../core/consumption.js';
-import { formatPercent, formatDeltaJ } from '../core/formatters.js';
+import {
+  QUANTITY_MODES,
+  normalizeQuantityMode,
+  resolveFoodQuantityMode,
+  resolveServingSize,
+  syncPartialServings,
+  describeFoodQuantity,
+  formatConsumptionProgress,
+  formatServingLabel,
+  formatServingNumber
+} from '../core/units.js';
+import { formatMathHtml } from '../core/mathRender.js';
+import {
+  formatPercent,
+  formatDeltaJ,
+  formatDateMMDDYYYY,
+  formatTime12h,
+  formatDateTime12h,
+  formatQuantity
+} from '../core/formatters.js';
 import { APPRAISAL_METRICS, appraiseIngredient } from '../core/appraiser.js';
 import {
   ADDITIONAL_NUTRIENTS,
   parseOptionalNutrient,
-  scaleNutrientByQuantity,
+  scaleNutrientByServings,
   aggregateNutrientFields,
   formatCleanNutrient
 } from '../core/nutrients.js';
@@ -50,6 +81,8 @@ import {
 
 const EPSILON = 0.001;
 let activeNutritionWindowDays = 7;
+let activeWeightWindowDays = null; // null = All recorded history
+let activeGoalForecastWindowDays = 14;
 const selectedAppraisalByIngId = {};
 const appraisalServingsByIngId = {};
 
@@ -71,6 +104,39 @@ export function escAttr(str) {
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+/**
+ * Returns true when an ingredient unit represents liquid volume in mL.
+ * @param {string} unit
+ * @returns {boolean}
+ */
+export function isLiquidUnit(unit) {
+  return typeof unit === 'string' && unit.trim().toLowerCase() === 'ml';
+}
+
+/**
+ * Returns display badge and status wording for an ingredient based on its unit.
+ * Liquid (mL) items display DRANK/drank; solid (g and other) items display EATEN/eaten.
+ * @param {string} unit
+ */
+export function getConsumptionLabels(unit) {
+  if (isLiquidUnit(unit)) {
+    return {
+      badge: 'DRANK',
+      pastLower: 'drank',
+      pastTitle: 'Drank',
+      partialPrefix: 'Partially drank',
+      holdPrompt: 'Hold to mark drank'
+    };
+  }
+  return {
+    badge: 'EATEN',
+    pastLower: 'eaten',
+    pastTitle: 'Eaten',
+    partialPrefix: 'Partially eaten',
+    holdPrompt: 'Hold to mark eaten'
+  };
 }
 
 export const UI = {
@@ -241,6 +307,19 @@ export const UI = {
 
   renderAppraisalKey() {
     const keyEl = document.getElementById('appraisal-key');
+    const toggleBtn = document.getElementById('appraisal-key-toggle-btn');
+
+    if (toggleBtn && typeof toggleBtn.addEventListener === 'function' && !toggleBtn.dataset?.bound) {
+      if (toggleBtn.dataset) toggleBtn.dataset.bound = 'true';
+      toggleBtn.addEventListener('click', () => {
+        const panel = document.getElementById('appraisal-key');
+        if (!panel) return;
+        const isNowHidden = panel.classList.toggle('hidden');
+        toggleBtn.setAttribute('aria-expanded', isNowHidden ? 'false' : 'true');
+        toggleBtn.classList.toggle('active', !isNowHidden);
+      });
+    }
+
     if (!keyEl) return;
 
     const intrinsicMetrics = APPRAISAL_METRICS.filter(m => m.category === 'intrinsic');
@@ -264,7 +343,11 @@ export const UI = {
       <div class="appraisal-key-header">
         <div class="appraisal-key-title-row">
           <span class="appraisal-key-title">Appraisal Key</span>
-          <span class="appraisal-key-meta">0.00–1.00 · N/A = missing or inapplicable · Select score for math</span>
+          <div class="appraisal-key-meta">
+            <span>0.00–1.00 scale</span>
+            <span>N/A = missing or inapplicable</span>
+            <span>Select score pill for math</span>
+          </div>
         </div>
         <div class="appraisal-key-note">Descriptive comparison heuristics only, not clinically validated measures of ingredient healthfulness.</div>
       </div>
@@ -321,19 +404,19 @@ export const UI = {
         </div>
         <div class="appraisal-detail-row">
           <span class="appraisal-detail-lbl">Raw Formula</span>
-          <span class="appraisal-detail-val appraisal-mono">${esc(selectedMetric.rawFormula)}</span>
+          <span class="appraisal-detail-val appraisal-math">${selectedMetric.rawFormulaHtml || formatMathHtml(selectedMetric.rawFormula)}</span>
         </div>
         <div class="appraisal-detail-row">
           <span class="appraisal-detail-lbl">Scoring Fn</span>
-          <span class="appraisal-detail-val appraisal-mono">${esc(selectedMetric.scoringFormula)}</span>
+          <span class="appraisal-detail-val appraisal-math">${selectedMetric.scoringFormulaHtml || formatMathHtml(selectedMetric.scoringFormula)}</span>
         </div>
         <div class="appraisal-detail-row">
           <span class="appraisal-detail-lbl">Calculation</span>
-          <span class="appraisal-detail-val appraisal-mono">${esc(selectedMetric.scoringEvaluated)}</span>
+          <span class="appraisal-detail-val appraisal-math">${selectedMetric.scoringEvaluatedHtml || formatMathHtml(selectedMetric.scoringEvaluated)}</span>
         </div>
         <div class="appraisal-detail-row">
           <span class="appraisal-detail-lbl">Parameters</span>
-          <span class="appraisal-detail-val appraisal-mono">${esc(selectedMetric.paramsDisplay)}</span>
+          <span class="appraisal-detail-val appraisal-math">${selectedMetric.paramsDisplayHtml || formatMathHtml(selectedMetric.paramsDisplay)}</span>
         </div>
         <div class="appraisal-detail-row">
           <span class="appraisal-detail-lbl">Direction</span>
@@ -505,8 +588,21 @@ export const UI = {
     UI.bindAppraisalCardEvents(wrap, idx);
   },
 
+  initIngredientAddTriggers() {
+    ['add-ingredient-top-btn', 'add-ingredient-btn'].forEach(btnId => {
+      const btn = document.getElementById(btnId);
+      if (btn && typeof btn.addEventListener === 'function' && !btn.dataset?.bound) {
+        if (btn.dataset) btn.dataset.bound = 'true';
+        btn.addEventListener('click', () => {
+          UI.addIngredient();
+        });
+      }
+    });
+  },
+
   renderIngredients() {
     UI.renderAppraisalKey();
+    UI.initIngredientAddTriggers();
     const container = document.getElementById('ingredient-list');
     if (!container) return;
 
@@ -535,12 +631,18 @@ export const UI = {
           : avail === 'out'
             ? 'None available — will not be used'
             : 'Fully available';
+      const pref = resolvePreference(ing.preference);
+      const prefHint = pref === 'preferred'
+        ? 'Favored when comparable'
+        : pref === 'not_preferred'
+          ? 'Avoided unless needed'
+          : 'No preference bias';
 
       return `
-      <div class="ingredient-card" data-i="${i}" data-id="${escAttr(ing.id)}">
+      <div class="ingredient-card" data-i="${i}" data-id="${escAttr(ing.id)}" data-preference="${pref}">
         <div class="ing-row ing-name-row">
           <div class="ing-name-wrap">
-            <input type="text" class="ing-name-input" value="${escAttr(ing.name)}" data-i="${i}" data-f="name" placeholder="Ingredient name" />
+            <input type="text" class="ing-name-input" aria-label="Ingredient name" value="${escAttr(ing.name)}" data-i="${i}" data-f="name" placeholder="Ingredient name" />
             <div class="ing-id-meta ing-id-badge"><span class="ing-id-label">ID:</span> <span class="ing-id-value">${esc(ing.id)}</span></div>
           </div>
           <button type="button" class="del-btn" data-del="${i}" aria-label="Delete ingredient" title="Delete">×</button>
@@ -652,6 +754,27 @@ export const UI = {
             </button>
           </div>
         </div>
+
+        <div class="ing-mode-row">
+          <div class="ing-mode-header">
+            <label>Preference</label>
+            <span class="ing-mode-hint">${prefHint}</span>
+          </div>
+          <div class="segmented-control segmented-control-pref" role="radiogroup" aria-label="Preference">
+            <button type="button" class="segmented-btn ${pref === 'preferred' ? 'active' : ''}"
+                    data-i="${i}" data-preference="preferred" role="radio" aria-checked="${pref === 'preferred'}">
+              Preferred
+            </button>
+            <button type="button" class="segmented-btn ${pref === 'neutral' ? 'active' : ''}"
+                    data-i="${i}" data-preference="neutral" role="radio" aria-checked="${pref === 'neutral'}">
+              Neutral
+            </button>
+            <button type="button" class="segmented-btn ${pref === 'not_preferred' ? 'active' : ''}"
+                    data-i="${i}" data-preference="not_preferred" role="radio" aria-checked="${pref === 'not_preferred'}">
+              Not Preferred
+            </button>
+          </div>
+        </div>
       </div>
     `;
     }).join('');
@@ -668,6 +791,10 @@ export const UI = {
             UI.filterIngredients();
           } else {
             UI.updateIngredientAppraisal(idx);
+            if (field === 'unit') {
+              UI.updateMeasuredFoodPreview();
+              UI.updateMaxConsumptionPreview();
+            }
           }
         } else {
           const val = this.value.trim();
@@ -684,6 +811,11 @@ export const UI = {
           if (['servingSize', 'calories', 'protein', 'carbs', 'fiber', 'fat', 'sodium', 'potassium'].includes(field)) {
             UI.updateIngredientAppraisal(idx);
           }
+          if (['servingSize', 'fiber', 'sodium', 'potassium'].includes(field) && val !== '' && Number.isFinite(Number(val)) && Number(val) >= 0) {
+            Optimization.recalculateHistoricalNutrients();
+          }
+          UI.updateMeasuredFoodPreview();
+          UI.updateMaxConsumptionPreview();
         }
         Persistence.save();
       });
@@ -701,6 +833,8 @@ export const UI = {
         state.ingredients[idx].quantityMode = mode;
         Persistence.save();
         UI.renderIngredients();
+        UI.updateMeasuredFoodPreview();
+        UI.updateMaxConsumptionPreview();
       });
     });
 
@@ -711,8 +845,21 @@ export const UI = {
         state.ingredients[idx].availability = avail;
         Persistence.save();
         UI.renderIngredients();
+        UI.updateMaxConsumptionPreview();
       });
     });
+
+    container.querySelectorAll('.segmented-btn[data-preference]').forEach(btn => {
+      btn.addEventListener('click', function () {
+        const idx = parseInt(this.dataset.i, 10);
+        const prefVal = resolvePreference(this.dataset.preference);
+        state.ingredients[idx].preference = prefVal;
+        Persistence.save();
+        UI.renderIngredients();
+      });
+    });
+
+    UI.filterIngredients();
 
     container.querySelectorAll('.del-btn').forEach(btn => {
       btn.addEventListener('click', function () {
@@ -768,7 +915,8 @@ export const UI = {
       minServings: '',
       maxServings: '',
       quantityMode: 'continuous',
-      availability: 'normal'
+      availability: 'normal',
+      preference: 'neutral'
     });
     Persistence.save();
     UI.renderIngredients();
@@ -791,6 +939,7 @@ export const UI = {
       { key: 'carbs', label: 'Carbs Weight', group: 'weights', step: '0.1', min: 0, val: state.weights.carbs },
       { key: 'fat', label: 'Fat Weight', group: 'weights', step: '0.1', min: 0, val: state.weights.fat },
       { key: 'mealAllocation', label: 'Meal Alloc. Weight', group: 'weights', step: '0.1', min: 0, val: state.weights.mealAllocation },
+      { key: 'preference', label: 'Preference Weight', group: 'weights', step: '0.05', min: 0, val: (typeof state.weights?.preference === 'number' && Number.isFinite(state.weights.preference) && state.weights.preference >= 0) ? state.weights.preference : DEFAULT_PREFERENCE_WEIGHT },
       { key: 'minIngredients', label: 'Min Items / Meal', group: 'mealConstraints', step: '1', min: 0, val: state.mealConstraints?.minIngredients ?? 1 },
       { key: 'maxIngredients', label: 'Max Items / Meal', group: 'mealConstraints', step: '1', min: 1, val: state.mealConstraints?.maxIngredients ?? 4 }
     ];
@@ -813,7 +962,7 @@ export const UI = {
       if (input) {
         input.addEventListener('input', function () {
           const val = parseFloat(this.value);
-          const num = isNaN(val) ? 0 : val;
+          const num = isNaN(val) ? 0 : Math.max(0, val);
           if (this.dataset.group === 'weights') {
             state.weights[this.dataset.key] = num;
           } else if (this.dataset.group === 'mealConstraints') {
@@ -890,11 +1039,18 @@ export const UI = {
       const isEstPro = cf.confidence?.protein === 'estimated';
       const isEstCarb = cf.confidence?.carbs === 'estimated';
       const isEstFat = cf.confidence?.fat === 'estimated';
+      const isEstFib = cf.confidence?.fiber === 'estimated';
+      const isEstSod = cf.confidence?.sodium === 'estimated';
+      const isEstPot = cf.confidence?.potassium === 'estimated';
 
-      const calStr = cf.calories !== null ? `${isEstCal ? '~' : ''}${Math.round(cf.calories)} kcal` : '—';
-      const proStr = cf.protein !== null ? `${isEstPro ? '~' : ''}${cf.protein}P` : '—P';
-      const carbStr = cf.carbs !== null ? `${isEstCarb ? '~' : ''}${cf.carbs}C` : '—C';
-      const fatStr = cf.fat !== null ? `${isEstFat ? '~' : ''}${cf.fat}F` : '—F';
+      const fmtRangeTag = (r) => (r && typeof r.min === 'number' && typeof r.max === 'number'
+        ? ` <span class="cf-range-tag">[${formatCleanNutrient(r.min)}–${formatCleanNutrient(r.max)}]</span>`
+        : '');
+
+      const calStr = cf.calories !== null ? `${isEstCal ? '~' : ''}${Math.round(cf.calories)} kcal${fmtRangeTag(cf.ranges?.calories)}` : '—';
+      const proStr = cf.protein !== null ? `${isEstPro ? '~' : ''}${formatCleanNutrient(cf.protein)}P${fmtRangeTag(cf.ranges?.protein)}` : '—P';
+      const carbStr = cf.carbs !== null ? `${isEstCarb ? '~' : ''}${formatCleanNutrient(cf.carbs)}C${fmtRangeTag(cf.ranges?.carbs)}` : '—C';
+      const fatStr = cf.fat !== null ? `${isEstFat ? '~' : ''}${formatCleanNutrient(cf.fat)}F${fmtRangeTag(cf.ranges?.fat)}` : '—F';
 
       const fibVal = parseOptionalNutrient(cf.fiber);
       const sodVal = parseOptionalNutrient(cf.sodium);
@@ -902,16 +1058,14 @@ export const UI = {
       const hasMicros = fibVal !== null || sodVal !== null || potVal !== null;
       const microRowHtml = hasMicros
         ? `<div class="custom-food-micros">
-            <span>Fib: ${fibVal !== null ? `${formatCleanNutrient(fibVal)}g` : '—'}</span>
-            <span class="cf-sep">|</span>
-            <span>Na: ${sodVal !== null ? `${formatCleanNutrient(sodVal)}mg` : '—'}</span>
-            <span class="cf-sep">|</span>
-            <span>K: ${potVal !== null ? `${formatCleanNutrient(potVal)}mg` : '—'}</span>
+            <span class="cf-stat-item">Fib: ${fibVal !== null ? `${isEstFib ? '~' : ''}${formatCleanNutrient(fibVal)}g${fmtRangeTag(cf.ranges?.fiber)}` : '—'}</span>
+            <span class="cf-stat-item">Na: ${sodVal !== null ? `${isEstSod ? '~' : ''}${formatCleanNutrient(sodVal)}mg${fmtRangeTag(cf.ranges?.sodium)}` : '—'}</span>
+            <span class="cf-stat-item">K: ${potVal !== null ? `${isEstPot ? '~' : ''}${formatCleanNutrient(potVal)}mg${fmtRangeTag(cf.ranges?.potassium)}` : '—'}</span>
           </div>`
         : '';
 
       // Confidence badge text
-      const hasEstimated = isEstCal || isEstPro || isEstCarb || isEstFat;
+      const hasEstimated = isEstCal || isEstPro || isEstCarb || isEstFat || isEstFib || isEstSod || isEstPot;
       let confLabel = 'Known';
       if (hasEstimated) {
         confLabel = 'Estimated';
@@ -919,23 +1073,37 @@ export const UI = {
         confLabel = 'Calories known';
       }
 
+      const qtyDesc = describeFoodQuantity(cf, {
+        knownIngredients: state.ingredients,
+        physicalFormatter: formatQuantity
+      });
+      const loggedAmt = typeof cf.amountLogged === 'number' ? cf.amountLogged : cf.amount;
+      const eatenAmt = typeof cf.amountEaten === 'number' ? cf.amountEaten : loggedAmt;
+      const hasPartial = eatenAmt < loggedAmt && loggedAmt > 0;
+      const partialNote = hasPartial
+        ? ` · ${formatConsumptionProgress(cf, eatenAmt, loggedAmt, {
+            knownIngredients: state.ingredients,
+            eatenServings: cf.eatenServings,
+            plannedServings: cf.servings,
+            physicalFormatter: formatQuantity
+          })}`
+        : '';
+      const qtyLabel = `${qtyDesc.text}${partialNote}`;
+
       return `
         <div class="custom-food-entry" data-id="${escAttr(cf.id)}">
           <div class="custom-food-entry-top">
             <div class="custom-food-title-wrap">
               <span class="custom-food-name">${esc(cf.name)}</span>
-              <span class="custom-food-sub">${cf.amount} ${esc(cf.unit)} · ${esc(mealName)}</span>
+              <span class="custom-food-sub">${esc(qtyLabel)} · ${esc(mealName)}</span>
             </div>
             <span class="custom-food-meal-tag">${esc(mealName)}</span>
           </div>
           <div class="custom-food-macros">
-            <span>${calStr}</span>
-            <span class="cf-sep">|</span>
-            <span>${proStr}</span>
-            <span class="cf-sep">|</span>
-            <span>${carbStr}</span>
-            <span class="cf-sep">|</span>
-            <span>${fatStr}</span>
+            <span class="cf-stat-item">${calStr}</span>
+            <span class="cf-stat-item">${proStr}</span>
+            <span class="cf-stat-item">${carbStr}</span>
+            <span class="cf-stat-item">${fatStr}</span>
           </div>
           ${microRowHtml}
           <div class="custom-food-entry-bottom">
@@ -970,22 +1138,38 @@ export const UI = {
     // Render totals
     if (totalsContainer) {
       const agg = aggregateCustomFoods(null, state.customFoods);
-      const calStr = `${Math.round(agg.calories.known)} kcal`;
-      const proStr = `${agg.protein.hasUnknown ? '—' : (Math.round(agg.protein.known * 10) / 10).toString()}P`;
-      const carbStr = `${agg.carbs.hasUnknown ? '—' : (Math.round(agg.carbs.known * 10) / 10).toString()}C`;
-      const fatStr = `${agg.fat.hasUnknown ? '—' : (Math.round(agg.fat.known * 10) / 10).toString()}F`;
+      const fmtCfMacroTotal = (bucket, round, suffix) => {
+        if (bucket.hasUnknown && !bucket.hasKnown) return `—${suffix === ' kcal' ? '' : suffix}`;
+        const prefix = bucket.hasUnknown ? '≥' : '';
+        const valStr = round ? `${Math.round(bucket.known)}` : formatCleanNutrient(bucket.known, { decimals: 1 });
+        return `${prefix}${valStr}${suffix}`;
+      };
+      const calStr = fmtCfMacroTotal(agg.calories, true, ' kcal');
+      const proStr = fmtCfMacroTotal(agg.protein, false, 'P');
+      const carbStr = fmtCfMacroTotal(agg.carbs, false, 'C');
+      const fatStr = fmtCfMacroTotal(agg.fat, false, 'F');
       const fmtMicroTotal = (bucket, unit, lbl) => {
         if (!bucket.hasKnown) return `${lbl}: —`;
         return `${lbl}: ${bucket.hasUnknown ? '≥' : ''}${formatCleanNutrient(bucket.known)}${unit}`;
       };
       const hasAnyMicroInfo = agg.fiber.hasKnown || agg.sodium.hasKnown || agg.potassium.hasKnown;
-      const microTotalsStr = hasAnyMicroInfo
-        ? ` | ${fmtMicroTotal(agg.fiber, 'g', 'Fib')} | ${fmtMicroTotal(agg.sodium, 'mg', 'Na')} | ${fmtMicroTotal(agg.potassium, 'mg', 'K')}`
-        : '';
+      const totalItems = [
+        calStr,
+        proStr,
+        carbStr,
+        fatStr,
+        ...(hasAnyMicroInfo
+          ? [
+              fmtMicroTotal(agg.fiber, 'g', 'Fib'),
+              fmtMicroTotal(agg.sodium, 'mg', 'Na'),
+              fmtMicroTotal(agg.potassium, 'mg', 'K')
+            ]
+          : [])
+      ];
 
       totalsContainer.innerHTML = `
         <span class="cf-totals-label">Custom Food Total</span>
-        <span class="cf-totals-values">${calStr} | ${proStr} | ${carbStr} | ${fatStr}${microTotalsStr}</span>
+        <div class="cf-totals-values">${totalItems.map(v => `<span class="cf-total-pill">${esc(v)}</span>`).join('')}</div>
       `;
       totalsContainer.classList.remove('hidden');
     }
@@ -1001,28 +1185,58 @@ export const UI = {
     const food = editId ? state.customFoods.find(cf => cf.id === editId) : null;
     const isEdit = Boolean(food);
 
+    const initialMode = isEdit
+      ? resolveFoodQuantityMode(food, state.ingredients)
+      : QUANTITY_MODES.CONTINUOUS;
+    const isDiscreteInit = initialMode === QUANTITY_MODES.DISCRETE;
+    const initialServingSize = isEdit ? resolveServingSize(food, state.ingredients) : null;
+
     const nameVal = isEdit ? food.name : '';
-    const amountVal = isEdit ? food.amount : '';
-    const unitVal = isEdit ? food.unit : '';
-    const calVal = isEdit && food.calories !== null ? food.calories : '';
-    const proVal = isEdit && food.protein !== null ? food.protein : '';
-    const carbVal = isEdit && food.carbs !== null ? food.carbs : '';
-    const fatVal = isEdit && food.fat !== null ? food.fat : '';
-    const fibVal = isEdit && food.fiber !== null && food.fiber !== undefined ? food.fiber : '';
-    const sodVal = isEdit && food.sodium !== null && food.sodium !== undefined ? food.sodium : '';
-    const potVal = isEdit && food.potassium !== null && food.potassium !== undefined ? food.potassium : '';
-
-    const rangeCal = isEdit && food.ranges?.calories ? food.ranges.calories : null;
-    const rangePro = isEdit && food.ranges?.protein ? food.ranges.protein : null;
-    const rangeCarb = isEdit && food.ranges?.carbs ? food.ranges.carbs : null;
-    const rangeFat = isEdit && food.ranges?.fat ? food.ranges.fat : null;
-
+    const amountVal = isEdit
+      ? (isDiscreteInit && typeof food.servings === 'number' ? food.servings : food.amount)
+      : '';
+    const unitVal = isEdit
+      ? (isDiscreteInit ? 'serving' : (food.unit || ''))
+      : '';
     const mealVal = isEdit ? (food.meal || '') : '';
 
-    const confCal = isEdit && food.confidence?.calories ? food.confidence.calories : 'known';
-    const confPro = isEdit && food.confidence?.protein ? food.confidence.protein : 'known';
-    const confCarb = isEdit && food.confidence?.carbs ? food.confidence.carbs : 'known';
-    const confFat = isEdit && food.confidence?.fat ? food.confidence.fat : 'known';
+    const cfFieldDefs = [
+      { key: 'calories', short: 'cal', label: 'Calories', step: '1', inputMode: 'numeric', group: 'macro' },
+      { key: 'protein', short: 'pro', label: 'Protein', step: '0.1', inputMode: 'decimal', group: 'macro' },
+      { key: 'carbs', short: 'carb', label: 'Carbs', step: '0.1', inputMode: 'decimal', group: 'macro' },
+      { key: 'fat', short: 'fat', label: 'Fat', step: '0.1', inputMode: 'decimal', group: 'macro' },
+      { key: 'fiber', short: 'fiber', label: 'Fiber (g)', step: 'any', inputMode: 'decimal', group: 'micro' },
+      { key: 'sodium', short: 'sodium', label: 'Sodium (mg)', step: 'any', inputMode: 'decimal', group: 'micro' },
+      { key: 'potassium', short: 'potassium', label: 'Potassium (mg)', step: 'any', inputMode: 'decimal', group: 'micro' }
+    ];
+
+    const renderCfNutrientCol = (def) => {
+      const rawVal = isEdit && food[def.key] !== null && food[def.key] !== undefined ? food[def.key] : '';
+      const rangeObj = isEdit && food.ranges?.[def.key] ? food.ranges[def.key] : null;
+      const conf = isEdit && food.confidence?.[def.key] === 'estimated' ? 'estimated' : 'known';
+      const isEst = conf === 'estimated' || Boolean(rangeObj);
+      return `
+        <div class="cf-macro-col">
+          <label for="cf-macro-${def.short}">${def.label}</label>
+          <input type="number" id="cf-macro-${def.short}" class="cf-input-num" min="0" step="${def.step}" placeholder="${isEst ? 'Auto midpoint' : '—'}" value="${rawVal}" inputmode="${def.inputMode}" />
+          <div class="cf-conf-toggle" data-macro="${def.key}">
+            <button type="button" class="cf-conf-btn ${!isEst ? 'active' : ''}" data-val="known">Known</button>
+            <button type="button" class="cf-conf-btn est ${isEst ? 'active' : ''}" data-val="estimated">Est</button>
+          </div>
+          <div class="cf-range-row ${isEst ? '' : 'hidden'}" data-range-macro="${def.key}">
+            <div class="cf-range-label">Min – Max (opt Est)</div>
+            <div class="cf-range-inputs">
+              <input type="number" id="cf-range-min-${def.short}" class="cf-input-range" min="0" step="${def.step}" placeholder="Min" value="${rangeObj?.min ?? ''}" inputmode="${def.inputMode}" />
+              <span class="cf-range-sep">–</span>
+              <input type="number" id="cf-range-max-${def.short}" class="cf-input-range" min="0" step="${def.step}" placeholder="Max" value="${rangeObj?.max ?? ''}" inputmode="${def.inputMode}" />
+            </div>
+          </div>
+        </div>
+      `;
+    };
+
+    const macroColsHtml = cfFieldDefs.filter(d => d.group === 'macro').map(renderCfNutrientCol).join('');
+    const microColsHtml = cfFieldDefs.filter(d => d.group === 'micro').map(renderCfNutrientCol).join('');
 
     wrap.innerHTML = `
       <div class="cf-form-title">${isEdit ? 'EDIT CUSTOM FOOD' : 'CUSTOM FOOD'}</div>
@@ -1031,105 +1245,36 @@ export const UI = {
         <input type="text" id="cf-input-name" class="cf-input-text" placeholder="Buffalo Chicken Wrap" value="${escAttr(nameVal)}" />
       </div>
 
+      <div class="cf-form-field">
+        <label id="cf-mode-label">Quantity Classification</label>
+        <div class="cf-mode-toggle" role="radiogroup" aria-labelledby="cf-mode-label">
+          <button type="button" class="cf-mode-btn ${isDiscreteInit ? 'active' : ''}" data-mode="discrete" role="radio" aria-checked="${isDiscreteInit}">Discrete (Servings)</button>
+          <button type="button" class="cf-mode-btn ${!isDiscreteInit ? 'active' : ''}" data-mode="continuous" role="radio" aria-checked="${!isDiscreteInit}">Continuous (Mass / Volume)</button>
+        </div>
+      </div>
+
       <div class="cf-amount-unit-row">
         <div class="cf-form-field">
-          <label for="cf-input-amount">Amount</label>
-          <input type="number" id="cf-input-amount" class="cf-input-num" min="0.01" step="any" placeholder="1" value="${escAttr(String(amountVal))}" inputmode="decimal" />
+          <label for="cf-input-amount" id="cf-amount-label">${isDiscreteInit ? 'Servings' : 'Amount'}</label>
+          <input type="number" id="cf-input-amount" class="cf-input-num" min="0.01" step="any" placeholder="${isDiscreteInit ? '1' : '100'}" value="${escAttr(String(amountVal))}" inputmode="decimal" />
         </div>
-        <div class="cf-form-field">
+        <div class="cf-form-field ${isDiscreteInit ? 'hidden' : ''}" id="cf-unit-field">
           <label for="cf-input-unit">Unit</label>
-          <input type="text" id="cf-input-unit" list="cf-unit-datalist" class="cf-input-text" placeholder="wrap" value="${escAttr(unitVal)}" />
+          <input type="text" id="cf-input-unit" list="cf-unit-datalist" class="cf-input-text" placeholder="g, mL, oz" value="${escAttr(unitVal)}" />
           <datalist id="cf-unit-datalist">
             ${UNIT_OPTIONS.map(u => `<option value="${u}"></option>`).join('')}
           </datalist>
         </div>
       </div>
 
-      <div class="cf-form-helper">Nutrition values should represent the entire amount entered above.</div>
+      <div class="cf-form-helper">Nutrition values represent the entire amount entered above. In Est mode, enter Min &amp; Max and leave the estimate blank to auto-calculate the midpoint.</div>
 
       <div class="cf-macros-grid">
-        <div class="cf-macro-col">
-          <label for="cf-macro-cal">Calories</label>
-          <input type="number" id="cf-macro-cal" class="cf-input-num" min="0" step="1" placeholder="—" value="${calVal}" inputmode="numeric" />
-          <div class="cf-conf-toggle" data-macro="calories">
-            <button type="button" class="cf-conf-btn ${confCal !== 'estimated' ? 'active' : ''}" data-val="known">Known</button>
-            <button type="button" class="cf-conf-btn est ${confCal === 'estimated' ? 'active' : ''}" data-val="estimated">Est</button>
-          </div>
-          <div class="cf-range-row ${confCal === 'estimated' ? '' : 'hidden'}" data-range-macro="calories">
-            <div class="cf-range-label">Range (opt)</div>
-            <div class="cf-range-inputs">
-              <input type="number" id="cf-range-min-cal" class="cf-input-range" min="0" step="1" placeholder="Min" value="${rangeCal?.min ?? ''}" inputmode="numeric" />
-              <span class="cf-range-sep">–</span>
-              <input type="number" id="cf-range-max-cal" class="cf-input-range" min="0" step="1" placeholder="Max" value="${rangeCal?.max ?? ''}" inputmode="numeric" />
-            </div>
-          </div>
-        </div>
-
-        <div class="cf-macro-col">
-          <label for="cf-macro-pro">Protein</label>
-          <input type="number" id="cf-macro-pro" class="cf-input-num" min="0" step="0.1" placeholder="—" value="${proVal}" inputmode="decimal" />
-          <div class="cf-conf-toggle" data-macro="protein">
-            <button type="button" class="cf-conf-btn ${confPro !== 'estimated' ? 'active' : ''}" data-val="known">Known</button>
-            <button type="button" class="cf-conf-btn est ${confPro === 'estimated' ? 'active' : ''}" data-val="estimated">Est</button>
-          </div>
-          <div class="cf-range-row ${confPro === 'estimated' ? '' : 'hidden'}" data-range-macro="protein">
-            <div class="cf-range-label">Range (opt)</div>
-            <div class="cf-range-inputs">
-              <input type="number" id="cf-range-min-pro" class="cf-input-range" min="0" step="0.1" placeholder="Min" value="${rangePro?.min ?? ''}" inputmode="decimal" />
-              <span class="cf-range-sep">–</span>
-              <input type="number" id="cf-range-max-pro" class="cf-input-range" min="0" step="0.1" placeholder="Max" value="${rangePro?.max ?? ''}" inputmode="decimal" />
-            </div>
-          </div>
-        </div>
-
-        <div class="cf-macro-col">
-          <label for="cf-macro-carb">Carbs</label>
-          <input type="number" id="cf-macro-carb" class="cf-input-num" min="0" step="0.1" placeholder="—" value="${carbVal}" inputmode="decimal" />
-          <div class="cf-conf-toggle" data-macro="carbs">
-            <button type="button" class="cf-conf-btn ${confCarb !== 'estimated' ? 'active' : ''}" data-val="known">Known</button>
-            <button type="button" class="cf-conf-btn est ${confCarb === 'estimated' ? 'active' : ''}" data-val="estimated">Est</button>
-          </div>
-          <div class="cf-range-row ${confCarb === 'estimated' ? '' : 'hidden'}" data-range-macro="carbs">
-            <div class="cf-range-label">Range (opt)</div>
-            <div class="cf-range-inputs">
-              <input type="number" id="cf-range-min-carb" class="cf-input-range" min="0" step="0.1" placeholder="Min" value="${rangeCarb?.min ?? ''}" inputmode="decimal" />
-              <span class="cf-range-sep">–</span>
-              <input type="number" id="cf-range-max-carb" class="cf-input-range" min="0" step="0.1" placeholder="Max" value="${rangeCarb?.max ?? ''}" inputmode="decimal" />
-            </div>
-          </div>
-        </div>
-
-        <div class="cf-macro-col">
-          <label for="cf-macro-fat">Fat</label>
-          <input type="number" id="cf-macro-fat" class="cf-input-num" min="0" step="0.1" placeholder="—" value="${fatVal}" inputmode="decimal" />
-          <div class="cf-conf-toggle" data-macro="fat">
-            <button type="button" class="cf-conf-btn ${confFat !== 'estimated' ? 'active' : ''}" data-val="known">Known</button>
-            <button type="button" class="cf-conf-btn est ${confFat === 'estimated' ? 'active' : ''}" data-val="estimated">Est</button>
-          </div>
-          <div class="cf-range-row ${confFat === 'estimated' ? '' : 'hidden'}" data-range-macro="fat">
-            <div class="cf-range-label">Range (opt)</div>
-            <div class="cf-range-inputs">
-              <input type="number" id="cf-range-min-fat" class="cf-input-range" min="0" step="0.1" placeholder="Min" value="${rangeFat?.min ?? ''}" inputmode="decimal" />
-              <span class="cf-range-sep">–</span>
-              <input type="number" id="cf-range-max-fat" class="cf-input-range" min="0" step="0.1" placeholder="Max" value="${rangeFat?.max ?? ''}" inputmode="decimal" />
-            </div>
-          </div>
-        </div>
+        ${macroColsHtml}
       </div>
 
       <div class="cf-micros-grid">
-        <div class="cf-macro-col">
-          <label for="cf-macro-fiber">Fiber (g)</label>
-          <input type="number" id="cf-macro-fiber" class="cf-input-num" min="0" step="any" placeholder="—" value="${fibVal}" inputmode="decimal" />
-        </div>
-        <div class="cf-macro-col">
-          <label for="cf-macro-sodium">Sodium (mg)</label>
-          <input type="number" id="cf-macro-sodium" class="cf-input-num" min="0" step="any" placeholder="—" value="${sodVal}" inputmode="decimal" />
-        </div>
-        <div class="cf-macro-col">
-          <label for="cf-macro-potassium">Potassium (mg)</label>
-          <input type="number" id="cf-macro-potassium" class="cf-input-num" min="0" step="any" placeholder="—" value="${potVal}" inputmode="decimal" />
-        </div>
+        ${microColsHtml}
       </div>
 
       <div class="cf-form-field">
@@ -1152,6 +1297,60 @@ export const UI = {
 
     wrap.classList.remove('hidden');
 
+    // Wire Quantity Mode toggle
+    let selectedMode = initialMode;
+    let modeExplicitlyClicked = isEdit;
+    const applyModeUI = (mode, fromClick = false) => {
+      selectedMode = mode;
+      if (fromClick) modeExplicitlyClicked = true;
+      wrap.querySelectorAll('.cf-mode-btn').forEach(b => {
+        const active = b.dataset.mode === mode;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-checked', String(active));
+      });
+      const amountLabel = document.getElementById('cf-amount-label');
+      const amountEl = document.getElementById('cf-input-amount');
+      const unitField = document.getElementById('cf-unit-field');
+      const unitEl = document.getElementById('cf-input-unit');
+      if (mode === QUANTITY_MODES.DISCRETE) {
+        if (amountLabel) amountLabel.textContent = 'Servings';
+        if (amountEl) amountEl.placeholder = '1';
+        if (unitField) unitField.classList.add('hidden');
+        if (unitEl && (fromClick || !unitEl.value.trim())) unitEl.value = 'serving';
+      } else {
+        if (amountLabel) amountLabel.textContent = 'Amount';
+        if (amountEl) amountEl.placeholder = '100';
+        if (unitField) unitField.classList.remove('hidden');
+        if (unitEl && fromClick && unitEl.value.trim().toLowerCase() === 'serving') {
+          unitEl.value = '';
+        }
+      }
+    };
+
+    wrap.querySelectorAll('.cf-mode-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextMode = normalizeQuantityMode(btn.dataset.mode) || QUANTITY_MODES.CONTINUOUS;
+        applyModeUI(nextMode, true);
+      });
+    });
+
+    document.getElementById('cf-input-unit')?.addEventListener('input', (e) => {
+      const typed = (e.target?.value || '').trim().toLowerCase();
+      if (typed === 'serving' || typed === 'servings') {
+        selectedMode = QUANTITY_MODES.DISCRETE;
+      } else if (typed !== '') {
+        selectedMode = QUANTITY_MODES.CONTINUOUS;
+        modeExplicitlyClicked = true;
+        wrap.querySelectorAll('.cf-mode-btn').forEach(b => {
+          const active = b.dataset.mode === QUANTITY_MODES.CONTINUOUS;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-checked', String(active));
+        });
+        const amountLabel = document.getElementById('cf-amount-label');
+        if (amountLabel) amountLabel.textContent = 'Amount';
+      }
+    });
+
     // Wire confidence buttons
     wrap.querySelectorAll('.cf-conf-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1161,11 +1360,15 @@ export const UI = {
         btn.classList.add('active');
 
         const rangeRow = wrap.querySelector(`.cf-range-row[data-range-macro="${macro}"]`);
+        const def = cfFieldDefs.find(d => d.key === macro);
+        const estInp = def ? document.getElementById(`cf-macro-${def.short}`) : null;
         if (rangeRow) {
           if (btn.dataset.val === 'estimated') {
             rangeRow.classList.remove('hidden');
+            if (estInp) estInp.placeholder = 'Auto midpoint';
           } else {
             rangeRow.classList.add('hidden');
+            if (estInp) estInp.placeholder = '—';
             const minInp = rangeRow.querySelector('input[id^="cf-range-min"]');
             const maxInp = rangeRow.querySelector('input[id^="cf-range-max"]');
             if (minInp) minInp.value = '';
@@ -1183,23 +1386,23 @@ export const UI = {
     // Wire Save
     document.getElementById('cf-save-btn')?.addEventListener('click', () => {
       const name = (document.getElementById('cf-input-name')?.value || '').trim();
-      const amount = parseFloat(document.getElementById('cf-input-amount')?.value);
-      const unit = (document.getElementById('cf-input-unit')?.value || '').trim();
+      const amountEl = document.getElementById('cf-input-amount');
+      const amountRaw = amountEl?.value ?? '';
+      const amountBadInput = Boolean(amountEl?.validity?.badInput);
+      const rawUnitVal = (document.getElementById('cf-input-unit')?.value || '').trim();
+      const inferredUnitMode = (rawUnitVal.toLowerCase() === 'serving' || rawUnitVal.toLowerCase() === 'servings')
+        ? QUANTITY_MODES.DISCRETE
+        : (rawUnitVal !== '' ? QUANTITY_MODES.CONTINUOUS : null);
+      const formMode = modeExplicitlyClicked
+        ? selectedMode
+        : (inferredUnitMode || selectedMode);
+      const unit = formMode === QUANTITY_MODES.DISCRETE
+        ? (isEdit && initialServingSize && initialServingSize !== 1 ? food.unit : 'serving')
+        : rawUnitVal;
 
-      const parseMacro = (id) => {
-        const v = document.getElementById(id)?.value?.trim();
-        if (!v && v !== '0') return null;
-        const n = Number(v);
-        return Number.isFinite(n) ? n : NaN;
-      };
-
-      const cal = parseMacro('cf-macro-cal');
-      const pro = parseMacro('cf-macro-pro');
-      const carb = parseMacro('cf-macro-carb');
-      const fat = parseMacro('cf-macro-fat');
-      const fib = parseMacro('cf-macro-fiber');
-      const sod = parseMacro('cf-macro-sodium');
-      const pot = parseMacro('cf-macro-potassium');
+      const effectiveAmountRaw = (formMode === QUANTITY_MODES.DISCRETE && isEdit && initialServingSize && initialServingSize !== 1 && amountRaw !== '')
+        ? String(Number(amountRaw) * initialServingSize)
+        : amountRaw;
 
       const getConf = (macro) => {
         const toggle = wrap.querySelector(`.cf-conf-toggle[data-macro="${macro}"]`);
@@ -1207,68 +1410,48 @@ export const UI = {
         return active?.dataset?.val === 'estimated' ? 'estimated' : 'known';
       };
 
-      const parseRange = (macroKey, minId, maxId) => {
-        const toggle = wrap.querySelector(`.cf-conf-toggle[data-macro="${macroKey}"]`);
-        const active = toggle?.querySelector('.cf-conf-btn.active');
-        const isEst = active?.dataset?.val === 'estimated';
-        if (!isEst) return null;
-
-        const minEl = document.getElementById(minId);
-        const maxEl = document.getElementById(maxId);
-        const minStr = minEl?.value?.trim();
-        const maxStr = maxEl?.value?.trim();
-        if (!minStr && !maxStr) return null;
-
-        const min = minStr ? parseFloat(minStr) : NaN;
-        const max = maxStr ? parseFloat(maxStr) : NaN;
-        return { min, max };
-      };
+      const nutrientsSpec = {};
+      cfFieldDefs.forEach(def => {
+        const estEl = document.getElementById(`cf-macro-${def.short}`);
+        const minEl = document.getElementById(`cf-range-min-${def.short}`);
+        const maxEl = document.getElementById(`cf-range-max-${def.short}`);
+        nutrientsSpec[def.key] = {
+          estimateRaw: estEl?.value ?? '',
+          estimateBadInput: Boolean(estEl?.validity?.badInput),
+          minRaw: minEl?.value ?? '',
+          minBadInput: Boolean(minEl?.validity?.badInput),
+          maxRaw: maxEl?.value ?? '',
+          maxBadInput: Boolean(maxEl?.validity?.badInput),
+          mode: getConf(def.key)
+        };
+      });
 
       const mealSelect = document.getElementById('cf-select-meal');
       const meal = mealSelect?.value || null;
 
-      const payload = {
+      const built = buildCustomFoodPayloadFromForm({
         name,
-        amount,
+        amountRaw: effectiveAmountRaw,
+        amountBadInput,
         unit,
-        calories: cal,
-        protein: pro,
-        carbs: carb,
-        fiber: fib,
-        fat,
-        sodium: sod,
-        potassium: pot,
-        confidence: {
-          calories: cal === null ? 'unknown' : getConf('calories'),
-          protein: pro === null ? 'unknown' : getConf('protein'),
-          carbs: carb === null ? 'unknown' : getConf('carbs'),
-          fiber: fib === null ? 'unknown' : 'known',
-          fat: fat === null ? 'unknown' : getConf('fat'),
-          sodium: sod === null ? 'unknown' : 'known',
-          potassium: pot === null ? 'unknown' : 'known'
-        },
-        ranges: {
-          calories: parseRange('calories', 'cf-range-min-cal', 'cf-range-max-cal'),
-          protein: parseRange('protein', 'cf-range-min-pro', 'cf-range-max-pro'),
-          carbs: parseRange('carbs', 'cf-range-min-carb', 'cf-range-max-carb'),
-          fiber: null,
-          fat: parseRange('fat', 'cf-range-min-fat', 'cf-range-max-fat'),
-          sodium: null,
-          potassium: null
-        },
-        meal
-      };
+        quantityMode: formMode,
+        servingSize: formMode === QUANTITY_MODES.DISCRETE
+          ? (isEdit && initialServingSize && initialServingSize !== 1 ? initialServingSize : 1)
+          : null,
+        meal,
+        nutrients: nutrientsSpec
+      });
 
       const errBox = document.getElementById('cf-form-error');
-      const validationErrors = validateCustomFood(payload);
-      if (validationErrors.length > 0) {
+      if (built.errors.length > 0 || !built.payload) {
         if (errBox) {
-          errBox.textContent = validationErrors.join(' ');
+          errBox.textContent = built.errors.join(' ');
           errBox.classList.remove('hidden');
         }
         return;
       }
 
+      const payload = built.payload;
       if (isEdit) {
         const res = updateCustomFood(editId, payload);
         if (res.errors?.length) {
@@ -1296,8 +1479,13 @@ export const UI = {
     });
 
     // Focus name
-    window.setTimeout(() => {
-      document.getElementById('cf-input-name')?.focus();
+    const scheduleFocus = typeof window !== 'undefined' && typeof window.setTimeout === 'function'
+      ? window.setTimeout.bind(window)
+      : setTimeout;
+    scheduleFocus(() => {
+      if (typeof document !== 'undefined') {
+        document.getElementById('cf-input-name')?.focus();
+      }
     }, 40);
   },
 
@@ -1316,14 +1504,22 @@ export const UI = {
   updateMeasuredFoodPreview() {
     const idInput = document.getElementById('measured-food-id-input');
     const amountInput = document.getElementById('measured-food-amount-input');
-    const unitSelect = document.getElementById('measured-food-unit-select');
+    const amountLabel = document.getElementById('measured-food-amount-label');
+    const unitDisplay = document.getElementById('measured-food-unit-display');
     const previewEl = document.getElementById('measured-food-preview');
     const errorEl = document.getElementById('measured-food-error');
 
-    if (!idInput || !amountInput || !unitSelect || !previewEl || !errorEl) return;
+    if (!idInput || !amountInput || !previewEl || !errorEl) return;
+
+    const resetInputMetadata = () => {
+      if (amountLabel) amountLabel.textContent = 'Quantity';
+      if (unitDisplay) unitDisplay.textContent = '—';
+      amountInput.placeholder = 'Enter ID first';
+    };
 
     const idVal = idInput.value.trim();
     if (!idVal) {
+      resetInputMetadata();
       previewEl.classList.add('hidden');
       previewEl.innerHTML = '';
       errorEl.classList.add('hidden');
@@ -1333,6 +1529,7 @@ export const UI = {
 
     const ing = findIngredientById(idVal, state.ingredients);
     if (!ing) {
+      resetInputMetadata();
       previewEl.classList.add('hidden');
       previewEl.innerHTML = '';
       errorEl.classList.remove('hidden');
@@ -1340,71 +1537,110 @@ export const UI = {
       return;
     }
 
-    // Ingredient found
-    errorEl.classList.add('hidden');
-    errorEl.textContent = '';
+    const meta = resolveIngredientMeasurement(ing);
+    if (!meta.valid) {
+      resetInputMetadata();
+      previewEl.classList.add('hidden');
+      previewEl.innerHTML = '';
+      errorEl.classList.remove('hidden');
+      errorEl.textContent = meta.error;
+      return;
+    }
+
+    // Automatically select input label & unit from ingredient metadata
+    if (amountLabel) amountLabel.textContent = meta.inputLabel;
+    if (unitDisplay) unitDisplay.textContent = meta.unit;
+    amountInput.placeholder = meta.mode === 'discrete' ? '1' : String(meta.servingSize);
+
+    const macroCheck = validateIngredientMacros(ing);
+    if (!macroCheck.valid) {
+      previewEl.classList.add('hidden');
+      previewEl.innerHTML = '';
+      errorEl.classList.remove('hidden');
+      errorEl.textContent = macroCheck.error;
+      return;
+    }
+
+    const servingInfoText = meta.mode === 'discrete'
+      ? `ID: ${esc(ing.id)} · Discrete · 1 serving = ${formatQuantity(meta.servingSize)} ${esc(meta.servingUnit)}`
+      : `ID: ${esc(ing.id)} · Continuous · Serving size: ${formatQuantity(meta.servingSize)} ${esc(meta.servingUnit)}`;
 
     const rawAmount = amountInput.value.trim();
-    const numAmount = rawAmount === '' ? NaN : Number(rawAmount);
-    const unitVal = unitSelect.value;
-    const ingServingSize = Number(ing.servingSize);
+    const hasBadInput = Boolean(amountInput.validity?.badInput);
 
-    if (isNaN(numAmount) || numAmount <= 0) {
+    if (hasBadInput) {
       previewEl.classList.remove('hidden');
       previewEl.innerHTML = `
         <div class="preview-header">
           <span class="preview-found-title">Found: ${esc(ing.name)}</span>
-          <span class="preview-serving-info">ID: ${esc(ing.id)} · Serving size: ${ingServingSize || 100} ${esc(ing.unit)}</span>
+          <span class="preview-serving-info">${servingInfoText}</span>
+        </div>
+      `;
+      errorEl.classList.remove('hidden');
+      errorEl.textContent = meta.mode === 'discrete'
+        ? 'Enter a valid number of servings greater than 0.'
+        : 'Enter a valid amount greater than 0 g or mL.';
+      return;
+    }
+
+    if (rawAmount === '') {
+      errorEl.classList.add('hidden');
+      errorEl.textContent = '';
+      previewEl.classList.remove('hidden');
+      previewEl.innerHTML = `
+        <div class="preview-header">
+          <span class="preview-found-title">Found: ${esc(ing.name)}</span>
+          <span class="preview-serving-info">${servingInfoText}</span>
         </div>
       `;
       return;
     }
 
-    // Check unit compatibility
-    const ingUnit = (ing.unit || '').trim().toLowerCase();
-    const reqUnit = unitVal.trim().toLowerCase();
-    const isG = reqUnit === 'g' && ingUnit === 'g';
-    const isML = reqUnit === 'ml' && ingUnit === 'ml';
-
-    if (!isG && !isML) {
-      previewEl.classList.add('hidden');
-      previewEl.innerHTML = '';
+    const validated = validateMeasuredQuantityInput(ing, rawAmount, meta.unit);
+    if (!validated.valid) {
+      previewEl.classList.remove('hidden');
+      previewEl.innerHTML = `
+        <div class="preview-header">
+          <span class="preview-found-title">Found: ${esc(ing.name)}</span>
+          <span class="preview-serving-info">${servingInfoText}</span>
+        </div>
+      `;
       errorEl.classList.remove('hidden');
-      errorEl.textContent = 'This ingredient does not have a valid g/mL serving definition and cannot be logged using this unit.';
+      errorEl.textContent = validated.error;
       return;
     }
 
-    const servings = numAmount / (ingServingSize || 100);
-    const cal = (Number(ing.calories) || 0) * servings;
-    const pro = (Number(ing.protein) || 0) * servings;
-    const carb = (Number(ing.carbs) || 0) * servings;
-    const fat = (Number(ing.fat) || 0) * servings;
-    const fib = scaleNutrientByQuantity(ing.fiber, numAmount, ingServingSize || 100);
-    const sod = scaleNutrientByQuantity(ing.sodium, numAmount, ingServingSize || 100);
-    const pot = scaleNutrientByQuantity(ing.potassium, numAmount, ingServingSize || 100);
+    errorEl.classList.add('hidden');
+    errorEl.textContent = '';
+
+    const servings = validated.servings;
+    const cal = macroCheck.macros.calories * servings;
+    const pro = macroCheck.macros.protein * servings;
+    const carb = macroCheck.macros.carbs * servings;
+    const fat = macroCheck.macros.fat * servings;
+    const fib = scaleNutrientByServings(ing.fiber, servings);
+    const sod = scaleNutrientByServings(ing.sodium, servings);
+    const pot = scaleNutrientByServings(ing.potassium, servings);
+
+    const qtySummaryHtml = meta.mode === 'discrete'
+      ? `<span class="preview-stat-item">Servings: <span class="p-val">${formatServingNumber(servings, 2)}</span></span>`
+      : `<span class="preview-stat-item">Actual: <span class="p-val">${formatQuantity(validated.physicalAmount)} ${esc(meta.unit)}</span> <span class="preview-sub-unit">(${servings.toFixed(2)} serv)</span></span>`;
 
     previewEl.classList.remove('hidden');
     previewEl.innerHTML = `
       <div class="preview-header">
         <span class="preview-found-title">Found: ${esc(ing.name)}</span>
-        <span class="preview-serving-info">ID: ${esc(ing.id)} · Serving size: ${ingServingSize || 100} ${esc(ing.unit)}</span>
+        <span class="preview-serving-info">${servingInfoText}</span>
       </div>
       <div class="preview-nutrition-grid">
-        <span>Actual: <span class="p-val">${numAmount} ${esc(unitVal)}</span> (${servings.toFixed(2)} serv)</span>
-        <span class="p-sep">|</span>
-        <span>Calories: <span class="p-val">${Math.round(cal)}</span></span>
-        <span class="p-sep">|</span>
-        <span>Protein: <span class="p-val">${pro.toFixed(1)}g</span></span>
-        <span class="p-sep">|</span>
-        <span>Carbs: <span class="p-val">${carb.toFixed(1)}g</span></span>
-        <span class="p-sep">|</span>
-        <span>Fat: <span class="p-val">${fat.toFixed(1)}g</span></span>
-        <span class="p-sep">|</span>
-        <span>Fiber: <span class="p-val">${fib !== null ? `${formatCleanNutrient(fib)}g` : '—'}</span></span>
-        <span class="p-sep">|</span>
-        <span>Sodium: <span class="p-val">${sod !== null ? `${formatCleanNutrient(sod)}mg` : '—'}</span></span>
-        <span class="p-sep">|</span>
-        <span>Potassium: <span class="p-val">${pot !== null ? `${formatCleanNutrient(pot)}mg` : '—'}</span></span>
+        ${qtySummaryHtml}
+        <span class="preview-stat-item">Calories: <span class="p-val">${Math.round(cal)}</span></span>
+        <span class="preview-stat-item">Protein: <span class="p-val">${pro.toFixed(1)}g</span></span>
+        <span class="preview-stat-item">Carbs: <span class="p-val">${carb.toFixed(1)}g</span></span>
+        <span class="preview-stat-item">Fat: <span class="p-val">${fat.toFixed(1)}g</span></span>
+        <span class="preview-stat-item">Fiber: <span class="p-val">${fib !== null ? `${formatCleanNutrient(fib)}g` : '—'}</span></span>
+        <span class="preview-stat-item">Sodium: <span class="p-val">${sod !== null ? `${formatCleanNutrient(sod)}mg` : '—'}</span></span>
+        <span class="preview-stat-item">Potassium: <span class="p-val">${pot !== null ? `${formatCleanNutrient(pot)}mg` : '—'}</span></span>
       </div>
     `;
   },
@@ -1412,12 +1648,11 @@ export const UI = {
   renderMeasuredFoodSection() {
     const idInput = document.getElementById('measured-food-id-input');
     const amountInput = document.getElementById('measured-food-amount-input');
-    const unitSelect = document.getElementById('measured-food-unit-select');
     const addBtn = document.getElementById('add-measured-food-btn');
     const previewEl = document.getElementById('measured-food-preview');
     const errorEl = document.getElementById('measured-food-error');
 
-    if (!idInput || !amountInput || !unitSelect || !addBtn) return;
+    if (!idInput || !amountInput || !addBtn) return;
 
     if (!idInput.dataset.bound) {
       idInput.dataset.bound = 'true';
@@ -1429,20 +1664,35 @@ export const UI = {
       amountInput.addEventListener('input', () => UI.updateMeasuredFoodPreview());
     }
 
-    if (!unitSelect.dataset.bound) {
-      unitSelect.dataset.bound = 'true';
-      unitSelect.addEventListener('change', () => UI.updateMeasuredFoodPreview());
-    }
-
     if (!addBtn.dataset.bound) {
       addBtn.dataset.bound = 'true';
       addBtn.addEventListener('click', () => {
         const idVal = idInput.value.trim();
         const rawAmount = amountInput.value.trim();
-        const numAmount = rawAmount === '' ? NaN : Number(rawAmount);
-        const unitVal = unitSelect.value;
+        const hasBadInput = Boolean(amountInput.validity?.badInput);
 
-        const outcome = createCustomFoodFromIngredient(idVal, numAmount, unitVal);
+        if (hasBadInput) {
+          if (errorEl) {
+            errorEl.classList.remove('hidden');
+            errorEl.textContent = 'Enter a valid positive quantity.';
+          }
+          return;
+        }
+
+        const ing = idVal ? findIngredientById(idVal, state.ingredients) : null;
+        const meta = ing ? resolveIngredientMeasurement(ing) : null;
+        const derivedUnit = meta && meta.valid ? meta.unit : '';
+
+        if (ing && meta && !meta.valid) {
+          if (errorEl) {
+            errorEl.classList.remove('hidden');
+            errorEl.textContent = meta.error;
+          }
+          if (previewEl) previewEl.classList.add('hidden');
+          return;
+        }
+
+        const outcome = createCustomFoodFromIngredient(idVal, rawAmount, derivedUnit);
         if (outcome.errors && outcome.errors.length > 0) {
           if (errorEl) {
             errorEl.classList.remove('hidden');
@@ -1457,14 +1707,7 @@ export const UI = {
         // Successfully created!
         idInput.value = '';
         amountInput.value = '';
-        if (previewEl) {
-          previewEl.classList.add('hidden');
-          previewEl.innerHTML = '';
-        }
-        if (errorEl) {
-          errorEl.classList.add('hidden');
-          errorEl.textContent = '';
-        }
+        UI.updateMeasuredFoodPreview();
 
         Persistence.save();
         UI.renderCustomFoods();
@@ -1524,8 +1767,11 @@ export const UI = {
         return;
       }
 
-      const { mealId, ingId, plannedQuantity } = UI.currentModalContext;
-      const outcome = Optimization.recordActual(mealId, ingId, val, plannedQuantity);
+      const { mealId, ingId, plannedQuantity, quantityMode, servingSize } = UI.currentModalContext;
+      const submitPhysical = (quantityMode === QUANTITY_MODES.DISCRETE && servingSize > 0)
+        ? val * servingSize
+        : val;
+      const outcome = Optimization.recordActual(mealId, ingId, submitPhysical, plannedQuantity);
       if (outcome.errors && outcome.errors.length > 0) {
         UI.showErrors(outcome.errors);
       } else {
@@ -1533,6 +1779,7 @@ export const UI = {
       }
       Persistence.save();
       UI.renderResults({ scroll: false });
+      UI.renderStatsForNerds();
       closeModal();
     };
 
@@ -1556,6 +1803,7 @@ export const UI = {
       }
       Persistence.save();
       UI.renderResults({ scroll: false });
+      UI.renderStatsForNerds();
       closeModal();
     });
   },
@@ -1572,16 +1820,37 @@ export const UI = {
     const ingTitle = document.getElementById('modal-ingredient-title');
     if (ingTitle) ingTitle.textContent = context.ingName || 'INGREDIENT';
 
+    const mode = context.quantityMode || resolveFoodQuantityMode(context, state.ingredients);
+    const servingSize = Number(context.servingSize) || resolveServingSize(context, state.ingredients);
+    const isDiscreteModal = mode === QUANTITY_MODES.DISCRETE && servingSize > 0;
+
     const plannedDisp = document.getElementById('modal-planned-display');
-    if (plannedDisp) plannedDisp.textContent = `${Math.round(context.plannedQuantity)} ${context.unit}`;
+    if (plannedDisp) {
+      plannedDisp.textContent = isDiscreteModal
+        ? formatServingLabel(context.plannedQuantity / servingSize, 2)
+        : `${Math.round(context.plannedQuantity)} ${context.unit}`;
+    }
 
     const unitDisp = document.getElementById('modal-unit-display');
-    if (unitDisp) unitDisp.textContent = context.unit;
+    if (unitDisp) {
+      if (isDiscreteModal) {
+        const refServ = (context.isActual ? context.actualQuantity : context.plannedQuantity) / servingSize;
+        unitDisp.textContent = Math.abs(refServ - 1) < 1e-6 ? 'serving' : 'servings';
+      } else {
+        unitDisp.textContent = context.unit;
+      }
+    }
 
     const input = document.getElementById('actual-qty-input');
     if (input) {
       const defaultVal = context.isActual ? context.actualQuantity : context.plannedQuantity;
-      input.value = typeof defaultVal === 'number' && !isNaN(defaultVal) ? Math.round(defaultVal * 10) / 10 : '';
+      if (isDiscreteModal) {
+        input.value = typeof defaultVal === 'number' && !isNaN(defaultVal)
+          ? formatServingNumber(defaultVal / servingSize, 2)
+          : '';
+      } else {
+        input.value = typeof defaultVal === 'number' && !isNaN(defaultVal) ? Math.round(defaultVal * 10) / 10 : '';
+      }
     }
 
     const clearBtn = document.getElementById('modal-clear-btn');
@@ -1660,31 +1929,68 @@ export const UI = {
 
         const itemsHTML = meal.items.length > 0
           ? meal.items.map(item => {
-              const plannedQty = item.plannedQuantity ?? item.quantity ?? 0;
-              const eatenQty = typeof item.eatenQuantity === 'number'
-                ? item.eatenQuantity
-                : (item.isEaten ? plannedQty : 0);
-              const isEaten = Boolean(item.isEaten || (eatenQty >= plannedQty && plannedQty > 0));
-              const isPartiallyEaten = eatenQty > 0 && !isEaten;
-              const remainingQty = Math.max(0, plannedQty - eatenQty);
-              const isActual = Boolean(item.isActual);
-              const qty = isActual ? item.actualQuantity : item.quantity;
-              const badges = [
-                isEaten ? '<span class="eaten-badge">EATEN</span>' : '',
-                isPartiallyEaten ? '<span class="partial-badge">PARTIAL</span>' : '',
-                isActual && !isEaten ? '<span class="actual-badge">ACTUAL</span>' : ''
-              ].join('');
+            const plannedQty = item.plannedQuantity ?? item.quantity ?? 0;
+            const eatenQty = typeof item.eatenQuantity === 'number'
+              ? item.eatenQuantity
+              : (item.isEaten ? plannedQty : 0);
+            const isEaten = Boolean(item.isEaten || (eatenQty >= plannedQty && plannedQty > 0));
+            const isPartiallyEaten = eatenQty > 0 && !isEaten;
+            const isActual = Boolean(item.isActual);
+            const qty = isActual ? item.actualQuantity : item.quantity;
 
-              let qtyDisplay = `${Math.round(qty)} ${esc(item.unit)}`;
-              let subDisplay = '';
-              if (isPartiallyEaten) {
-                qtyDisplay = `${Math.round(remainingQty)} ${esc(item.unit)}`;
-                subDisplay = `<span class="result-planned-sub">${Math.round(eatenQty)} / ${Math.round(plannedQty)} ${esc(item.unit)} eaten</span>`;
-              } else if (isActual) {
-                subDisplay = `<span class="result-planned-sub">planned ${Math.round(item.plannedQuantity)} ${esc(item.unit)}</span>`;
-              }
+            const mode = resolveFoodQuantityMode(item, state.ingredients);
+            const servingSize = resolveServingSize(item, state.ingredients);
+            const synced = syncPartialServings({
+              plannedPhysical: plannedQty,
+              eatenPhysical: eatenQty,
+              servingSize,
+              plannedServings: typeof item.servings === 'number' ? item.servings : null
+            });
+            const remainingQty = synced.remainingPhysical;
+            const activeQty = isPartiallyEaten ? remainingQty : qty;
+            const activeServ = isPartiallyEaten
+              ? synced.remainingServings
+              : (servingSize > 0 ? activeQty / servingSize : synced.plannedServings);
 
-              return `
+            const consumptionLabels = getConsumptionLabels(item.unit);
+            const badges = [
+              isEaten ? `<span class="eaten-badge">${consumptionLabels.badge}</span>` : '',
+              isPartiallyEaten ? '<span class="partial-badge">PARTIAL</span>' : '',
+              isActual && !isEaten ? '<span class="actual-badge">ACTUAL</span>' : ''
+            ].join('');
+
+            const isDiscreteItem = mode === QUANTITY_MODES.DISCRETE;
+            let qtyDisplay = isDiscreteItem
+              ? formatServingLabel(activeServ, 2)
+              : `${Math.round(activeQty)} ${esc(item.unit)}`;
+            let subDisplay = '';
+            if (isPartiallyEaten) {
+              const progressText = formatConsumptionProgress(item, synced.eatenPhysical, synced.plannedPhysical, {
+                verb: consumptionLabels.pastLower,
+                eatenServings: synced.eatenServings,
+                plannedServings: synced.plannedServings,
+                knownIngredients: state.ingredients
+              });
+              subDisplay = `<span class="result-planned-sub">${esc(progressText)}</span>`;
+            } else if (isActual) {
+              const plannedText = isDiscreteItem
+                ? formatServingLabel(synced.plannedServings, 2)
+                : `${Math.round(item.plannedQuantity)} ${esc(item.unit)}`;
+              subDisplay = `<span class="result-planned-sub">planned ${esc(plannedText)}</span>`;
+            }
+            const servingsCaptionHtml = isDiscreteItem
+              ? ''
+              : `<span class="result-servings">(${activeServ.toFixed(2)} serv)</span>`;
+
+            const statusAriaLabel = isEaten
+              ? consumptionLabels.pastTitle
+              : (isPartiallyEaten
+                ? (isDiscreteItem
+                  ? `${consumptionLabels.partialPrefix}: ${formatServingNumber(synced.eatenServings, 2)}/${formatServingNumber(synced.plannedServings, 2)} servings`
+                  : `${consumptionLabels.partialPrefix}: ${Math.round(synced.eatenPhysical)}/${Math.round(synced.plannedPhysical)}`)
+                : consumptionLabels.holdPrompt);
+
+            return `
                 <div class="result-ingredient-row ${isActual ? 'is-actual' : ''} ${isEaten ? 'is-eaten' : ''} ${isPartiallyEaten ? 'is-partial' : ''}"
                      role="button"
                      tabindex="0"
@@ -1693,6 +1999,8 @@ export const UI = {
                      data-meal-name="${escAttr(meal.name)}"
                      data-ing-name="${escAttr(item.name)}"
                      data-unit="${escAttr(item.unit)}"
+                     data-quantity-mode="${escAttr(mode)}"
+                     data-serving-size="${servingSize || ''}"
                      data-planned="${plannedQty}"
                      data-eaten="${eatenQty}"
                      data-remaining="${remainingQty}"
@@ -1700,7 +2008,7 @@ export const UI = {
                      data-is-actual="${isActual ? 'true' : 'false'}"
                      data-is-eaten="${isEaten ? 'true' : 'false'}"
                      data-is-partial="${isPartiallyEaten ? 'true' : 'false'}"
-                     aria-label="${isEaten ? 'Eaten' : (isPartiallyEaten ? 'Partially eaten: ' + Math.round(eatenQty) + '/' + Math.round(plannedQty) : 'Hold to mark eaten')}: ${escAttr(item.name)} in ${escAttr(meal.name)}">
+                     aria-label="${statusAriaLabel}: ${escAttr(item.name)} in ${escAttr(meal.name)}">
                   <div class="hold-progress" aria-hidden="true">
                     <svg class="hold-progress-svg" preserveAspectRatio="none">
                       <path class="hold-progress-track" fill="none" vector-effect="non-scaling-stroke" />
@@ -1716,11 +2024,11 @@ export const UI = {
                       <span class="result-ingredient-qty">${qtyDisplay}</span>
                       ${badges}
                     </div>
-                    <span class="result-servings">(${item.servings.toFixed(2)} serv)</span>
+                    ${servingsCaptionHtml}
                   </div>
                 </div>
               `;
-            }).join('')
+          }).join('')
           : '<div class="result-no-items">No ingredients assigned</div>';
 
         let customGroupHTML = '';
@@ -1732,9 +2040,25 @@ export const UI = {
             const isEstFat = cf.confidence?.fat === 'estimated';
 
             const calStr = cf.calories !== null ? `${isEstCal ? '~' : ''}${Math.round(cf.calories)} kcal` : '—';
-            const proStr = cf.protein !== null ? `${isEstPro ? '~' : ''}${cf.protein}P` : '—P';
-            const carbStr = cf.carbs !== null ? `${isEstCarb ? '~' : ''}${cf.carbs}C` : '—C';
-            const fatStr = cf.fat !== null ? `${isEstFat ? '~' : ''}${cf.fat}F` : '—F';
+            const proStr = cf.protein !== null ? `${isEstPro ? '~' : ''}${formatCleanNutrient(cf.protein, { decimals: 1 })}P` : '—P';
+            const carbStr = cf.carbs !== null ? `${isEstCarb ? '~' : ''}${formatCleanNutrient(cf.carbs, { decimals: 1 })}C` : '—C';
+            const fatStr = cf.fat !== null ? `${isEstFat ? '~' : ''}${formatCleanNutrient(cf.fat, { decimals: 1 })}F` : '—F';
+            const cfPlanned = typeof cf.amountLogged === 'number' ? cf.amountLogged : cf.amount;
+            const cfEaten = typeof cf.amountEaten === 'number' ? cf.amountEaten : cfPlanned;
+            const cfHasPartial = cfEaten > 0 && cfEaten < cfPlanned;
+            const cfDesc = describeFoodQuantity(cf, {
+              quantity: cfHasPartial ? Math.max(0, cfPlanned - cfEaten) : cfPlanned,
+              knownIngredients: state.ingredients,
+              physicalFormatter: (v) => formatCleanNutrient(v, { decimals: 1 })
+            });
+            const cfSubText = cfHasPartial
+              ? `${cfDesc.text} (${formatConsumptionProgress(cf, cfEaten, cfPlanned, {
+                  knownIngredients: state.ingredients,
+                  eatenServings: cf.eatenServings,
+                  plannedServings: cf.servings,
+                  physicalFormatter: (v) => formatCleanNutrient(v, { decimals: 1 })
+                })})`
+              : cfDesc.text;
             const cfFib = parseOptionalNutrient(cf.fiber);
             const cfSod = parseOptionalNutrient(cf.sodium);
             const cfPot = parseOptionalNutrient(cf.potassium);
@@ -1746,7 +2070,7 @@ export const UI = {
               <div class="result-ingredient-row is-custom-consumed">
                 <div class="result-ingredient-left">
                   <span class="result-ingredient-name">Custom · ${esc(cf.name)}</span>
-                  <span class="result-planned-sub">${cf.amount} ${esc(cf.unit)}</span>
+                  <span class="result-planned-sub">${esc(cfSubText)}</span>
                 </div>
                 <div class="result-ingredient-right">
                   <div class="result-qty-line">
@@ -1878,6 +2202,8 @@ export const UI = {
           const mealName = row.dataset.mealName;
           const ingName = row.dataset.ingName;
           const unit = row.dataset.unit;
+          const quantityMode = row.dataset.quantityMode || 'continuous';
+          const servingSize = row.dataset.servingSize ? parseFloat(row.dataset.servingSize) : null;
           const plannedQuantity = parseFloat(row.dataset.planned) || 0;
           const actualQuantity = row.dataset.actual !== '' ? parseFloat(row.dataset.actual) : null;
           const isActual = row.dataset.isActual === 'true';
@@ -1888,6 +2214,8 @@ export const UI = {
             mealName,
             ingName,
             unit,
+            quantityMode,
+            servingSize,
             plannedQuantity,
             actualQuantity,
             isActual
@@ -1924,15 +2252,31 @@ export const UI = {
           const isEstFat = cf.confidence?.fat === 'estimated';
 
           const calStr = cf.calories !== null ? `${isEstCal ? '~' : ''}${Math.round(cf.calories)} kcal` : '—';
-          const proStr = cf.protein !== null ? `${isEstPro ? '~' : ''}${cf.protein}P` : '—P';
-          const carbStr = cf.carbs !== null ? `${isEstCarb ? '~' : ''}${cf.carbs}C` : '—C';
-          const fatStr = cf.fat !== null ? `${isEstFat ? '~' : ''}${cf.fat}F` : '—F';
+          const proStr = cf.protein !== null ? `${isEstPro ? '~' : ''}${formatCleanNutrient(cf.protein, { decimals: 1 })}P` : '—P';
+          const carbStr = cf.carbs !== null ? `${isEstCarb ? '~' : ''}${formatCleanNutrient(cf.carbs, { decimals: 1 })}C` : '—C';
+          const fatStr = cf.fat !== null ? `${isEstFat ? '~' : ''}${formatCleanNutrient(cf.fat, { decimals: 1 })}F` : '—F';
+          const cfPlanned = typeof cf.amountLogged === 'number' ? cf.amountLogged : cf.amount;
+          const cfEaten = typeof cf.amountEaten === 'number' ? cf.amountEaten : cfPlanned;
+          const cfHasPartial = cfEaten > 0 && cfEaten < cfPlanned;
+          const cfDesc = describeFoodQuantity(cf, {
+            quantity: cfHasPartial ? Math.max(0, cfPlanned - cfEaten) : cfPlanned,
+            knownIngredients: state.ingredients,
+            physicalFormatter: (v) => formatCleanNutrient(v, { decimals: 1 })
+          });
+          const cfSubText = cfHasPartial
+            ? `${cfDesc.text} (${formatConsumptionProgress(cf, cfEaten, cfPlanned, {
+                knownIngredients: state.ingredients,
+                eatenServings: cf.eatenServings,
+                plannedServings: cf.servings,
+                physicalFormatter: (v) => formatCleanNutrient(v, { decimals: 1 })
+              })})`
+            : cfDesc.text;
 
           return `
             <div class="result-ingredient-row is-custom-consumed">
               <div class="result-ingredient-left">
                 <span class="result-ingredient-name">Custom · ${esc(cf.name)}</span>
-                <span class="result-planned-sub">${cf.amount} ${esc(cf.unit)}</span>
+                <span class="result-planned-sub">${esc(cfSubText)}</span>
               </div>
               <div class="result-ingredient-right">
                 <div class="result-qty-line">
@@ -2051,36 +2395,81 @@ export const UI = {
       { key: 'fat', label: 'Fat', unit: 'g', round: false }
     ];
 
-    const summaryRows = macroLabels.map(m => {
-      const rawVal = effectiveTotals[m.key];
-      const hasNumeric = typeof rawVal === 'number' && Number.isFinite(rawVal);
-      const isUnknown = Boolean(effectiveTotals[`${m.key}Unknown`]);
-      const actual = hasNumeric
-        ? `${isUnknown ? '≥' : ''}${m.round ? Math.round(rawVal) : rawVal.toFixed(1)}`
+    const fmtSummaryVal = (val, isUnknown, round, hasKnown = true) => {
+      if (isUnknown && (!hasKnown || val === null || val === undefined)) return '—';
+      if (typeof val !== 'number' || !Number.isFinite(val)) return '—';
+      const prefix = isUnknown ? '≥' : '';
+      return `${prefix}${round ? Math.round(val) : val.toFixed(1)}`;
+    };
+
+    const hasCustomFoods = Boolean(state.customFoods && state.customFoods.length > 0 && effectiveCfTotals);
+
+    const summaryTableRows = macroLabels.map(m => {
+      const targetVal = state.targets[m.key];
+      const targetStr = (typeof targetVal === 'number' && Number.isFinite(targetVal))
+        ? `${m.round ? Math.round(targetVal) : formatCleanNutrient(targetVal, { decimals: 1 })}`
         : '—';
-      const target = state.targets[m.key];
-      const dev = effectiveDeviations[m.key] || { absolute: 0, percentage: 0 };
-      const absVal = m.round ? Math.abs(Math.round(dev.absolute)) : Math.abs(dev.absolute).toFixed(1);
-      const sign = dev.absolute > 0.001 ? '+' : dev.absolute < -0.001 ? '-' : '';
-      const isZero = Math.abs(dev.absolute) < (m.round ? 1 : 0.05);
-      const cls = isZero ? 'deviation-zero' : 'deviation-error';
-      const pctFormatted = isZero ? '0.0%' : formatPercent(dev.percentage, 1, true);
-      const devFormatted = !hasNumeric
-        ? '—'
-        : (isZero ? `0${m.unit} (0.0%)` : `${sign}${absVal}${m.unit} (${pctFormatted})`);
+
+      const cfRaw = hasCustomFoods ? effectiveCfTotals[m.key] : 0;
+      const cfUnknown = hasCustomFoods && Boolean(effectiveCfTotals[`${m.key}Unknown`]);
+      const cfHasKnown = hasCustomFoods
+        ? (effectiveCfTotals[`${m.key}HasKnown`] !== undefined
+          ? Boolean(effectiveCfTotals[`${m.key}HasKnown`])
+          : (typeof cfRaw === 'number' && cfRaw > 0))
+        : true;
+      const customStr = hasCustomFoods
+        ? fmtSummaryVal(cfRaw, cfUnknown, m.round, cfHasKnown)
+        : (m.round ? '0' : '0.0');
+
+      const optRaw = r.totals?.[m.key];
+      const optStr = fmtSummaryVal(optRaw, Boolean(r.totals?.[`${m.key}Unknown`]), m.round);
+
+      const totRaw = effectiveTotals[m.key];
+      const totUnknown = Boolean(effectiveTotals[`${m.key}Unknown`]);
+      const totStr = fmtSummaryVal(totRaw, totUnknown, m.round);
 
       return `
-        <div class="consolidated-row">
-          <span class="macro-name">${m.label}</span>
-          <div class="macro-values">
-            <span class="macro-actual">${actual}</span>
-            <span class="macro-target">/ ${target}${m.unit}</span>
-            <span class="macro-slash">/</span>
-            <span class="macro-dev ${cls}">${devFormatted}</span>
-          </div>
-        </div>
+        <tr>
+          <th scope="row" class="summary-col-metric">
+            <span class="summary-metric-name">${m.label}</span>
+            <span class="summary-metric-unit">${m.unit}</span>
+          </th>
+          <td class="summary-col-num summary-col-muted">${customStr}</td>
+          <td class="summary-col-num summary-col-muted">${optStr}</td>
+          <td class="summary-col-num summary-col-total">${totStr}</td>
+          <td class="summary-col-num summary-col-target">${targetStr}</td>
+        </tr>
       `;
     }).join('');
+
+    const calRaw = effectiveTotals.calories;
+    const calHasNumeric = typeof calRaw === 'number' && Number.isFinite(calRaw);
+    const calDev = effectiveDeviations.calories || { absolute: 0, percentage: 0 };
+    const calDiffAbs = Math.abs(Math.round(calDev.absolute));
+    const calDiffSign = calDev.absolute > 0.001 ? '+' : calDev.absolute < -0.001 ? '-' : '';
+    const calDiffIsZero = Math.abs(calDev.absolute) < 1;
+    const calDiffCls = calDiffIsZero ? 'deviation-zero' : 'deviation-error';
+    const calPctFormatted = calDiffIsZero ? '0.0%' : formatPercent(calDev.percentage, 1, true);
+    const calDiffText = !calHasNumeric
+      ? '—'
+      : (calDiffIsZero ? '0 kcal (0.0%)' : `${calDiffSign}${calDiffAbs} kcal (${calPctFormatted})`);
+
+    const allMacrosMatch = macroLabels.every(m => {
+      const val = effectiveTotals[m.key];
+      const tgt = state.targets[m.key];
+      if (typeof val !== 'number' || !Number.isFinite(val) || typeof tgt !== 'number' || !Number.isFinite(tgt)) {
+        return false;
+      }
+      const tol = m.round ? 1 : 0.05;
+      return Math.abs(val - tgt) < tol;
+    });
+
+    const effectiveApproximate = !allMacrosMatch && (
+      Math.abs((effectiveDeviations.calories?.absolute ?? 0)) > 50 ||
+      Math.abs((effectiveDeviations.protein?.percentage ?? 0)) > 5 ||
+      Math.abs((effectiveDeviations.carbs?.percentage ?? 0)) > 5 ||
+      Math.abs((effectiveDeviations.fat?.percentage ?? 0)) > 5
+    );
 
     const microSummaryDefs = [
       { key: 'fiber', label: 'Dietary Fiber', unit: 'g' },
@@ -2095,19 +2484,18 @@ export const UI = {
       const valHtml = hasNumeric
         ? `${isUnknown ? '≥' : ''}${formatCleanNutrient(rawVal, { decimals: 1 })} ${m.unit}`
         : '—';
-      const statusHtml = !hasNumeric
-        ? '<span class="macro-target">no data</span>'
+      const incompleteTagHtml = !hasNumeric
+        ? '<span class="summary-micro-tag is-missing" title="No ingredients have recorded data for this nutrient">no data</span>'
         : (isUnknown
-          ? '<span class="macro-target micro-partial-tag" title="Contains ingredients with missing data">partial</span>'
-          : '<span class="macro-target">complete</span>');
+          ? '<span class="summary-micro-tag is-partial" title="Some ingredients are missing data for this nutrient">partial data</span>'
+          : '');
 
       return `
-        <div class="consolidated-row consolidated-micro-row">
-          <span class="macro-name">${m.label}</span>
-          <div class="macro-values">
-            <span class="macro-actual">${valHtml}</span>
-            <span class="macro-slash">·</span>
-            ${statusHtml}
+        <div class="summary-micro-row">
+          <span class="summary-micro-name">${m.label}</span>
+          <div class="summary-micro-right">
+            <span class="summary-micro-val">${valHtml}</span>
+            ${incompleteTagHtml}
           </div>
         </div>
       `;
@@ -2118,7 +2506,8 @@ export const UI = {
       const today = getLocalDateString();
       const existingSnapshot = state.intakeHistory && state.intakeHistory[today];
       const isSnapshotted = Boolean(existingSnapshot);
-      const snapshotBtnText = isSnapshotted ? 'UPDATE EATEN SNAPSHOT' : 'SNAPSHOT EATEN ITEMS';
+      const snapshotBtnText = isSnapshotted ? 'UPDATE TODAY SNAPSHOT' : 'SNAPSHOT TODAY';
+      const yesterday = addLocalCalendarDays(today, -1);
       const snapshotItemCount = existingSnapshot?.eatenItemCount ?? null;
 
       let snapshotKcalDisplay = '—';
@@ -2130,53 +2519,12 @@ export const UI = {
         }
       }
 
+      const snapshotBadgeTitle = existingSnapshot?.totals?.caloriesUnknown
+        ? `Known subtotal; contains items with unknown calories${existingSnapshot?.recordedAt ? ` (recorded ${formatDateTime12h(existingSnapshot.recordedAt)})` : ''}`
+        : (existingSnapshot?.recordedAt ? `Recorded ${formatDateTime12h(existingSnapshot.recordedAt)}` : '');
       const snapshotBadge = isSnapshotted
-        ? `<span class="snapshot-status-badge"${existingSnapshot?.totals?.caloriesUnknown ? ' title="Known subtotal; contains items with unknown calories"' : ''}>Eaten: ${snapshotItemCount !== null ? `${snapshotItemCount} item${snapshotItemCount !== 1 ? 's' : ''} · ` : ''}${snapshotKcalDisplay}</span>`
+        ? `<span class="snapshot-status-badge"${snapshotBadgeTitle ? ` title="${escAttr(snapshotBadgeTitle)}"` : ''}><span>Eaten</span>${snapshotItemCount !== null ? `<span>${snapshotItemCount} item${snapshotItemCount !== 1 ? 's' : ''}</span>` : ''}<span>${snapshotKcalDisplay}</span></span>`
         : '';
-
-      let breakdownBoxHTML = '';
-      if (state.customFoods && state.customFoods.length > 0 && effectiveCfTotals) {
-        const cf = effectiveCfTotals;
-        const calStr = cf.caloriesUnknown
-          ? (cf.caloriesHasKnown && cf.calories > 0 ? `≥${Math.round(cf.calories)} kcal` : '—')
-          : `${Math.round(cf.calories)} kcal`;
-        const pStr = cf.proteinUnknown ? '—' : `${cf.protein.toFixed(1)}g`;
-        const cStr = cf.carbsUnknown ? '—' : `${cf.carbs.toFixed(1)}g`;
-        const fStr = cf.fatUnknown ? '—' : `${cf.fat.toFixed(1)}g`;
-        const totCalStr = typeof effectiveTotals.calories === 'number'
-          ? `${effectiveTotals.caloriesUnknown ? '≥' : ''}${Math.round(effectiveTotals.calories)} kcal`
-          : '—';
-        const totPStr = typeof effectiveTotals.protein === 'number'
-          ? `${effectiveTotals.proteinUnknown ? '≥' : ''}${effectiveTotals.protein.toFixed(1)}P`
-          : '—P';
-        const totCStr = typeof effectiveTotals.carbs === 'number'
-          ? `${effectiveTotals.carbsUnknown ? '≥' : ''}${effectiveTotals.carbs.toFixed(1)}C`
-          : '—C';
-        const totFStr = typeof effectiveTotals.fat === 'number'
-          ? `${effectiveTotals.fatUnknown ? '≥' : ''}${effectiveTotals.fat.toFixed(1)}F`
-          : '—F';
-
-        breakdownBoxHTML = `
-          <div class="summary-breakdown-box">
-            <div class="summary-breakdown-row">
-              <span class="summary-breakdown-lbl">TARGET</span>
-              <span>${Math.round(state.targets.calories)} kcal | ${Math.round(state.targets.protein)}P | ${Math.round(state.targets.carbs)}C | ${Math.round(state.targets.fat)}F</span>
-            </div>
-            <div class="summary-breakdown-row">
-              <span class="summary-breakdown-lbl">CUSTOM FOODS</span>
-              <span>${calStr} | ${pStr}P | ${cStr}C | ${fStr}F</span>
-            </div>
-            <div class="summary-breakdown-row">
-              <span class="summary-breakdown-lbl">OPTIMIZED FOODS</span>
-              <span>${Math.round(r.totals.calories)} kcal | ${r.totals.protein.toFixed(1)}P | ${r.totals.carbs.toFixed(1)}C | ${r.totals.fat.toFixed(1)}F</span>
-            </div>
-            <div class="summary-breakdown-row is-total">
-              <span class="summary-breakdown-lbl">TOTAL</span>
-              <span>${totCalStr} | ${totPStr} | ${totCStr} | ${totFStr}</span>
-            </div>
-          </div>
-        `;
-      }
 
       dailySummaryEl.innerHTML = `
         <div class="summary-card">
@@ -2184,47 +2532,200 @@ export const UI = {
             <div class="summary-title">Daily Summary</div>
             ${snapshotBadge}
           </div>
-          ${breakdownBoxHTML}
-          <div class="consolidated-summary-list">
-            ${summaryRows}
-            ${microSummaryRows}
+
+          <div class="summary-table-wrap">
+            <table class="daily-summary-table">
+              <thead>
+                <tr>
+                  <th scope="col" class="summary-col-metric">Nutrient</th>
+                  <th scope="col" class="summary-col-num">Custom</th>
+                  <th scope="col" class="summary-col-num">Optimized</th>
+                  <th scope="col" class="summary-col-num">Total</th>
+                  <th scope="col" class="summary-col-num">Target</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${summaryTableRows}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="summary-cal-diff-row">
+            <span class="summary-cal-diff-lbl">Calorie difference</span>
+            <span class="summary-cal-diff-val ${calDiffCls}">${calDiffText}</span>
+          </div>
+
+          <div class="summary-micros-section">
+            <div class="summary-micros-title">Micronutrients</div>
+            <div class="summary-micros-list">
+              ${microSummaryRows}
+            </div>
           </div>
           <div class="summary-actions">
             <button type="button" class="btn btn-sm ${isSnapshotted ? 'btn-update-snapshot' : 'btn-snapshot'}" id="snapshot-intake-btn">
               ${snapshotBtnText}
             </button>
+            <button type="button" class="btn btn-sm" id="late-snapshot-toggle-btn">LOG LATE SNAPSHOT</button>
+          </div>
+          <div id="today-overwrite-confirm" class="late-snapshot-panel hidden">
+            <div class="late-snapshot-warning">A snapshot already exists for today (${esc(formatDateMMDDYYYY(today))} — ${esc(snapshotKcalDisplay)}). Overwrite today's snapshot?</div>
+            <div class="late-snapshot-actions">
+              <button type="button" class="btn btn-sm btn-primary" id="today-overwrite-yes-btn">CONFIRM OVERWRITE</button>
+              <button type="button" class="btn btn-sm" id="today-overwrite-cancel-btn">CANCEL</button>
+            </div>
+          </div>
+          <div id="late-snapshot-panel" class="late-snapshot-panel hidden">
+            <div class="late-snapshot-row">
+              <label for="late-snapshot-date" class="late-snapshot-label">Snapshot Date</label>
+              <input type="date" id="late-snapshot-date" class="late-snapshot-date-input" value="${escAttr(yesterday)}" max="${escAttr(yesterday)}" />
+            </div>
+            <div id="late-snapshot-duplicate-warning" class="late-snapshot-warning hidden"></div>
+            <label id="late-snapshot-overwrite-wrap" class="late-snapshot-overwrite-wrap hidden">
+              <input type="checkbox" id="late-snapshot-overwrite-confirm" />
+              <span>Overwrite existing snapshot for this date</span>
+            </label>
+            <div id="late-snapshot-error" class="late-snapshot-error hidden"></div>
+            <div class="late-snapshot-actions">
+              <button type="button" class="btn btn-sm btn-primary" id="late-snapshot-save-btn">SAVE LATE SNAPSHOT</button>
+              <button type="button" class="btn btn-sm" id="late-snapshot-cancel-btn">CANCEL</button>
+            </div>
           </div>
         </div>
       `;
 
+      const commitSnapshotForDate = (targetDate, anchorBtn, { isLate = false, allowOverwrite = false } = {}) => {
+        const snapshot = createIntakeSnapshot(state, targetDate, new Date().toISOString(), {
+          todayDate: today,
+          isLate
+        });
+
+        if (!snapshot || snapshot.eatenItemCount === 0) {
+          UI._showSnapshotHint(anchorBtn, 'Mark items as EATEN first (hold an ingredient row) or add custom foods.', 'warn');
+          return false;
+        }
+
+        const res = recordIntakeSnapshot(state.intakeHistory, snapshot, { allowOverwrite });
+        if (!res.error) {
+          state.intakeHistory = res.intakeHistory;
+          state.backfillReport = null;
+          Persistence.save();
+          UI.renderResults({ scroll: false });
+          UI.renderWeightTab();
+          return true;
+        } else {
+          UI._showSnapshotHint(anchorBtn, `Snapshot failed: ${res.error}`, 'error');
+          return false;
+        }
+      };
+
       const snapshotBtn = document.getElementById('snapshot-intake-btn');
+      const todayConfirmPanel = document.getElementById('today-overwrite-confirm');
+      const todayOverwriteYesBtn = document.getElementById('today-overwrite-yes-btn');
+      const todayOverwriteCancelBtn = document.getElementById('today-overwrite-cancel-btn');
+
       if (snapshotBtn) {
         snapshotBtn.addEventListener('click', () => {
-          const snapshot = createIntakeSnapshot(state, today);
-
-          // No items to record
-          if (!snapshot || snapshot.eatenItemCount === 0) {
+          const checkSnap = createIntakeSnapshot(state, today, null, { todayDate: today, isLate: false });
+          if (!checkSnap || checkSnap.eatenItemCount === 0) {
             UI._showSnapshotHint(snapshotBtn, 'Mark items as EATEN first (hold an ingredient row) or add custom foods.', 'warn');
             return;
           }
-
-          const res = recordIntakeSnapshot(state.intakeHistory, snapshot);
-          if (!res.error) {
-            state.intakeHistory = res.intakeHistory;
-            Persistence.save();
-            UI.renderResults({ scroll: false });
-            UI.renderWeightTab();
-          } else {
-            UI._showSnapshotHint(snapshotBtn, `Snapshot failed: ${res.error}`, 'error');
+          if (state.intakeHistory && state.intakeHistory[today]) {
+            todayConfirmPanel?.classList.remove('hidden');
+            return;
           }
+          commitSnapshotForDate(today, snapshotBtn, { isLate: false, allowOverwrite: false });
         });
       }
+
+      todayOverwriteYesBtn?.addEventListener('click', () => {
+        commitSnapshotForDate(today, snapshotBtn || todayOverwriteYesBtn, { isLate: false, allowOverwrite: true });
+      });
+      todayOverwriteCancelBtn?.addEventListener('click', () => {
+        todayConfirmPanel?.classList.add('hidden');
+      });
+
+      const lateToggleBtn = document.getElementById('late-snapshot-toggle-btn');
+      const latePanel = document.getElementById('late-snapshot-panel');
+      const lateDateInput = document.getElementById('late-snapshot-date');
+      const lateDupWarn = document.getElementById('late-snapshot-duplicate-warning');
+      const lateOverwriteWrap = document.getElementById('late-snapshot-overwrite-wrap');
+      const lateOverwriteCheck = document.getElementById('late-snapshot-overwrite-confirm');
+      const lateErrEl = document.getElementById('late-snapshot-error');
+      const lateSaveBtn = document.getElementById('late-snapshot-save-btn');
+      const lateCancelBtn = document.getElementById('late-snapshot-cancel-btn');
+
+      const updateLateDuplicateState = () => {
+        const selDate = lateDateInput?.value || '';
+        const existing = selDate && state.intakeHistory ? state.intakeHistory[selDate] : null;
+        if (lateErrEl) {
+          lateErrEl.textContent = '';
+          lateErrEl.classList.add('hidden');
+        }
+        if (existing) {
+          const exCal = existing.totals && typeof existing.totals.calories === 'number'
+            ? `${Math.round(existing.totals.calories)} kcal`
+            : 'recorded intake';
+          if (lateDupWarn) {
+            lateDupWarn.textContent = `Warning: Snapshot already exists for ${formatDateMMDDYYYY(selDate)} (${exCal}). Confirm below to overwrite.`;
+            lateDupWarn.classList.remove('hidden');
+          }
+          lateOverwriteWrap?.classList.remove('hidden');
+        } else {
+          lateDupWarn?.classList.add('hidden');
+          lateOverwriteWrap?.classList.add('hidden');
+          if (lateOverwriteCheck) lateOverwriteCheck.checked = false;
+        }
+      };
+
+      lateToggleBtn?.addEventListener('click', () => {
+        if (!latePanel) return;
+        const nowHidden = latePanel.classList.toggle('hidden');
+        if (!nowHidden) {
+          if (lateDateInput && !lateDateInput.value) {
+            lateDateInput.value = yesterday;
+          }
+          updateLateDuplicateState();
+        }
+      });
+
+      lateDateInput?.addEventListener('change', updateLateDuplicateState);
+      lateCancelBtn?.addEventListener('click', () => {
+        latePanel?.classList.add('hidden');
+      });
+
+      lateSaveBtn?.addEventListener('click', () => {
+        const selDate = lateDateInput?.value?.trim() || '';
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(selDate)) {
+          if (lateErrEl) {
+            lateErrEl.textContent = 'Select a valid date (MM/DD/YYYY).';
+            lateErrEl.classList.remove('hidden');
+          }
+          return;
+        }
+        if (selDate >= today) {
+          if (lateErrEl) {
+            lateErrEl.textContent = 'Late snapshot date must be prior to today. Use Snapshot Today for today.';
+            lateErrEl.classList.remove('hidden');
+          }
+          return;
+        }
+        const exists = Boolean(state.intakeHistory && state.intakeHistory[selDate]);
+        if (exists && !lateOverwriteCheck?.checked) {
+          if (lateErrEl) {
+            lateErrEl.textContent = 'Check the overwrite confirmation box to replace the existing snapshot for this date.';
+            lateErrEl.classList.remove('hidden');
+          }
+          return;
+        }
+        commitSnapshotForDate(selDate, lateSaveBtn, { isLate: true, allowOverwrite: exists });
+      });
     }
 
     // Approximate notice
     const notice = document.getElementById('approx-notice');
     if (notice) {
-      if (r.approximate) {
+      if (effectiveApproximate) {
         notice.textContent = 'Approximate nutritional solution: Result deviates from target macros due to ingredient bounds or limits.';
         notice.classList.remove('hidden');
       } else {
@@ -2254,6 +2755,7 @@ export const UI = {
     }
 
     section.classList.add('visible');
+    UI.renderStatsForNerds();
     if (scroll) {
       section.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
@@ -2282,17 +2784,37 @@ export const UI = {
     const eatTotals = consumption.eatenTotals;
 
     const rowsHTML = consumption.items.map(item => {
+      const mode = item.quantityMode || resolveFoodQuantityMode(item, state.ingredients);
+      const isDiscrete = mode === QUANTITY_MODES.DISCRETE;
+      const servingSize = resolveServingSize(item, state.ingredients) || 1;
+      const plannedServ = typeof item.plannedServings === 'number'
+        ? item.plannedServings
+        : ((item.plannedAmount || 0) / servingSize);
+      const eatenServ = typeof item.eatenServings === 'number'
+        ? item.eatenServings
+        : ((item.eatenAmount || 0) / servingSize);
+      const remServ = typeof item.remainingServings === 'number'
+        ? item.remainingServings
+        : Math.max(0, plannedServ - eatenServ);
+
       const roundedRemaining = Math.round(item.remainingAmount || 0);
-      const isCompleted = roundedRemaining <= 0;
-      const remValFormatted = isCompleted
-        ? `<span class="remaining-zero-badge">0 ${esc(item.unit)}</span>`
-        : `${roundedRemaining} ${esc(item.unit)}`;
+      const isCompleted = isDiscrete ? remServ <= 1e-6 : roundedRemaining <= 0;
+      const remValFormatted = isDiscrete
+        ? (isCompleted ? `<span class="remaining-zero-badge">0 servings</span>` : esc(formatServingLabel(remServ, 2)))
+        : (isCompleted ? `<span class="remaining-zero-badge">0 ${esc(item.unit)}</span>` : `${roundedRemaining} ${esc(item.unit)}`);
+      const plannedValFormatted = isDiscrete
+        ? esc(formatServingLabel(plannedServ, 2))
+        : `${Math.round(item.plannedAmount || 0)} ${esc(item.unit)}`;
+      const inputVal = isDiscrete
+        ? (eatenServ > 1e-6 ? formatServingNumber(eatenServ, 2) : '')
+        : (item.eatenAmount > 0 ? (Math.round(item.eatenAmount * 10) / 10) : '');
+      const inputUnitLabel = isDiscrete ? 'serv' : esc(item.unit);
 
       const customBadge = item.custom ? '<span class="custom-badge">CUSTOM</span>' : '';
       const unplannedBadge = item.unplanned ? '<span class="unplanned-tag">UNPLANNED</span>' : '';
 
       return `
-        <tr class="consumption-row ${isCompleted ? 'is-completed' : ''}" data-food-id="${escAttr(item.foodDefinitionId)}">
+        <tr class="consumption-row ${isCompleted ? 'is-completed' : ''}" data-food-id="${escAttr(item.foodDefinitionId)}" data-quantity-mode="${escAttr(mode)}" data-serving-size="${servingSize}">
           <td class="col-food">
             <span class="consumption-food-name">
               ${esc(item.name)}
@@ -2302,16 +2824,18 @@ export const UI = {
             <span class="consumption-food-id">ID: ${esc(item.foodDefinitionId)}</span>
           </td>
           <td class="col-planned">
-            ${Math.round(item.plannedAmount || 0)} ${esc(item.unit)}
+            ${plannedValFormatted}
           </td>
           <td class="col-ate">
             <div class="ate-input-cell">
               <input type="number" class="ate-so-far-input"
                      data-food-id="${escAttr(item.foodDefinitionId)}"
-                     value="${item.eatenAmount > 0 ? (Math.round(item.eatenAmount * 10) / 10) : ''}"
+                     data-quantity-mode="${escAttr(mode)}"
+                     data-serving-size="${servingSize}"
+                     value="${inputVal}"
                      min="0" step="any" placeholder="0" inputmode="decimal"
                      aria-label="Ate so far for ${escAttr(item.name)}" />
-              <span class="ate-input-unit">${esc(item.unit)}</span>
+              <span class="ate-input-unit">${inputUnitLabel}</span>
               <button type="button" class="btn-apply-eaten" data-food-id="${escAttr(item.foodDefinitionId)}" title="Apply to meal ingredients">Apply</button>
             </div>
           </td>
@@ -2322,25 +2846,22 @@ export const UI = {
       `;
     }).join('');
 
-    const formatBannerMicros = (totalsObj) => {
-      const fmtOne = (k, u, lbl) => {
-        const v = totalsObj[k];
-        const unk = Boolean(totalsObj[`${k}Unknown`]);
-        if (v === null || v === undefined || typeof v !== 'number' || !Number.isFinite(v)) {
-          return `${lbl}: —`;
-        }
-        return `${lbl}: ${unk ? '≥' : ''}${formatCleanNutrient(v, { decimals: 1 })}${u}`;
-      };
-      return `${fmtOne('fiber', 'g', 'Fib')} | ${fmtOne('sodium', 'mg', 'Na')} | ${fmtOne('potassium', 'mg', 'K')}`;
-    };
+    const formatBannerNutrientVal = UI._formatConsumptionVal.bind(UI);
 
-    const formatRemMicroHtml = (val, unit, isUnknown) => {
-      if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
-        return '<span class="dim-dash">—</span>';
-      }
-      const prefix = isUnknown ? '≥' : '';
-      return `${prefix}${formatCleanNutrient(val, { decimals: 1 })} <span class="unit">${unit}</span>`;
-    };
+    const eatenItemsHtml = [
+      { key: 'calories', label: 'Calories', unit: 'kcal', decimals: 0 },
+      { key: 'protein', label: 'Protein', unit: 'g', decimals: 1 },
+      { key: 'carbs', label: 'Carbs', unit: 'g', decimals: 1 },
+      { key: 'fat', label: 'Fat', unit: 'g', decimals: 1 },
+      { key: 'fiber', label: 'Fiber', unit: 'g', decimals: 1 },
+      { key: 'sodium', label: 'Sodium', unit: 'mg', decimals: 1 },
+      { key: 'potassium', label: 'Potassium', unit: 'mg', decimals: 1 }
+    ].map(n => `
+      <div class="remaining-eaten-item">
+        <span class="remaining-eaten-lbl">${n.label}</span>
+        <span class="remaining-eaten-val" data-eaten-nutrient="${n.key}">${formatBannerNutrientVal(eatTotals[n.key], n.unit, n.decimals, Boolean(eatTotals[`${n.key}Unknown`]))}</span>
+      </div>
+    `).join('');
 
     const consumptionCollapsed = UI.getCollapseState('consumption-container');
     container.innerHTML = `
@@ -2356,39 +2877,54 @@ export const UI = {
           <div class="consumption-content-inner">
             <div class="remaining-hero-banner">
               <div class="remaining-hero-header">
-                <span class="remaining-hero-title">Remaining Today</span>
-                <span class="remaining-hero-sub">Eaten: ${Math.round(eatTotals.calories)} kcal | ${eatTotals.protein.toFixed(1)}P | ${eatTotals.carbs.toFixed(1)}C | ${eatTotals.fat.toFixed(1)}F | ${formatBannerMicros(eatTotals)}</span>
+                <div class="remaining-hero-title-group">
+                  <span class="remaining-hero-title">Left in plan</span>
+                  <span class="remaining-hero-note">Planned total minus eaten</span>
+                </div>
               </div>
+
+              <div class="remaining-cal-hero">
+                <span class="remaining-macro-label remaining-cal-label">Calories</span>
+                <span class="remaining-macro-val remaining-cal-val" data-nutrient="calories">${formatBannerNutrientVal(remTotals.calories, 'kcal', 0, Boolean(remTotals.caloriesUnknown))}</span>
+              </div>
+
               <div class="remaining-macro-grid">
                 <div class="remaining-macro-pill">
-                  <span class="remaining-macro-label">Calories</span>
-                  <span class="remaining-macro-val" data-nutrient="calories">${Math.round(remTotals.calories)} <span class="unit">kcal</span></span>
-                </div>
-                <div class="remaining-macro-pill">
                   <span class="remaining-macro-label">Protein</span>
-                  <span class="remaining-macro-val" data-nutrient="protein">${remTotals.protein.toFixed(1)} <span class="unit">g</span></span>
+                  <span class="remaining-macro-val" data-nutrient="protein">${formatBannerNutrientVal(remTotals.protein, 'g', 1, Boolean(remTotals.proteinUnknown))}</span>
                 </div>
                 <div class="remaining-macro-pill">
                   <span class="remaining-macro-label">Carbs</span>
-                  <span class="remaining-macro-val" data-nutrient="carbs">${remTotals.carbs.toFixed(1)} <span class="unit">g</span></span>
+                  <span class="remaining-macro-val" data-nutrient="carbs">${formatBannerNutrientVal(remTotals.carbs, 'g', 1, Boolean(remTotals.carbsUnknown))}</span>
                 </div>
                 <div class="remaining-macro-pill">
                   <span class="remaining-macro-label">Fat</span>
-                  <span class="remaining-macro-val" data-nutrient="fat">${remTotals.fat.toFixed(1)} <span class="unit">g</span></span>
+                  <span class="remaining-macro-val" data-nutrient="fat">${formatBannerNutrientVal(remTotals.fat, 'g', 1, Boolean(remTotals.fatUnknown))}</span>
                 </div>
               </div>
-              <div class="remaining-micro-grid">
-                <div class="remaining-macro-pill">
-                  <span class="remaining-macro-label">Fiber</span>
-                  <span class="remaining-macro-val" data-nutrient="fiber">${formatRemMicroHtml(remTotals.fiber, 'g', remTotals.fiberUnknown)}</span>
+
+              <div class="remaining-micro-section">
+                <div class="remaining-micro-heading">Micronutrients left in plan</div>
+                <div class="remaining-micro-grid">
+                  <div class="remaining-macro-pill remaining-micro-pill">
+                    <span class="remaining-macro-label">Fiber</span>
+                    <span class="remaining-macro-val" data-nutrient="fiber">${formatBannerNutrientVal(remTotals.fiber, 'g', 1, remTotals.fiberUnknown)}</span>
+                  </div>
+                  <div class="remaining-macro-pill remaining-micro-pill">
+                    <span class="remaining-macro-label">Sodium</span>
+                    <span class="remaining-macro-val" data-nutrient="sodium">${formatBannerNutrientVal(remTotals.sodium, 'mg', 1, remTotals.sodiumUnknown)}</span>
+                  </div>
+                  <div class="remaining-macro-pill remaining-micro-pill">
+                    <span class="remaining-macro-label">Potassium</span>
+                    <span class="remaining-macro-val" data-nutrient="potassium">${formatBannerNutrientVal(remTotals.potassium, 'mg', 1, remTotals.potassiumUnknown)}</span>
+                  </div>
                 </div>
-                <div class="remaining-macro-pill">
-                  <span class="remaining-macro-label">Sodium</span>
-                  <span class="remaining-macro-val" data-nutrient="sodium">${formatRemMicroHtml(remTotals.sodium, 'mg', remTotals.sodiumUnknown)}</span>
-                </div>
-                <div class="remaining-macro-pill">
-                  <span class="remaining-macro-label">Potassium</span>
-                  <span class="remaining-macro-val" data-nutrient="potassium">${formatRemMicroHtml(remTotals.potassium, 'mg', remTotals.potassiumUnknown)}</span>
+              </div>
+
+              <div class="remaining-eaten-panel">
+                <div class="remaining-eaten-title">Eaten so far</div>
+                <div class="remaining-eaten-grid">
+                  ${eatenItemsHtml}
                 </div>
               </div>
             </div>
@@ -2437,6 +2973,16 @@ export const UI = {
       });
     }
 
+    const toPhysicalFromInput = (input, val) => {
+      const num = (!isNaN(val) && val > 0) ? val : 0;
+      const mode = input?.dataset?.quantityMode || 'continuous';
+      const servSize = parseFloat(input?.dataset?.servingSize);
+      if (mode === QUANTITY_MODES.DISCRETE && Number.isFinite(servSize) && servSize > 0) {
+        return num * servSize;
+      }
+      return num;
+    };
+
     container.querySelectorAll('.btn-apply-eaten').forEach(btn => {
       btn.addEventListener('click', function () {
         const foodId = this.dataset.foodId;
@@ -2444,7 +2990,7 @@ export const UI = {
         const input = row?.querySelector('.ate-so-far-input');
         if (!input) return;
         const val = parseFloat(input.value);
-        const totalEaten = (!isNaN(val) && val > 0) ? val : 0;
+        const totalEaten = toPhysicalFromInput(input, val);
         Optimization.applyConsolidatedToIngredients(foodId, totalEaten);
         if (!state.ateSoFar) state.ateSoFar = {};
         if (totalEaten > 0) {
@@ -2470,16 +3016,26 @@ export const UI = {
       input.addEventListener('input', function () {
         const foodId = this.dataset.foodId;
         const val = parseFloat(this.value);
+        const totalEaten = toPhysicalFromInput(this, val);
         if (!state.ateSoFar) state.ateSoFar = {};
-        if (isNaN(val) || val <= 0) {
+        if (isNaN(val) || totalEaten <= 0) {
           delete state.ateSoFar[foodId];
         } else {
-          state.ateSoFar[foodId] = val;
+          state.ateSoFar[foodId] = totalEaten;
         }
         Persistence.save();
         UI.updateConsumptionDisplay(container);
       });
     });
+  },
+
+  _formatConsumptionVal(val, unit, decimals, isUnknown) {
+    if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
+      return '<span class="dim-dash">—</span>';
+    }
+    const prefix = isUnknown ? '≥' : '';
+    const numStr = decimals === 0 ? `${Math.round(val)}` : formatCleanNutrient(val, { decimals });
+    return `${prefix}${numStr} <span class="unit">${unit}</span>`;
   },
 
   updateConsumptionDisplay(container) {
@@ -2491,57 +3047,50 @@ export const UI = {
     const remTotals = consumption.remainingTotals;
     const eatTotals = consumption.eatenTotals;
 
-    const fmtOneBanner = (k, u, lbl) => {
-      const v = eatTotals[k];
-      const unk = Boolean(eatTotals[`${k}Unknown`]);
-      if (v === null || v === undefined || typeof v !== 'number' || !Number.isFinite(v)) {
-        return `${lbl}: —`;
-      }
-      return `${lbl}: ${unk ? '≥' : ''}${formatCleanNutrient(v, { decimals: 1 })}${u}`;
-    };
+    const bannerSpecs = [
+      { key: 'calories', unit: 'kcal', decimals: 0 },
+      { key: 'protein', unit: 'g', decimals: 1 },
+      { key: 'carbs', unit: 'g', decimals: 1 },
+      { key: 'fat', unit: 'g', decimals: 1 },
+      { key: 'fiber', unit: 'g', decimals: 1 },
+      { key: 'sodium', unit: 'mg', decimals: 1 },
+      { key: 'potassium', unit: 'mg', decimals: 1 }
+    ];
 
-    const bannerSub = container.querySelector('.remaining-hero-sub');
-    if (bannerSub) {
-      bannerSub.textContent = `Eaten: ${Math.round(eatTotals.calories)} kcal | ${eatTotals.protein.toFixed(1)}P | ${eatTotals.carbs.toFixed(1)}C | ${eatTotals.fat.toFixed(1)}F | ${fmtOneBanner('fiber', 'g', 'Fib')} | ${fmtOneBanner('sodium', 'mg', 'Na')} | ${fmtOneBanner('potassium', 'mg', 'K')}`;
-    }
-    const setPill = (nutrient, html) => {
-      const el = container.querySelector(`.remaining-macro-val[data-nutrient="${nutrient}"]`);
-      if (el) el.innerHTML = html;
-    };
-    const fmtRemMicro = (val, unit, isUnknown) => {
-      if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
-        return '<span class="dim-dash">—</span>';
+    bannerSpecs.forEach(({ key, unit, decimals }) => {
+      const eatenEl = container.querySelector(`.remaining-eaten-val[data-eaten-nutrient="${key}"]`);
+      if (eatenEl) {
+        eatenEl.innerHTML = UI._formatConsumptionVal(eatTotals[key], unit, decimals, Boolean(eatTotals[`${key}Unknown`]));
       }
-      return `${isUnknown ? '≥' : ''}${formatCleanNutrient(val, { decimals: 1 })} <span class="unit">${unit}</span>`;
-    };
-    const pills = container.querySelectorAll('.remaining-macro-val');
-    if (container.querySelector('.remaining-macro-val[data-nutrient]')) {
-      setPill('calories', `${Math.round(remTotals.calories)} <span class="unit">kcal</span>`);
-      setPill('protein', `${remTotals.protein.toFixed(1)} <span class="unit">g</span>`);
-      setPill('carbs', `${remTotals.carbs.toFixed(1)} <span class="unit">g</span>`);
-      setPill('fat', `${remTotals.fat.toFixed(1)} <span class="unit">g</span>`);
-      setPill('fiber', fmtRemMicro(remTotals.fiber, 'g', remTotals.fiberUnknown));
-      setPill('sodium', fmtRemMicro(remTotals.sodium, 'mg', remTotals.sodiumUnknown));
-      setPill('potassium', fmtRemMicro(remTotals.potassium, 'mg', remTotals.potassiumUnknown));
-    } else if (pills && pills.length === 4) {
-      pills[0].innerHTML = `${Math.round(remTotals.calories)} <span class="unit">kcal</span>`;
-      pills[1].innerHTML = `${remTotals.protein.toFixed(1)} <span class="unit">g</span>`;
-      pills[2].innerHTML = `${remTotals.carbs.toFixed(1)} <span class="unit">g</span>`;
-      pills[3].innerHTML = `${remTotals.fat.toFixed(1)} <span class="unit">g</span>`;
-    }
+      const remEl = container.querySelector(`.remaining-macro-val[data-nutrient="${key}"]`);
+      if (remEl) {
+        remEl.innerHTML = UI._formatConsumptionVal(remTotals[key], unit, decimals, Boolean(remTotals[`${key}Unknown`]));
+      }
+    });
 
     consumption.items.forEach(item => {
       const row = container.querySelector(`.consumption-row[data-food-id="${item.foodDefinitionId}"]`);
       if (row) {
+        const mode = item.quantityMode || resolveFoodQuantityMode(item, state.ingredients);
+        const isDiscrete = mode === QUANTITY_MODES.DISCRETE;
+        const remServ = typeof item.remainingServings === 'number'
+          ? item.remainingServings
+          : ((item.remainingAmount || 0) / (resolveServingSize(item, state.ingredients) || 1));
         const roundedRemaining = Math.round(item.remainingAmount || 0);
-        const isCompleted = roundedRemaining <= 0;
+        const isCompleted = isDiscrete ? remServ <= 1e-6 : roundedRemaining <= 0;
         row.classList.toggle('is-completed', isCompleted);
 
         const remTd = row.querySelector('.col-remaining');
         if (remTd) {
-          remTd.innerHTML = isCompleted
-            ? `<span class="remaining-zero-badge">0 ${esc(item.unit)}</span>`
-            : `${roundedRemaining} ${esc(item.unit)}`;
+          if (isDiscrete) {
+            remTd.innerHTML = isCompleted
+              ? `<span class="remaining-zero-badge">0 servings</span>`
+              : esc(formatServingLabel(remServ, 2));
+          } else {
+            remTd.innerHTML = isCompleted
+              ? `<span class="remaining-zero-badge">0 ${esc(item.unit)}</span>`
+              : `${roundedRemaining} ${esc(item.unit)}`;
+          }
         }
       }
     });
@@ -2597,8 +3146,14 @@ export const UI = {
       lines.push(`Meal Allocations:`);
       r.mealResults.forEach((m, idx) => {
         const resolved = resolveMealTotals(m, state.customFoods, state.meals);
-        const optNames = (m.items || []).map(it => `${it.name} (${Math.round(it.quantity)}${it.unit})`);
-        const cfNames = resolved.assignedCustom.map(cf => `Custom: ${cf.name} (${cf.amount} ${cf.unit})`);
+        const optNames = (m.items || []).map(it => {
+          const desc = describeFoodQuantity(it, { knownIngredients: state.ingredients });
+          return `${it.name} (${desc.text})`;
+        });
+        const cfNames = resolved.assignedCustom.map(cf => {
+          const desc = describeFoodQuantity(cf, { knownIngredients: state.ingredients, physicalFormatter: formatQuantity });
+          return `Custom: ${cf.name} (${desc.text})`;
+        });
         const allNames = [...optNames, ...cfNames].join(', ');
         const mealCal = typeof resolved.combinedTotals.calories === 'number'
           ? `${resolved.combinedTotals.caloriesUnknown ? '≥' : ''}${Math.round(resolved.combinedTotals.calories)}`
@@ -2611,7 +3166,7 @@ export const UI = {
     // Weights & Penalties
     lines.push(`---`);
     lines.push(`Optimization Weights & Penalties:`);
-    lines.push(`  Weights: Calories=${state.weights?.calories ?? 1}, Protein=${state.weights?.protein ?? 1}, Carbs=${state.weights?.carbs ?? 0.5}, Fat=${state.weights?.fat ?? 0.5}, MealAllocation=${state.weights?.mealAllocation ?? 0.2}`);
+    lines.push(`  Weights: Calories=${state.weights?.calories ?? 1}, Protein=${state.weights?.protein ?? 1}, Carbs=${state.weights?.carbs ?? 0.5}, Fat=${state.weights?.fat ?? 0.5}, MealAllocation=${state.weights?.mealAllocation ?? 0.2}, Preference=${state.weights?.preference ?? DEFAULT_PREFERENCE_WEIGHT}`);
     lines.push(`  Penalties: Simplicity=${state.penalties?.simplicity ?? 0.0005}, Quantity=${state.penalties?.quantity ?? 0.00001}, BoundaryExcess=${state.penalties?.boundaryExcess ?? 0.002}`);
 
     return lines.join('\n');
@@ -2623,8 +3178,7 @@ export const UI = {
     const today = getLocalDateString();
     const todayDateEl = document.getElementById('weight-today-date');
     if (todayDateEl) {
-      const d = new Date();
-      todayDateEl.textContent = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+      todayDateEl.textContent = formatDateMMDDYYYY(today);
     }
 
     const todayWeightRec = state.weightHistory && state.weightHistory[today];
@@ -2637,7 +3191,8 @@ export const UI = {
         weightInput.value = todayWeightRec.weight;
         recordBtn.textContent = 'UPDATE';
         if (statusHint) {
-          statusHint.innerHTML = `<span class="recorded-tag">Recorded today: <strong>${todayWeightRec.weight} lb</strong></span>`;
+          const recTimeStr = todayWeightRec.recordedAt ? ` at ${formatTime12h(todayWeightRec.recordedAt)}` : '';
+          statusHint.innerHTML = `<span class="recorded-tag">Recorded today${esc(recTimeStr)}: <strong>${todayWeightRec.weight} lb</strong></span>`;
         }
       } else {
         if (!weightInput.value) {
@@ -2650,13 +3205,184 @@ export const UI = {
       }
     }
 
-    // Stats Grid
+    // ── TIME TO GOAL FORECAST ──
+    const goalSelector = document.getElementById('goal-window-selector');
+    if (goalSelector && !goalSelector.dataset.bound) {
+      goalSelector.dataset.bound = 'true';
+      goalSelector.addEventListener('click', (e) => {
+        const btn = e.target.closest('.goal-window-pill');
+        if (!btn) return;
+        const d = parseInt(btn.getAttribute('data-days'), 10);
+        if (!isNaN(d) && d !== activeGoalForecastWindowDays) {
+          activeGoalForecastWindowDays = d;
+          UI.renderWeightTab();
+        }
+      });
+    }
+    document.querySelectorAll('.goal-window-pill').forEach(pill => {
+      const d = parseInt(pill.getAttribute('data-days'), 10);
+      pill.classList.toggle('active', d === activeGoalForecastWindowDays);
+    });
+
+    const targetWeightInput = document.getElementById('target-weight-input');
+    const clearTargetBtn = document.getElementById('clear-target-weight-btn');
+    if (targetWeightInput) {
+      if (typeof state.targetWeight === 'number' && Number.isFinite(state.targetWeight) && state.targetWeight > 0) {
+        targetWeightInput.value = state.targetWeight;
+      } else {
+        targetWeightInput.value = '';
+      }
+    }
+    if (clearTargetBtn) {
+      clearTargetBtn.classList.toggle('hidden', !(typeof state.targetWeight === 'number' && state.targetWeight > 0));
+    }
+
+    const goalForecastEl = document.getElementById('weight-goal-forecast');
+    if (goalForecastEl) {
+      const forecast = calculateWeightGoalForecast(state.weightHistory, state.targetWeight, {
+        windowDays: activeGoalForecastWindowDays,
+        minObservations: 3,
+        referenceDate: today,
+        unit: 'lb'
+      });
+
+      const fmtDisplayDate = (iso) => formatDateMMDDYYYY(iso);
+
+      const curStr = forecast.currentWeight !== null ? `${forecast.currentWeight.toFixed(1)} lb` : '—';
+      const tgtStr = forecast.targetWeight !== null ? `${forecast.targetWeight.toFixed(1)} lb` : '—';
+      const remStr = forecast.deltaWeight !== null
+        ? `${forecast.deltaWeight > 0 ? '−' : forecast.deltaWeight < 0 ? '+' : ''}${Math.abs(forecast.deltaWeight).toFixed(1)} lb needed (${forecast.absRemaining.toFixed(1)} lb)`
+        : '—';
+      const rateStr = forecast.ratePerWeek !== null
+        ? `${forecast.ratePerWeek > 0.001 ? '+' : forecast.ratePerWeek < -0.001 ? '−' : ''}${Math.abs(forecast.ratePerWeek).toFixed(2)} lb/wk`
+        : '—';
+
+      let projectionHtml = '';
+      if (forecast.status === 'forecast') {
+        const remDaysRounded = Math.round(forecast.remainingDays);
+        const remWeeksStr = `${forecast.remainingWeeks.toFixed(1)} wk${Math.abs(forecast.remainingWeeks - 1) < 0.05 ? '' : 's'}`;
+        const remDaysStr = `${remDaysRounded} day${remDaysRounded === 1 ? '' : 's'}`;
+        const projDateStr = fmtDisplayDate(forecast.projectedDate);
+
+        let uncertaintyHtml = '';
+        if (forecast.uncertainty) {
+          const u = forecast.uncertainty;
+          const ciBoundsStr = `${u.ciRateLower > 0 ? '+' : u.ciRateLower < 0 ? '−' : ''}${Math.abs(u.ciRateLower).toFixed(2)} to ${u.ciRateUpper > 0 ? '+' : u.ciRateUpper < 0 ? '−' : ''}${Math.abs(u.ciRateUpper).toFixed(2)} lb/wk`;
+          if (u.bounded && u.earliestDate && u.latestDate) {
+            uncertaintyHtml = `
+              <div class="weight-goal-uncertainty">
+                <div class="weight-goal-unc-title">95% Trend Uncertainty Range</div>
+                <div class="weight-goal-unc-val">${fmtDisplayDate(u.earliestDate)} – ${fmtDisplayDate(u.latestDate)} (${u.minWeeks.toFixed(1)}–${u.maxWeeks.toFixed(1)} wks)</div>
+                <div class="weight-goal-unc-note">Rate 95% CI: [${ciBoundsStr}]. ${esc(u.note)}</div>
+              </div>
+            `;
+          } else {
+            const earliestPart = u.earliestDate ? `Earliest bound: ${fmtDisplayDate(u.earliestDate)} (${u.minWeeks.toFixed(1)} wks). ` : '';
+            uncertaintyHtml = `
+              <div class="weight-goal-uncertainty is-unbounded">
+                <div class="weight-goal-unc-title">95% Trend Uncertainty (Unbounded)</div>
+                <div class="weight-goal-unc-val">${earliestPart}Upper bound unbounded</div>
+                <div class="weight-goal-unc-note">Rate 95% CI: [${ciBoundsStr}]. ${esc(u.note)}</div>
+              </div>
+            `;
+          }
+        }
+
+        projectionHtml = `
+          <div class="weight-goal-central">
+            <div class="weight-goal-primary-metric">
+              <span class="weight-goal-lbl">ESTIMATED TIME REMAINING (CENTRAL)</span>
+              <span class="weight-goal-big-val">${remWeeksStr} <span class="weight-goal-sub-days">(${remDaysStr})</span></span>
+            </div>
+            <div class="weight-goal-primary-metric">
+              <span class="weight-goal-lbl">PROJECTED COMPLETION DATE</span>
+              <span class="weight-goal-date-val">${esc(projDateStr)}</span>
+            </div>
+          </div>
+          ${uncertaintyHtml}
+          <div class="weight-goal-disclaimer">
+            Linear projection based on ${forecast.windowDays}-day observed scale weight (${forecast.observationCount} obs${forecast.isSmallSample ? ', small sample' : ''}). Not an outcome guarantee; weight loss/gain is rarely strictly linear.
+          </div>
+        `;
+      } else if (forecast.status === 'at_goal') {
+        projectionHtml = `
+          <div class="weight-goal-status is-at-goal">
+            <div class="weight-goal-status-title">Target Reached</div>
+            <div class="weight-goal-status-desc">${esc(forecast.reason)} (0.0 weeks / 0 days remaining).</div>
+          </div>
+        `;
+      } else {
+        projectionHtml = `
+          <div class="weight-goal-status">
+            <div class="weight-goal-status-title">Projection Unavailable</div>
+            <div class="weight-goal-status-desc">${esc(forecast.reason)}</div>
+          </div>
+        `;
+      }
+
+      goalForecastEl.innerHTML = `
+        <div class="weight-goal-summary-grid">
+          <div class="weight-goal-stat">
+            <span class="weight-goal-lbl">CURRENT</span>
+            <span class="weight-goal-val">${curStr}</span>
+          </div>
+          <div class="weight-goal-stat">
+            <span class="weight-goal-lbl">TARGET</span>
+            <span class="weight-goal-val">${tgtStr}</span>
+          </div>
+          <div class="weight-goal-stat">
+            <span class="weight-goal-lbl">REMAINING CHANGE</span>
+            <span class="weight-goal-val">${remStr}</span>
+          </div>
+          <div class="weight-goal-stat">
+            <span class="weight-goal-lbl">${forecast.windowDays}D WEEKLY RATE</span>
+            <span class="weight-goal-val">${rateStr}</span>
+          </div>
+        </div>
+        ${projectionHtml}
+      `;
+    }
+
+    // Weight statistics window selector
+    const weightSelector = document.getElementById('weight-window-selector');
+    if (weightSelector && !weightSelector.dataset.bound) {
+      weightSelector.dataset.bound = 'true';
+      weightSelector.addEventListener('click', (e) => {
+        const btn = e.target.closest('.weight-window-pill');
+        if (!btn) return;
+        const rawDays = btn.getAttribute('data-days');
+        const nextDays = rawDays === 'all' ? null : parseInt(rawDays, 10);
+        if (nextDays !== activeWeightWindowDays && (nextDays === null || !isNaN(nextDays))) {
+          activeWeightWindowDays = nextDays;
+          UI.renderWeightTab();
+        }
+      });
+    }
+    document.querySelectorAll('.weight-window-pill').forEach(pill => {
+      const rawDays = pill.getAttribute('data-days');
+      const d = rawDays === 'all' ? null : parseInt(rawDays, 10);
+      pill.classList.toggle('active', d === activeWeightWindowDays);
+    });
+
+    // Stats Grid (1. Overview)
     const curW = calculateCurrentWeight(state.weightHistory, today);
     const avg7 = calculateMovingAverage(state.weightHistory, 7, today);
     const avg14 = calculateMovingAverage(state.weightHistory, 14, today);
     const trend14 = calculateWeightTrend(state.weightHistory, { windowDays: 14, minObservations: 3, referenceDate: today });
     const trend30 = calculateWeightTrend(state.weightHistory, { windowDays: 30, minObservations: 3, referenceDate: today });
+    const weightDesc = calculateWeightDescriptiveStats(state.weightHistory, {
+      windowDays: activeWeightWindowDays,
+      referenceDate: today,
+      unit: 'lb'
+    });
+    const rollingTrends = calculateRollingWeightTrends(state.weightHistory, {
+      windows: [7, 14, 30, null],
+      minObservations: 3,
+      referenceDate: today
+    });
     const trendRate = trend14 ? trend14.ratePerWeek : null;
+
+    const fmtDateShort = (iso) => formatDateMMDDYYYY(iso);
 
     const statsGrid = document.getElementById('weight-stats-grid');
     if (statsGrid) {
@@ -2671,6 +3397,10 @@ export const UI = {
         rateDisplay = `${sign}${trendRate.toFixed(2)} <span class="stat-unit">lb/wk</span>`;
         rateClass = trendRate < -0.001 ? 'rate-negative' : trendRate > 0.001 ? 'rate-positive' : '';
       }
+
+      const dateRangeDisplay = weightDesc.dateRange.start && weightDesc.dateRange.end
+        ? `${fmtDateShort(weightDesc.dateRange.start)} – ${fmtDateShort(weightDesc.dateRange.end)}`
+        : '—';
 
       statsGrid.innerHTML = `
         <div class="stat-card">
@@ -2689,13 +3419,181 @@ export const UI = {
           <div class="stat-label">14D OBSERVED SLOPE</div>
           <div class="stat-value ${rateClass}">${rateDisplay}</div>
         </div>
+        <div class="weight-meta-strip">
+          <span class="weight-meta-pill">Window: <strong>${esc(weightDesc.windowLabel)}</strong></span>
+          <span class="weight-meta-pill">Obs: <strong>${weightDesc.observationCount}</strong></span>
+          <span class="weight-meta-pill">Missing: <strong>${weightDesc.missingObservations}</strong></span>
+          <span class="weight-meta-pill">Range: <strong>${esc(dateRangeDisplay)}</strong></span>
+          <span class="weight-meta-pill">Unit: <strong>${esc(weightDesc.unit)}</strong></span>
+        </div>
       `;
     }
 
-    // Newey-West HAC Uncertainty Card
+    // Descriptive Statistics Sections (2. Central Tendency, 3. Dispersion, 4. Extremes, 5. Weekly Summaries)
+    const descContainer = document.getElementById('weight-descriptive-sections');
+    if (descContainer) {
+      if (weightDesc.observationCount === 0) {
+        descContainer.innerHTML = `
+          <div class="weight-desc-card">
+            <div class="weight-desc-empty">No weight observations in ${esc(weightDesc.windowLabel.toLowerCase())}.</div>
+          </div>
+        `;
+      } else {
+        const fmtW = (v, dec = 1) => (typeof v === 'number' && Number.isFinite(v)
+          ? `${v.toFixed(dec)} <span class="stat-unit">${esc(weightDesc.unit)}</span>`
+          : '<span class="dim-dash">—</span>');
+        const fmtSignedW = (v, dec = 1, unitStr = weightDesc.unit) => {
+          if (typeof v !== 'number' || !Number.isFinite(v)) return '<span class="dim-dash">—</span>';
+          const s = Math.abs(v) < 0.0005 ? 0 : v;
+          const sign = s > 0 ? '+' : s < 0 ? '−' : '';
+          return `${sign}${Math.abs(s).toFixed(dec)} <span class="stat-unit">${esc(unitStr)}</span>`;
+        };
+
+        const smallSampleNote = weightDesc.isSmallSample
+          ? `<span class="hac-diagnostic-tag">Small sample (n = ${weightDesc.observationCount})</span>`
+          : '';
+
+        const ct = weightDesc.centralTendency;
+        const disp = weightDesc.dispersion;
+        const ext = weightDesc.extremes;
+
+        const recentWeeks = weightDesc.weeklySummaries.slice(0, 6);
+        const olderWeeks = weightDesc.weeklySummaries.slice(6);
+        const renderWeekRows = (wks) => wks.map(wk => {
+          const chgStr = wk.weeklyChange !== null
+            ? fmtSignedW(wk.weeklyChange, 2, 'lb')
+            : '<span class="dim-dash">—</span>';
+          return `
+            <tr>
+              <td class="col-date">${esc(fmtDateShort(wk.weekStart))} – ${esc(fmtDateShort(wk.weekEnd))}</td>
+              <td>${wk.observationCount}</td>
+              <td>${wk.mean.toFixed(1)}</td>
+              <td>${wk.median.toFixed(1)}</td>
+              <td>${chgStr}</td>
+            </tr>
+          `;
+        }).join('');
+
+        descContainer.innerHTML = `
+          <div class="weight-desc-grid">
+            <!-- 2. Central Tendency -->
+            <div class="weight-desc-card">
+              <div class="weight-desc-header">
+                <span class="hac-title">CENTRAL TENDENCY</span>
+                ${smallSampleNote}
+              </div>
+              <div class="weight-kv-list">
+                <div class="weight-kv-row">
+                  <span class="weight-kv-lbl">Arithmetic Mean</span>
+                  <span class="weight-kv-val">${fmtW(ct.mean, 2)}</span>
+                </div>
+                <div class="weight-kv-row">
+                  <span class="weight-kv-lbl">Median (P50)</span>
+                  <span class="weight-kv-val">${fmtW(ct.median, 2)}</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3. Dispersion -->
+            <div class="weight-desc-card">
+              <div class="weight-desc-header">
+                <span class="hac-title">DISPERSION</span>
+                <span class="weight-desc-note">n ≥ 2 for sample metrics</span>
+              </div>
+              <div class="weight-kv-list">
+                <div class="weight-kv-row">
+                  <span class="weight-kv-lbl">Population SD (σ)</span>
+                  <span class="weight-kv-val">${fmtW(disp.populationSD, 2)}</span>
+                </div>
+                <div class="weight-kv-row">
+                  <span class="weight-kv-lbl">Sample SD (s)</span>
+                  <span class="weight-kv-val">${fmtW(disp.sampleSD, 2)}</span>
+                </div>
+                <div class="weight-kv-row">
+                  <span class="weight-kv-lbl">IQR (Q3 − Q1)</span>
+                  <span class="weight-kv-val">${fmtW(disp.iqr, 2)}</span>
+                </div>
+                <div class="weight-kv-row">
+                  <span class="weight-kv-lbl">MAD</span>
+                  <span class="weight-kv-val">${fmtW(disp.mad, 2)}</span>
+                </div>
+                <div class="weight-kv-row">
+                  <span class="weight-kv-lbl">Coeff. of Variation (CV)</span>
+                  <span class="weight-kv-val">${disp.cvPercent !== null ? `${disp.cvPercent.toFixed(2)}%` : '<span class="dim-dash">—</span>'}</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 4. Extremes & Longitudinal Delta -->
+            <div class="weight-desc-card">
+              <div class="weight-desc-header">
+                <span class="hac-title">EXTREMES &amp; CHANGE</span>
+                <span class="weight-desc-note">Scale weight only</span>
+              </div>
+              <div class="weight-kv-list">
+                <div class="weight-kv-row">
+                  <span class="weight-kv-lbl">Minimum (${esc(fmtDateShort(ext.min?.date))})</span>
+                  <span class="weight-kv-val">${fmtW(ext.min?.value, 1)}</span>
+                </div>
+                <div class="weight-kv-row">
+                  <span class="weight-kv-lbl">Maximum (${esc(fmtDateShort(ext.max?.date))})</span>
+                  <span class="weight-kv-val">${fmtW(ext.max?.value, 1)}</span>
+                </div>
+                <div class="weight-kv-row">
+                  <span class="weight-kv-lbl">Observed Range</span>
+                  <span class="weight-kv-val">${fmtW(ext.range, 1)}</span>
+                </div>
+                <div class="weight-kv-row">
+                  <span class="weight-kv-lbl">First → Latest Change</span>
+                  <span class="weight-kv-val">${ext.absoluteChange !== null ? `${fmtSignedW(ext.absoluteChange, 1)} (${ext.percentChange >= 0 ? '+' : '−'}${Math.abs(ext.percentChange).toFixed(2)}%)` : '<span class="dim-dash">—</span>'}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 5. Weekly Summaries -->
+          <div class="weight-desc-card weight-weekly-card">
+            <div class="weight-desc-header">
+              <span class="hac-title">WEEKLY SUMMARIES</span>
+              <span class="weight-desc-note"><span>${weightDesc.weeklySummaries.length} week${weightDesc.weeklySummaries.length === 1 ? '' : 's'}</span> <span>Mon–Sun</span></span>
+            </div>
+            <div class="table-responsive">
+              <table class="history-table weight-weekly-table">
+                <thead>
+                  <tr>
+                    <th class="col-date">WEEK</th>
+                    <th>OBS</th>
+                    <th>MEAN (lb)</th>
+                    <th>MEDIAN (lb)</th>
+                    <th>Δ VS PRIOR WK</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${renderWeekRows(recentWeeks)}
+                </tbody>
+              </table>
+            </div>
+            ${olderWeeks.length > 0 ? `
+              <details class="weight-weekly-more">
+                <summary>Show ${olderWeeks.length} earlier week${olderWeeks.length === 1 ? '' : 's'}</summary>
+                <div class="table-responsive">
+                  <table class="history-table weight-weekly-table">
+                    <tbody>
+                      ${renderWeekRows(olderWeeks)}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            ` : ''}
+          </div>
+        `;
+      }
+    }
+
+    // Weight Trend Conclusion, 14D/30D Rates & Collapsed Regression Details
     const hacCard = document.getElementById('weight-hac-card');
     if (hacCard) {
-      if (trend14 !== null) {
+      if (trend14 !== null || trend30 !== null) {
         const formatSigned = (v) => {
           if (typeof v !== 'number' || isNaN(v)) return '—';
           const s = Math.abs(v) < 0.0001 ? 0 : v;
@@ -2708,16 +3606,95 @@ export const UI = {
           return `${formatSigned(ci.lower)} to ${formatSigned(ci.upper)}`;
         };
 
-        const smallSampleBadge = trend14.isSmallSample
-          ? `<span class="hac-diagnostic-tag" id="hac-small-sample-badge">Small-Sample (t-dist)</span>`
-          : '';
+        const conclusion = summarizeWeightConclusion(trend14, trend30, 'lb');
+        const badgeLabelFor = (cls) => {
+          if (cls === 'losing') return 'Excludes 0: downward';
+          if (cls === 'gaining') return 'Excludes 0: upward';
+          if (cls === 'unclear') return 'Includes 0: no clear trend';
+          return 'Insufficient data';
+        };
 
+        const renderRateCard = (title, windowTag, trendObj, classification) => {
+          if (!trendObj) {
+            return `
+              <div class="hac-horizon-card secondary-horizon">
+                <div class="hac-horizon-header">
+                  <div class="hac-horizon-title-group">
+                    <span class="hac-horizon-badge secondary">${windowTag}</span>
+                    <span class="hac-horizon-title">${title}</span>
+                  </div>
+                  <div class="hac-horizon-slope"><span class="dim-dash">—</span></div>
+                </div>
+                <div class="hac-rate-meta">Need at least 3 observations in this window.</div>
+              </div>
+            `;
+          }
+          const isPrimary = windowTag === '14D';
+          const dirClass = classification === 'losing' ? 'is-losing' : (classification === 'gaining' ? 'is-gaining' : 'is-unclear');
+          return `
+            <div class="hac-horizon-card ${isPrimary ? 'primary-horizon' : 'secondary-horizon'}">
+              <div class="hac-horizon-header">
+                <div class="hac-horizon-title-group">
+                  <span class="hac-horizon-badge ${isPrimary ? '' : 'secondary'}">${windowTag}</span>
+                  <span class="hac-horizon-title">${title}</span>
+                </div>
+                <div class="hac-horizon-slope">${formatSigned(trendObj.ratePerWeek)} <span class="stat-unit">lb/wk</span></div>
+              </div>
+              <div class="hac-rate-ci-row">
+                <span class="hac-ci-label">95% CI</span>
+                <span class="hac-ci-val">${formatCi(trendObj.confidenceInterval95)} lb/wk</span>
+              </div>
+              <div class="hac-rate-status ${dirClass}">${badgeLabelFor(classification)}</div>
+            </div>
+          `;
+        };
+
+        const renderHorizonTechRows = (label, t) => {
+          if (!t) return '';
+          return `
+            <div class="hac-detail-tech-card">
+              <div class="hac-detail-tech-title">${esc(label)}</div>
+              <div class="hac-horizon-substats">
+                <div class="hac-horizon-subitem">
+                  <span class="subitem-label">SE</span>
+                  <span class="subitem-val">${t.standardErrorPerWeek.toFixed(2)} lb/wk</span>
+                </div>
+                <div class="hac-horizon-subitem">
+                  <span class="subitem-label">n</span>
+                  <span class="subitem-val">${t.observationCount}</span>
+                </div>
+                <div class="hac-horizon-subitem">
+                  <span class="subitem-label">L</span>
+                  <span class="subitem-val">${t.bandwidth}</span>
+                </div>
+                <div class="hac-horizon-subitem">
+                  <span class="subitem-label">df</span>
+                  <span class="subitem-val">${t.degreesOfFreedom}</span>
+                </div>
+                <div class="hac-horizon-subitem">
+                  <span class="subitem-label">t-critical</span>
+                  <span class="subitem-val">${t.hac.tCritical.toFixed(3)}</span>
+                </div>
+                <div class="hac-horizon-subitem">
+                  <span class="subitem-label">Residual SD</span>
+                  <span class="subitem-val">${typeof t.residualSD === 'number' ? `${t.residualSD.toFixed(2)} lb` : '—'}</span>
+                </div>
+                <div class="hac-horizon-subitem">
+                  <span class="subitem-label">Residual AC(1)</span>
+                  <span class="subitem-val">${typeof t.residualAutocorrelation === 'number' ? formatSigned(t.residualAutocorrelation) : '—'}</span>
+                </div>
+              </div>
+            </div>
+          `;
+        };
+
+        const looSource = trend14 || trend30;
         let sensitivityHtml = '';
-        if (trend14.sensitivity) {
+        if (looSource?.sensitivity) {
           sensitivityHtml = `
             <div class="hac-sensitivity-panel">
               <div class="hac-sensitivity-header">
-                <span class="hac-sensitivity-title">Slope Sensitivity (Leave-One-Out)</span>
+                <span class="hac-sensitivity-title">Leave-One-Out Sensitivity</span>
               </div>
               <div class="hac-sens-table-wrap">
                 <table class="hac-sens-table">
@@ -2731,6 +3708,7 @@ export const UI = {
                     </tr>
                   </thead>
                   <tbody>
+                    ${trend14?.sensitivity ? `
                     <tr>
                       <td class="sens-td-horizon">14-Day (n=${trend14.observationCount})</td>
                       <td class="sens-td-num">${formatSigned(trend14.sensitivity.fullSlope)}</td>
@@ -2738,6 +3716,7 @@ export const UI = {
                       <td class="sens-td-num">${formatSigned(trend14.sensitivity.minSlope)} to ${formatSigned(trend14.sensitivity.maxSlope)}</td>
                       <td class="sens-td-num">${formatSigned(trend14.sensitivity.medianSlope)}</td>
                     </tr>
+                    ` : ''}
                     ${trend30?.sensitivity ? `
                     <tr>
                       <td class="sens-td-horizon">30-Day (n=${trend30.observationCount})</td>
@@ -2750,89 +3729,89 @@ export const UI = {
                   </tbody>
                 </table>
               </div>
-              ${trend14.sensitivity.mostInfluential ? `
+              ${looSource.sensitivity.mostInfluential ? `
                 <div class="hac-influential-note">
-                  <span class="influential-prefix">Observation shifting 14D slope most:</span>
-                  <span>${trend14.sensitivity.mostInfluential.date || `obs #${trend14.sensitivity.mostInfluential.index + 1}`} (${trend14.sensitivity.mostInfluential.weight.toFixed(1)} lb) — shifts slope to ${formatSigned(trend14.sensitivity.mostInfluential.slope)} lb/wk (Δ ${formatSigned(trend14.sensitivity.mostInfluential.deltaSlope)} lb/wk).</span>
+                  <span class="influential-prefix">Most influential observation (${trend14 ? '14D' : '30D'}):</span>
+                  <span>${looSource.sensitivity.mostInfluential.date ? esc(formatDateMMDDYYYY(looSource.sensitivity.mostInfluential.date)) : `obs #${looSource.sensitivity.mostInfluential.index + 1}`} (${looSource.sensitivity.mostInfluential.weight.toFixed(1)} lb) shifts slope to ${formatSigned(looSource.sensitivity.mostInfluential.slope)} lb/wk (Δ ${formatSigned(looSource.sensitivity.mostInfluential.deltaSlope)} lb/wk).</span>
                 </div>
               ` : ''}
             </div>
           `;
         }
 
+        const rollingRows = rollingTrends.map(rt => {
+          const t = rt.trend;
+          const slopeStr = t ? `${formatSigned(t.ratePerWeek)} lb/wk` : '<span class="dim-dash">Unavailable</span>';
+          const ciStr = t ? `${formatCi(t.confidenceInterval95)} lb/wk` : '<span class="dim-dash">—</span>';
+          const rsdStr = t && typeof t.residualSD === 'number' ? `${t.residualSD.toFixed(2)} lb` : '<span class="dim-dash">—</span>';
+          const acStr = t && typeof t.residualAutocorrelation === 'number' ? formatSigned(t.residualAutocorrelation) : '<span class="dim-dash">—</span>';
+          return `
+            <tr>
+              <td class="sens-td-horizon">${esc(rt.label)} (n=${rt.observationCount})</td>
+              <td class="sens-td-num">${slopeStr}</td>
+              <td class="sens-td-num">${ciStr}</td>
+              <td class="sens-td-num">${rsdStr}</td>
+              <td class="sens-td-num">${acStr}</td>
+            </tr>
+          `;
+        }).join('');
+
         hacCard.innerHTML = `
-          <div class="hac-card-header">
-            <div class="hac-title-wrap">
-              <span class="hac-title">HAC UNCERTAINTY &amp; SENSITIVITY</span>
-              ${smallSampleBadge}
-            </div>
-            <div class="hac-meta-badge">Student's t (df = n − 2)</div>
+          <div class="weight-conclusion-box">
+            <div class="weight-conclusion-label">Trend Conclusion</div>
+            <div class="weight-conclusion-headline">${esc(conclusion.headline)}</div>
+            <p class="weight-conclusion-summary">${esc(conclusion.summary)}</p>
+            <div class="hac-footnote">${esc(conclusion.fluidNote)}</div>
           </div>
 
-          <!-- PRIMARY HORIZON: 14-DAY OBSERVED WEIGHT SLOPE -->
-          <div class="hac-horizon-card primary-horizon">
-            <div class="hac-horizon-header">
-              <div class="hac-horizon-title-group">
-                <span class="hac-horizon-badge">PRIMARY</span>
-                <span class="hac-horizon-title">14-Day Observed Weight Slope</span>
-              </div>
-              <div class="hac-horizon-slope">${formatSigned(trend14.ratePerWeek)} <span class="stat-unit">lb/wk</span></div>
-            </div>
-            <div class="hac-horizon-substats">
-              <div class="hac-horizon-subitem">
-                <span class="subitem-label">HAC SE:</span>
-                <span class="subitem-val">${trend14.standardErrorPerWeek.toFixed(2)} lb/wk</span>
-              </div>
-              <div class="hac-horizon-subitem">
-                <span class="subitem-label">95% CI:</span>
-                <span class="subitem-val">${formatCi(trend14.confidenceInterval95)} lb/wk</span>
-              </div>
-              <div class="hac-horizon-subitem hac-subitem-spec">
-                <span class="subitem-label">Specs:</span>
-                <span class="subitem-val">n = ${trend14.observationCount} · L = ${trend14.bandwidth} · df = ${trend14.degreesOfFreedom} (t<sub>crit</sub> = ${trend14.hac.tCritical.toFixed(3)})</span>
-              </div>
-            </div>
+          <div class="hac-rates-grid">
+            ${renderRateCard('14-Day Weekly Rate', '14D', trend14, conclusion.classification14)}
+            ${renderRateCard('30-Day Weekly Rate', '30D', trend30, conclusion.classification30)}
           </div>
 
-          <!-- SECONDARY HORIZON: 30-DAY OBSERVED WEIGHT SLOPE -->
-          ${trend30 !== null ? `
-          <div class="hac-horizon-card secondary-horizon">
-            <div class="hac-horizon-header">
-              <div class="hac-horizon-title-group">
-                <span class="hac-horizon-badge secondary">EXTENDED</span>
-                <span class="hac-horizon-title">30-Day Observed Weight Slope</span>
+          <details class="hac-details-section">
+            <summary class="hac-details-toggle">Details</summary>
+            <div class="hac-details-body">
+              <div class="hac-detail-tech-grid">
+                ${renderHorizonTechRows('14-Day Regression Parameters', trend14)}
+                ${renderHorizonTechRows('30-Day Regression Parameters', trend30)}
               </div>
-              <div class="hac-horizon-slope">${formatSigned(trend30.ratePerWeek)} <span class="stat-unit">lb/wk</span></div>
-            </div>
-            <div class="hac-horizon-substats">
-              <div class="hac-horizon-subitem">
-                <span class="subitem-label">HAC SE:</span>
-                <span class="subitem-val">${trend30.standardErrorPerWeek.toFixed(2)} lb/wk</span>
-              </div>
-              <div class="hac-horizon-subitem">
-                <span class="subitem-label">95% CI:</span>
-                <span class="subitem-val">${formatCi(trend30.confidenceInterval95)} lb/wk</span>
-              </div>
-              <div class="hac-horizon-subitem hac-subitem-spec">
-                <span class="subitem-label">Specs:</span>
-                <span class="subitem-val">n = ${trend30.observationCount} · L = ${trend30.bandwidth} · df = ${trend30.degreesOfFreedom} (t<sub>crit</sub> = ${trend30.hac.tCritical.toFixed(3)})</span>
-              </div>
-            </div>
-          </div>
-          ` : ''}
 
-          ${sensitivityHtml}
+              ${sensitivityHtml}
 
-          <div class="hac-footnote">
-            Estimating statistical slope of observed scale weight, not biological tissue accretion. Scale weight contains short-term fluid and glycogen shifts.
-          </div>
+              <div class="hac-sensitivity-panel">
+                <div class="hac-sensitivity-header">
+                  <span class="hac-sensitivity-title">Rolling Regression Slopes &amp; Residual Diagnostics</span>
+                </div>
+                <div class="hac-sens-table-wrap">
+                  <table class="hac-sens-table">
+                    <thead>
+                      <tr>
+                        <th class="sens-th-horizon">Window</th>
+                        <th class="sens-th-num">Slope</th>
+                        <th class="sens-th-num">95% CI</th>
+                        <th class="sens-th-num">Resid SD</th>
+                        <th class="sens-th-num">Resid AC(1)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${rollingRows}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </details>
         `;
       } else {
-        const obsInWindow = getWeightObservations(state.weightHistory, 14, today);
+        const obsInWindow = getWeightObservations(state.weightHistory, 30, today);
+        const fluidFallback = 'Short-term scale changes may include water and glycogen shifts rather than tissue change alone.';
         hacCard.innerHTML = `
-          <div class="hac-empty-notice">
-            <span class="hac-empty-title">NEWEY-WEST UNCERTAINTY UNAVAILABLE</span>
-            <span class="hac-empty-desc">${obsInWindow.length} observation${obsInWindow.length === 1 ? '' : 's'} recorded. Minimum 3 observations required for linear regression and HAC uncertainty.</span>
+          <div class="weight-conclusion-box">
+            <div class="weight-conclusion-label">Trend Conclusion</div>
+            <div class="weight-conclusion-headline">Not enough recent weight data for a trend conclusion.</div>
+            <p class="weight-conclusion-summary">${obsInWindow.length} observation${obsInWindow.length === 1 ? '' : 's'} recorded in the last 30 days. At least 3 observations are required to estimate 14-day and 30-day weekly rates and 95% confidence intervals.</p>
+            <div class="hac-footnote">${fluidFallback}</div>
           </div>
         `;
       }
@@ -3355,12 +4334,14 @@ export const UI = {
           const naStr = r.hasIntake ? (typeof r.sodium === 'number' ? `${r.sodiumUnknown ? '≥' : ''}${formatCleanNutrient(r.sodium, { decimals: 1 })}mg` : '<span class="dim-dash">—</span>') : '<span class="dim-dash">—</span>';
           const kStr = r.hasIntake ? (typeof r.potassium === 'number' ? `${r.potassiumUnknown ? '≥' : ''}${formatCleanNutrient(r.potassium, { decimals: 1 })}mg` : '<span class="dim-dash">—</span>') : '<span class="dim-dash">—</span>';
 
-          const parts = r.date.split('-');
-          const displayDate = parts.length === 3 ? `${parts[1]}/${parts[2]}/${parts[0].slice(2)}` : r.date;
+          const displayDate = formatDateMMDDYYYY(r.date);
+          const lateTag = r.isLate
+            ? ` <span class="late-snapshot-badge" title="Recorded late${r.recordedAt ? ` (${escAttr(formatDateTime12h(r.recordedAt))})` : ''}">LATE</span>`
+            : '';
 
           return `
             <tr>
-              <td class="col-date">${esc(displayDate)}</td>
+              <td class="col-date">${esc(displayDate)}${lateTag}</td>
               <td class="col-weight">${wStr}</td>
               <td class="col-kcal">${calStr}</td>
               <td class="col-protein">${proStr}</td>
@@ -3373,25 +4354,64 @@ export const UI = {
           `;
         }).join('');
 
+        let reportHtml = '';
+        const hasIntakeData = state.intakeHistory && Object.keys(state.intakeHistory).length > 0;
+        if (hasIntakeData) {
+          const report = state.backfillReport || recalculateIntakeHistory(
+            state.intakeHistory,
+            state.ingredients,
+            { customFoods: state.customFoods }
+          );
+          if (report && report.unavailableCount > 0) {
+            const reasonLabel = (reason) => {
+              switch (reason) {
+                case 'ingredient_not_found': return 'ingredient not in database';
+                case 'custom_food_without_source_data': return 'custom food without source data';
+                case 'missing_custom_food_data': return 'custom food missing nutrient values';
+                case 'missing_ingredient_data': return 'ingredient missing nutrient values';
+                case 'no_item_breakdown': return 'legacy totals-only snapshot';
+                default: return 'nutritional data unavailable';
+              }
+            };
+            const listItems = report.unavailableRecords.map(rec => {
+              const dDisp = formatDateMMDDYYYY(rec.date);
+              const missingStr = (rec.missingNutrients || []).join(', ');
+              const itemDesc = Array.isArray(rec.items) && rec.items.length > 0
+                ? rec.items.map(it => `${esc(it.ingredientName)} (${reasonLabel(it.reason)}: ${(it.missingNutrients || []).join(', ')})`).join('; ')
+                : reasonLabel(rec.reason);
+              return `<li><strong>${esc(dDisp)}</strong> [${esc(missingStr)}]: ${itemDesc}</li>`;
+            }).join('');
+            reportHtml = `
+              <details class="history-backfill-report">
+                <summary class="history-backfill-summary">${report.unavailableCount} of ${report.processedCount} logged ${report.processedCount === 1 ? 'day has' : 'days have'} unavailable fiber, sodium, or potassium data</summary>
+                <ul class="history-backfill-list">${listItems}</ul>
+              </details>
+            `;
+          }
+        }
+
         tableContainer.innerHTML = `
-          <table class="history-table">
-            <thead>
-              <tr>
-                <th class="col-date">DATE</th>
-                <th class="col-weight">WEIGHT (lb)</th>
-                <th class="col-kcal">KCAL</th>
-                <th class="col-protein">PROTEIN</th>
-                <th class="col-carbs">CARBS</th>
-                <th class="col-fat">FAT</th>
-                <th class="col-fiber">FIBER</th>
-                <th class="col-sodium">SODIUM</th>
-                <th class="col-potassium">POTASSIUM</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${tableRows}
-            </tbody>
-          </table>
+          <div class="table-responsive">
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th class="col-date">DATE</th>
+                  <th class="col-weight">WEIGHT (lb)</th>
+                  <th class="col-kcal">KCAL</th>
+                  <th class="col-protein">PROTEIN</th>
+                  <th class="col-carbs">CARBS</th>
+                  <th class="col-fat">FAT</th>
+                  <th class="col-fiber">FIBER</th>
+                  <th class="col-sodium">SODIUM</th>
+                  <th class="col-potassium">POTASSIUM</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${tableRows}
+              </tbody>
+            </table>
+          </div>
+          ${reportHtml}
         `;
       }
     }
@@ -3436,6 +4456,7 @@ export const UI = {
       consumptionContainer.classList.add('hidden');
       consumptionContainer.innerHTML = '';
     }
+    UI.renderStatsForNerds();
   },
 
   showErrors(errors) {
@@ -3516,7 +4537,7 @@ export const UI = {
           logLines.push(`    #${i + 1} [${g.roleLabel || g.role}] ${g.ingredientName} (Score: ${g.score}/100, ${g.urgencyLabel})`);
           logLines.push(`        Metrics: Marginal=${g.metrics?.marginalValue ?? '-'} (${g.metrics?.marginalSource || 'heur'}) | Complement=${g.metrics?.complementarity ?? '-'} | Redundancy=${g.metrics?.macroRedundancy ?? g.metrics?.redundancy ?? '-'}`);
           if (g.reasons?.length > 0) {
-            logLines.push(`        Reasons: ${g.reasons.join(' | ')}`);
+            logLines.push(`        Reasons: ${g.reasons.join('; ')}`);
           }
         });
       } else {
@@ -3647,7 +4668,7 @@ export const UI = {
 
             <div class="recommend-transition-row">
               <span>Per serving:</span>
-              <span class="recommend-to-val">${Math.round(g.calories || 0)} kcal • P:${(g.protein || 0).toFixed(1)}g • C:${(g.carbs || 0).toFixed(1)}g • F:${(g.fat || 0).toFixed(1)}g (${g.servingSize || 100} ${esc(g.unit || 'g')})</span>
+              <span class="recommend-to-val">${Math.round(g.calories || 0)} kcal · P ${(g.protein || 0).toFixed(1)}g · C ${(g.carbs || 0).toFixed(1)}g · F ${(g.fat || 0).toFixed(1)}g (${resolveFoodQuantityMode(g, state.ingredients) === QUANTITY_MODES.DISCRETE ? '1 serving' : `${g.servingSize || 100} ${esc(g.unit || 'g')}`})</span>
             </div>
 
             <ul class="grocery-reasons-list">
@@ -3655,8 +4676,10 @@ export const UI = {
             </ul>
 
             <div class="recommend-card-footer">
-              <div class="recommend-summary-hint">
-                Marginal: ${(g.metrics?.marginalValue ?? 0).toFixed(2)} | Complement: ${(g.metrics?.complementarity ?? 0).toFixed(2)} | Redundancy: ${(g.metrics?.macroRedundancy ?? g.metrics?.redundancy ?? 0).toFixed(2)}
+              <div class="recommend-hint-pills">
+                <span class="recommend-hint-pill">Marginal: ${(g.metrics?.marginalValue ?? 0).toFixed(2)}</span>
+                <span class="recommend-hint-pill">Complement: ${(g.metrics?.complementarity ?? 0).toFixed(2)}</span>
+                <span class="recommend-hint-pill">Redundancy: ${(g.metrics?.macroRedundancy ?? g.metrics?.redundancy ?? 0).toFixed(2)}</span>
               </div>
               ${canRestock ? `
                 <button type="button" class="btn btn-sm btn-apply-grocery" data-ing-id="${escAttr(g.ingredientId || '')}" data-ing-name="${escAttr(g.ingredientName)}">
@@ -3890,17 +4913,40 @@ export const UI = {
     });
   },
 
-  // ── SAFETY CHECKER ──
+  // ── MAXIMUM SINGLE-INGREDIENT CONSUMPTION & SAFETY ──
 
-  updateSafetyCheckerPreview() {
-    const idInput = document.getElementById('safety-food-id-input');
-    const previewEl = document.getElementById('safety-checker-preview');
-    const errorEl = document.getElementById('safety-checker-error');
+  syncMaxConsumptionDefaultThreshold(force = false) {
+    const thresholdInput = document.getElementById('max-consumption-threshold-input');
+    if (!thresholdInput) return;
+    if (force) {
+      delete thresholdInput.dataset.userModified;
+    }
+    if (!thresholdInput.dataset.userModified) {
+      thresholdInput.value = state.maxTotalError ?? DEFAULT_MAX_TOTAL_ERROR;
+    }
+  },
+
+  updateMaxConsumptionPreview() {
+    const idInput = document.getElementById('max-consumption-id-input');
+    const checkLabel = document.getElementById('max-consumption-check-label');
+    const checkUnitDisplay = document.getElementById('max-consumption-check-unit-display');
+    const limitLabel = document.getElementById('max-consumption-limit-label');
+    const unitDisplay = document.getElementById('max-consumption-unit-display');
+    const previewEl = document.getElementById('max-consumption-preview');
+    const errorEl = document.getElementById('max-consumption-error');
 
     if (!idInput || !previewEl || !errorEl) return;
 
+    const resetMeta = () => {
+      if (unitDisplay) unitDisplay.textContent = '—';
+      if (checkUnitDisplay) checkUnitDisplay.textContent = '—';
+      if (limitLabel) limitLabel.textContent = 'Max Limit (Optional)';
+      if (checkLabel) checkLabel.textContent = 'Check Amount (Optional)';
+    };
+
     const idVal = idInput.value.trim();
     if (!idVal) {
+      resetMeta();
       previewEl.classList.add('hidden');
       previewEl.innerHTML = '';
       errorEl.classList.add('hidden');
@@ -3910,98 +4956,137 @@ export const UI = {
 
     const ing = findIngredientById(idVal, state.ingredients);
     if (!ing) {
+      resetMeta();
       previewEl.classList.add('hidden');
       previewEl.innerHTML = '';
       errorEl.classList.remove('hidden');
-      errorEl.textContent = 'That Food ID does not exist. Check the ID shown on the ingredient card and try again.';
+      errorEl.textContent = 'That ingredient ID does not exist. Check the ID shown on the ingredient card and try again.';
+      return;
+    }
+
+    const meta = resolveIngredientMeasurement(ing);
+    if (!meta.valid) {
+      resetMeta();
+      previewEl.classList.add('hidden');
+      previewEl.innerHTML = '';
+      errorEl.classList.remove('hidden');
+      errorEl.textContent = meta.error;
+      return;
+    }
+
+    if (unitDisplay) unitDisplay.textContent = meta.unit;
+    if (checkUnitDisplay) checkUnitDisplay.textContent = meta.unit;
+    if (limitLabel) limitLabel.textContent = `Max Limit (${meta.unit}, opt.)`;
+    if (checkLabel) checkLabel.textContent = meta.mode === 'discrete' ? 'Check Servings (opt.)' : `Check Amount (${meta.unit}, opt.)`;
+
+    const macroCheck = validateIngredientMacros(ing);
+    if (!macroCheck.valid) {
+      previewEl.classList.add('hidden');
+      previewEl.innerHTML = '';
+      errorEl.classList.remove('hidden');
+      errorEl.textContent = macroCheck.error;
       return;
     }
 
     errorEl.classList.add('hidden');
     errorEl.textContent = '';
 
-    const ingServingSize = Number(ing.servingSize) || 100;
+    const avail = resolveAvailability(ing.availability);
+    const modeLabel = meta.mode === 'discrete'
+      ? `Discrete · 1 serving = ${formatQuantity(meta.servingSize)} ${esc(meta.servingUnit)}`
+      : `Continuous · Serving size: ${formatQuantity(meta.servingSize)} ${esc(meta.servingUnit)}`;
+    const availTag = avail !== 'normal' ? ` · Availability: ${avail}` : '';
+    const estTag = macroCheck.hasEstimates ? ' · Contains estimated nutrition' : '';
+
     previewEl.classList.remove('hidden');
     previewEl.innerHTML = `
       <div class="preview-header">
         <span class="preview-found-title">Found: ${esc(ing.name)}</span>
-        <span class="preview-serving-info">ID: ${esc(ing.id)} · Serving size: ${ingServingSize} ${esc(ing.unit)}</span>
+        <span class="preview-serving-info">ID: ${esc(ing.id)} · ${modeLabel}${esc(availTag)}${esc(estTag)}</span>
       </div>
     `;
   },
 
-  renderSafetyCheckerSection() {
-    const idInput = document.getElementById('safety-food-id-input');
-    const amountInput = document.getElementById('safety-amount-input');
-    const unitSelect = document.getElementById('safety-unit-select');
-    const thresholdInput = document.getElementById('safety-threshold-input');
-    const checkBtn = document.getElementById('check-safety-btn');
-    const resultEl = document.getElementById('safety-checker-result');
-    const errorEl = document.getElementById('safety-checker-error');
+  renderMaxConsumptionSection({ resetThreshold = false } = {}) {
+    const idInput = document.getElementById('max-consumption-id-input');
+    const thresholdInput = document.getElementById('max-consumption-threshold-input');
+    const checkInput = document.getElementById('max-consumption-check-input');
+    const limitInput = document.getElementById('max-consumption-limit-input');
+    const respectBoundsEl = document.getElementById('max-consumption-respect-bounds');
+    const calcBtn = document.getElementById('calc-max-consumption-btn');
+    const resultEl = document.getElementById('max-consumption-result');
+    const errorEl = document.getElementById('max-consumption-error');
 
-    if (!idInput || !amountInput || !unitSelect || !thresholdInput || !checkBtn) return;
+    if (!idInput || !thresholdInput || !calcBtn) return;
 
-    // Restore persisted threshold
-    const currentThreshold = state.maxTotalError ?? DEFAULT_MAX_TOTAL_ERROR;
-    if (!thresholdInput.value) {
-      thresholdInput.value = currentThreshold;
+    UI.syncMaxConsumptionDefaultThreshold(resetThreshold);
+    UI.updateMaxConsumptionPreview();
+
+    if (!idInput.dataset.maxConsumptionBound) {
+      idInput.dataset.maxConsumptionBound = 'true';
+      idInput.addEventListener('input', () => UI.updateMaxConsumptionPreview());
     }
 
-    // Bind live preview on Food ID input
-    if (!idInput.dataset.safetyBound) {
-      idInput.dataset.safetyBound = 'true';
-      idInput.addEventListener('input', () => UI.updateSafetyCheckerPreview());
-    }
-
-    // Persist threshold on change
-    if (!thresholdInput.dataset.safetyBound) {
-      thresholdInput.dataset.safetyBound = 'true';
-      const persistThreshold = () => {
-        const val = Number(thresholdInput.value);
-        if (!isNaN(val) && isFinite(val) && val >= 0) {
-          state.maxTotalError = val;
-          Persistence.save();
-        }
+    if (!thresholdInput.dataset.maxConsumptionBound) {
+      thresholdInput.dataset.maxConsumptionBound = 'true';
+      const markModified = () => {
+        thresholdInput.dataset.userModified = 'true';
       };
-      thresholdInput.addEventListener('change', persistThreshold);
-      thresholdInput.addEventListener('blur', persistThreshold);
+      thresholdInput.addEventListener('input', markModified);
+      thresholdInput.addEventListener('change', markModified);
     }
 
-    // Check Safety button
-    if (!checkBtn.dataset.safetyBound) {
-      checkBtn.dataset.safetyBound = 'true';
-      checkBtn.addEventListener('click', () => {
-        // Clear previous results
+    if (!calcBtn.dataset.maxConsumptionBound) {
+      calcBtn.dataset.maxConsumptionBound = 'true';
+      calcBtn.addEventListener('click', () => {
         if (resultEl) {
           resultEl.classList.add('hidden');
           resultEl.innerHTML = '';
-          resultEl.className = 'safety-checker-result hidden';
+          resultEl.className = 'max-consumption-result hidden';
         }
         if (errorEl) {
           errorEl.classList.add('hidden');
           errorEl.textContent = '';
         }
 
-        const foodId = idInput.value.trim();
-        const amount = amountInput.value.trim();
-        const unit = unitSelect.value;
-        const threshold = thresholdInput.value.trim();
-
-        // Validate threshold first
-        if (threshold === '' || isNaN(Number(threshold)) || !isFinite(Number(threshold)) || Number(threshold) < 0) {
+        if (thresholdInput.validity?.badInput) {
           if (errorEl) {
             errorEl.classList.remove('hidden');
             errorEl.textContent = 'Maximum allowed error must be a non-negative number.';
           }
           return;
         }
+        if (checkInput?.validity?.badInput) {
+          if (errorEl) {
+            errorEl.classList.remove('hidden');
+            errorEl.textContent = 'Enter a valid test amount greater than 0.';
+          }
+          return;
+        }
+        if (limitInput?.validity?.badInput) {
+          if (errorEl) {
+            errorEl.classList.remove('hidden');
+            errorEl.textContent = 'Optional quantity limit must be a positive number.';
+          }
+          return;
+        }
 
-        // Persist threshold
-        const threshNum = Number(threshold);
-        state.maxTotalError = threshNum;
-        Persistence.save();
+        const foodId = idInput.value.trim();
+        const thresholdRaw = thresholdInput.value.trim();
+        const checkRaw = checkInput ? checkInput.value.trim() : '';
+        const limitRaw = limitInput ? limitInput.value.trim() : '';
+        const respectBounds = respectBoundsEl ? Boolean(respectBoundsEl.checked) : true;
 
-        const outcome = checkNutritionalSafety(foodId, amount, unit, threshNum, state);
+        const outcome = findMaxIngredientConsumption(
+          foodId,
+          {
+            threshold: thresholdRaw,
+            checkQuantity: checkRaw === '' ? null : checkRaw,
+            maxQuantity: limitRaw === '' ? null : limitRaw,
+            respectBounds
+          },
+          state
+        );
 
         if (!outcome.success) {
           if (errorEl) {
@@ -4013,47 +5098,102 @@ export const UI = {
 
         if (!resultEl) return;
 
-        if (outcome.compatible) {
-          // YES result
-          const errorPct = outcome.totalError.toFixed(2);
-          const threshPct = outcome.threshold.toFixed(2);
-          const estimateNote = outcome.hasEstimates
-            ? '<div class="safety-result-note">Result is deterministic under the model\'s assumptions. Some nutritional values are marked as estimated.</div>'
-            : '<div class="safety-result-note">Result is deterministic under the current model.</div>';
+        const estDetail = Array.isArray(outcome.estimatedNutrients) && outcome.estimatedNutrients.length > 0
+          ? ` (${outcome.estimatedNutrients.map(e => e.range ? `${e.nutrient} [${formatCleanNutrient(e.range.min)}–${formatCleanNutrient(e.range.max)}]` : `${e.nutrient} estimated`).join(', ')})`
+          : '';
+        const noteHtml = outcome.hasEstimates
+          ? `<div class="max-consumption-note">Modeled feasibility is deterministic using estimated/midpoint nutritional values${esc(estDetail)} and does not guarantee real-world nutritional certainty.</div>`
+          : '<div class="max-consumption-note">Modeled feasibility is deterministic under the current ingredient definitions and solver constraints.</div>';
 
-          resultEl.innerHTML = `
-            <div class="safety-result-badge badge-yes">YES — within error limit</div>
-            <div class="safety-result-details">
-              <span class="detail-label">Requested:</span> <span class="detail-value">${esc(String(outcome.requestedAmount))} ${esc(outcome.unit)}</span> of <span class="detail-value">${esc(outcome.foodName)}</span><br>
-              <span class="detail-label">Maximum allowed error:</span> <span class="detail-value">${threshPct}%</span><br>
-              <span class="detail-label">Resulting total error:</span> <span class="detail-value value-yes">${errorPct}%</span>
-            </div>
-            ${estimateNote}
-          `;
-          resultEl.className = 'safety-checker-result result-yes';
-        } else {
-          // NO result
-          const errorPct = isFinite(outcome.totalError) ? outcome.totalError.toFixed(2) : '∞';
-          const threshPct = outcome.threshold.toFixed(2);
-          const maxAmt = outcome.maxSafeAmount;
-          const maxErrPct = isFinite(outcome.resultingErrorAtMax) ? outcome.resultingErrorAtMax.toFixed(2) : '—';
-          const estimateNote = outcome.hasEstimates
-            ? '<div class="safety-result-note">Result is deterministic under the model\'s assumptions. Some nutritional values are marked as estimated.</div>'
-            : '<div class="safety-result-note">Result is deterministic under the current model.</div>';
+        const limitsListHtml = Array.isArray(outcome.limitingConstraints) && outcome.limitingConstraints.length > 0
+          ? `<ul class="max-consumption-limits">${outcome.limitingConstraints.map(c => `<li>${esc(c)}</li>`).join('')}</ul>`
+          : '<span>—</span>';
 
+        if (outcome.status === 'SOLVER_FAILURE') {
           resultEl.innerHTML = `
-            <div class="safety-result-badge badge-no">NO — exceeds error limit</div>
-            <div class="safety-result-details">
-              <span class="detail-label">Requested:</span> <span class="detail-value">${esc(String(outcome.requestedAmount))} ${esc(outcome.unit)}</span> of <span class="detail-value">${esc(outcome.foodName)}</span><br>
-              <span class="detail-label">Resulting total error:</span> <span class="detail-value value-no">${errorPct}%</span><br>
-              <span class="detail-label">Maximum allowed error:</span> <span class="detail-value">${threshPct}%</span><br>
-              <span class="detail-label">Maximum safe amount:</span> <span class="detail-value value-yes">${maxAmt} ${esc(outcome.unit)}</span><br>
-              <span class="detail-label">Error at maximum:</span> <span class="detail-value">${maxErrPct}%</span>
-            </div>
-            ${estimateNote}
+            <div class="mc-result-badge badge-no">SOLVER FAILURE — RELIABILITY CHECK FAILED</div>
+            <div class="mc-result-details">${esc(outcome.error || outcome.message || 'Optimization did not converge reliably.')}</div>
           `;
-          resultEl.className = 'safety-checker-result result-no';
+          resultEl.className = 'max-consumption-result result-no';
+          return;
         }
+
+        const threshPct = outcome.threshold.toFixed(2);
+        const rc = outcome.requestedCheck;
+        let requestedRows = '';
+        if (rc) {
+          const reqQtyStr = outcome.measurementMode === 'discrete'
+            ? formatServingLabel(rc.quantity, 2)
+            : `${formatQuantity(rc.quantity)} ${esc(rc.unit)}`;
+          const reqErrStr = Number.isFinite(rc.totalError) ? `${rc.totalError.toFixed(2)}%` : 'Infeasible';
+          const reqBoundNote = !rc.withinBounds && rc.boundViolations.length > 0
+            ? ` · ${esc(rc.boundViolations[0])}`
+            : '';
+          requestedRows = `
+            <tr><td class="mc-metric">Checked amount</td><td class="mc-val ${rc.compatible ? 'value-yes' : 'value-no'}">${reqQtyStr} — ${rc.compatible ? 'SAFE' : 'UNSAFE'}${reqBoundNote}</td></tr>
+            <tr><td class="mc-metric">Error at checked amount</td><td class="mc-val ${rc.withinThreshold ? 'value-yes' : 'value-no'}">${esc(reqErrStr)}</td></tr>
+          `;
+        }
+
+        if (!outcome.feasible || outcome.status === 'INFEASIBLE') {
+          const minErrStr = Number.isFinite(outcome.totalError) ? `${outcome.totalError.toFixed(2)}%` : 'Infeasible';
+          resultEl.innerHTML = `
+            <div class="mc-result-badge badge-no">${rc ? 'NO — UNSAFE / INFEASIBLE UNDER CONSTRAINTS' : 'NO — INFEASIBLE UNDER CONSTRAINTS'}</div>
+            <div class="table-responsive">
+              <table class="max-consumption-table">
+                <thead><tr><th>Metric</th><th>Result</th></tr></thead>
+                <tbody>
+                  <tr><td class="mc-metric">Ingredient</td><td class="mc-val">${esc(outcome.ingredientName)} (${esc(outcome.ingredientId)})</td></tr>
+                  ${requestedRows}
+                  <tr><td class="mc-metric">Maximum safe quantity</td><td class="mc-val value-no">—</td></tr>
+                  <tr><td class="mc-metric">Minimum achievable error</td><td class="mc-val value-no">${esc(minErrStr)}</td></tr>
+                  <tr><td class="mc-metric">Maximum allowed error</td><td class="mc-val">${threshPct}%</td></tr>
+                  <tr><td class="mc-metric">Feasible</td><td class="mc-val value-no">NO</td></tr>
+                  <tr><td class="mc-metric">Limiting constraints</td><td class="mc-val">${limitsListHtml}</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="max-consumption-note">${esc(rc?.message || outcome.message || '')}</div>
+          `;
+          resultEl.className = 'max-consumption-result result-no';
+          return;
+        }
+
+        const isDiscreteOutcome = outcome.measurementMode === 'discrete';
+        const maxQtyStr = isDiscreteOutcome
+          ? formatServingLabel(outcome.maxQuantity, 2)
+          : `${formatQuantity(outcome.maxQuantity)} ${esc(outcome.unit)}`;
+        const eqServRow = isDiscreteOutcome
+          ? ''
+          : `<tr><td class="mc-metric">Equivalent servings</td><td class="mc-val">${outcome.equivalentServings.toFixed(2)}</td></tr>`;
+        const errPct = outcome.totalError.toFixed(2);
+
+        const isOverallPass = rc ? rc.compatible : true;
+        const badgeText = rc
+          ? (rc.compatible ? 'YES — CHECKED AMOUNT IS SAFE' : 'NO — CHECKED AMOUNT EXCEEDS LIMIT')
+          : 'YES — MAXIMUM FEASIBLE QUANTITY';
+
+        resultEl.innerHTML = `
+          <div class="mc-result-badge ${isOverallPass ? 'badge-yes' : 'badge-no'}">${badgeText}</div>
+          <div class="table-responsive">
+            <table class="max-consumption-table">
+              <thead><tr><th>Metric</th><th>Result</th></tr></thead>
+              <tbody>
+                <tr><td class="mc-metric">Ingredient</td><td class="mc-val">${esc(outcome.ingredientName)} (${esc(outcome.ingredientId)})</td></tr>
+                ${requestedRows}
+                <tr><td class="mc-metric">Maximum safe quantity</td><td class="mc-val value-yes">${maxQtyStr}</td></tr>
+                ${eqServRow}
+                <tr><td class="mc-metric">${rc ? 'Error at maximum' : 'Total error'}</td><td class="mc-val value-yes">${errPct}%</td></tr>
+                <tr><td class="mc-metric">Maximum allowed error</td><td class="mc-val">${threshPct}%</td></tr>
+                <tr><td class="mc-metric">${rc ? 'Requested within limits' : 'Feasible'}</td><td class="mc-val ${isOverallPass ? 'value-yes' : 'value-no'}">${isOverallPass ? 'YES' : 'NO'}</td></tr>
+                <tr><td class="mc-metric">Limiting constraints</td><td class="mc-val">${limitsListHtml}</td></tr>
+              </tbody>
+            </table>
+          </div>
+          ${rc && !rc.compatible ? `<div class="max-consumption-note">${esc(rc.message)}</div>` : ''}
+          ${noteHtml}
+        `;
+        resultEl.className = `max-consumption-result ${isOverallPass ? 'result-yes' : 'result-no'}`;
       });
     }
   },
@@ -4062,14 +5202,7 @@ export const UI = {
 
   /**
    * Major section identifiers that support independent expand/collapse.
-   * Maps to the 7 major sections/badges in FIXME/ISSUES_1.md:
-   * 1. DAILY TARGETS: 'targets-section'
-   * 2. MEALS: 'meals-section'
-   * 3. OPTIMIZATION & LIMITS: 'weights-section'
-   * 4. CUSTOM FOODS & MEALS: 'custom-foods-section'
-   * 5. LOG MEASURED INGREDIENT: 'measured-food-section'
-   * 6. RESULTS: 'results-section'
-   * 7. CONSOLIDATED CONSUMPTION: 'consumption-container'
+   * Maps to the major sections/badges in the Solver tab.
    */
   COLLAPSIBLE_SECTION_IDS: [
     'targets-section',
@@ -4077,14 +5210,16 @@ export const UI = {
     'weights-section',
     'custom-foods-section',
     'measured-food-section',
-    'safety-checker-section',
+    'max-consumption-section',
     'results-section',
-    'consumption-container'
+    'consumption-container',
+    'stats-for-nerds-section'
   ],
 
   /**
    * Read the persisted collapse state for a section (true = collapsed, false = expanded).
-   * Sensible default for first-time use: false (all sections expanded).
+   * Sensible default for first-time use: false (meal-planning sections expanded),
+   * except 'stats-for-nerds-section' which is collapsed by default (true).
    * Checks the independent per-section localStorage key first, then falls back to aggregate key.
    */
   getCollapseState(sectionId) {
@@ -4101,7 +5236,7 @@ export const UI = {
         }
       }
     } catch { /* storage unavailable */ }
-    return false;
+    return sectionId === 'stats-for-nerds-section';
   },
 
   /**
@@ -4118,7 +5253,7 @@ export const UI = {
           const parsed = JSON.parse(raw);
           if (parsed && typeof parsed === 'object') agg = parsed;
         }
-      } catch {}
+      } catch { }
       if (isCollapsed) {
         agg[sectionId] = true;
       } else {
@@ -4226,5 +5361,329 @@ export const UI = {
         if (header) header.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
       }
     });
+  },
+
+  renderStatsForNerds({ solving = false } = {}) {
+    const bodyEl = document.getElementById('stats-for-nerds-body');
+    const statusEl = document.getElementById('sfn-header-status');
+    const snapshot = getStatsForNerdsSnapshot(state);
+    const activeSolving = solving || snapshot.isSolving;
+
+    const fmtNum = (v, digits = 2) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : null);
+    const fmtInt = (v) => (typeof v === 'number' && Number.isFinite(v) ? String(Math.round(v)) : null);
+    const fmtMs = (v) => (typeof v === 'number' && Number.isFinite(v) ? `${v.toFixed(2)} ms` : null);
+    const fmtPct = (v) => (typeof v === 'number' && Number.isFinite(v) ? `${v.toFixed(2)}%` : null);
+    const fmtTol = (v) => (typeof v === 'number' && Number.isFinite(v) ? v.toExponential(1) : null);
+
+    const kv = (label, valueText, { cls = '', isHtml = false } = {}) => {
+      const unavail = valueText === null || valueText === undefined || valueText === '';
+      const disp = unavail ? 'Unavailable' : (isHtml ? String(valueText) : esc(String(valueText)));
+      const valClass = `sfn-v${unavail ? ' is-unavailable' : ''}${cls ? ` ${cls}` : ''}`;
+      return `<div class="sfn-kv"><span class="sfn-k">${esc(label)}</span><span class="${valClass}">${disp}</span></div>`;
+    };
+
+    const listBlock = (label, items, emptyText = 'None') => {
+      const safeItems = Array.isArray(items) && items.length > 0 ? items : null;
+      const body = safeItems
+        ? `<ul class="sfn-list">${safeItems.map(item => `<li>${esc(item)}</li>`).join('')}</ul>`
+        : `<div class="sfn-banner-sub">${esc(emptyText)}</div>`;
+      return `<div class="sfn-sublist-block"><div class="sfn-sublist-label">${esc(label)}</div>${body}</div>`;
+    };
+
+    if (statusEl) {
+      statusEl.className = 'sfn-header-status';
+      if (activeSolving) {
+        statusEl.textContent = 'SOLVING...';
+        statusEl.classList.add('status-warn');
+      } else if (!snapshot.hasSolveData) {
+        statusEl.textContent = 'IDLE';
+      } else if (snapshot.latestFailed) {
+        statusEl.textContent = snapshot.latestAttempt?.performance?.finalStatus || 'FAILED';
+        statusEl.classList.add('status-err');
+      } else {
+        const st = snapshot.displaySolve?.performance?.finalStatus || 'READY';
+        statusEl.textContent = st;
+        if (st === 'OPTIMAL') statusEl.classList.add('status-ok');
+        else statusEl.classList.add('status-warn');
+      }
+    }
+
+    if (!bodyEl) return;
+
+    if (!snapshot.hasSolveData && !activeSolving) {
+      bodyEl.innerHTML = '<div class="sfn-empty">No optimization run recorded yet. Run OPTIMIZE MEAL PLAN to inspect solver specs, model dimensions, performance counters, and solution diagnostics.</div>';
+      return;
+    }
+
+    const parts = [];
+
+    if (activeSolving) {
+      const started = snapshot.inProgressStartedAt ? ` (started ${snapshot.inProgressStartedAt})` : '';
+      parts.push(`
+        <div class="sfn-banner">
+          <div class="sfn-banner-title">SOLVE IN PROGRESS</div>
+          <div class="sfn-banner-sub">Live solver telemetry updating upon completion${esc(started)}.</div>
+        </div>
+      `);
+    }
+
+    if (snapshot.latestFailed && snapshot.latestAttempt) {
+      const fail = snapshot.latestAttempt;
+      const failStatus = fail.performance?.finalStatus || 'FAILED';
+      const failReasons = [
+        fail.debug?.terminationReason,
+        ...(fail.debug?.errorMessages || []),
+        ...(fail.debug?.infeasibilityDiagnostics || [])
+      ].filter(Boolean);
+      const uniqueReasons = Array.from(new Set(failReasons));
+      parts.push(`
+        <div class="sfn-banner sfn-banner-error">
+          <div class="sfn-banner-title">LATEST ATTEMPT FAILED — ${esc(failStatus)}${fail.timestamp ? ` (${esc(fail.timestamp)})` : ''}</div>
+          <div class="sfn-banner-sub">${esc(uniqueReasons.join('; ') || 'Solve failed without additional details.')}</div>
+        </div>
+      `);
+    }
+
+    const shown = snapshot.displaySolve || snapshot.latestAttempt;
+    if (!shown) {
+      bodyEl.innerHTML = parts.join('');
+      return;
+    }
+
+    if (snapshot.preservedPreviousSolve) {
+      const seqLabel = shown.solveSeq ? `#${shown.solveSeq}` : 'previous session';
+      parts.push(`
+        <div class="sfn-banner">
+          <div class="sfn-banner-title">PRESERVED LAST SUCCESSFUL SOLVE (${esc(seqLabel)})</div>
+          <div class="sfn-banner-sub">Showing diagnostics from the last successful solve${shown.timestamp ? ` at ${esc(shown.timestamp)}` : ''}.</div>
+        </div>
+      `);
+    } else if (shown.source === 'persisted_session') {
+      parts.push(`
+        <div class="sfn-banner">
+          <div class="sfn-banner-title">RESTORED SESSION RESULT</div>
+          <div class="sfn-banner-sub">Loaded from saved browser session. Live solver tableau and timing metrics will populate on next SOLVE.</div>
+        </div>
+      `);
+    }
+
+    // 1. Solver Specifications
+    const sp = shown.specs || {};
+    const milp = sp.milpDetails;
+    const milpSummary = milp
+      ? `B&C: ${milp.branchAndCutActive ? 'ON' : 'OFF'} · MIR Cuts: ${milp.mirCutsEnabled ? 'ON' : 'OFF'} · Cycle Guard: ${milp.cycleDetectionEnabled ? 'ON' : 'OFF'}${milp.relaxIntegrality ? ' · Relaxed' : ''}`
+      : null;
+    const precText = fmtTol(sp.numericalPrecision)
+      ? `${fmtTol(sp.numericalPrecision)} (${sp.precisionSource === 'runtime_tableau' ? 'tableau' : 'default'})`
+      : null;
+    const gapTolText = typeof sp.optimalityMipGapTolerance === 'number'
+      ? `${sp.optimalityMipGapTolerance} (${(sp.optimalityMipGapTolerance * 100).toFixed(2)}%)`
+      : null;
+    parts.push(`
+      <div class="sfn-group" data-sfn-group="specs">
+        <div class="sfn-group-title">Solver Specifications</div>
+        <div class="sfn-grid">
+          ${kv('Library', sp.libraryName)}
+          ${kv('Library Version', sp.libraryVersion)}
+          ${kv('Algorithm', sp.algorithm)}
+          ${kv('Execution Threads', sp.threadConfig)}
+          ${kv('Numerical Precision', precText)}
+          ${kv('Feasibility Tolerance', fmtTol(sp.feasibilityTolerance))}
+          ${kv('Integrality Tolerance', fmtTol(sp.integralityTolerance))}
+          ${kv('MIP Gap Tolerance', gapTolText)}
+          ${kv('Timeout Limit', typeof sp.configuredTimeoutMs === 'number' && sp.configuredTimeoutMs > 0 ? `${sp.configuredTimeoutMs} ms` : (sp.configuredTimeoutMs === null ? null : 'None'))}
+          ${kv('MILP Cut / B&C Config', milpSummary)}
+        </div>
+      </div>
+    `);
+
+    // 2. Model Dimensions
+    const d = shown.dimensions;
+    const varMix = d ? `${d.continuousVariables} cont / ${d.integerVariables} int / ${d.binaryVariables} bin` : null;
+    const conMix = d ? `${d.equalityConstraints} eq / ${d.inequalityConstraints} ineq` : null;
+    const ineqBounds = d ? `${d.minOnlyConstraints} min / ${d.maxOnlyConstraints} max / ${d.rangeConstraints} range` : null;
+    const logicalMat = d?.logicalMatrixDimensions
+      ? `${d.logicalMatrixDimensions} (${d.logicalDensity !== null ? `${(d.logicalDensity * 100).toFixed(2)}%` : 'Unavailable'})`
+      : null;
+    const tabMat = d?.tableauMatrixDimensions
+      ? `${d.tableauMatrixDimensions}${d.tableauVars !== null ? ` (${d.tableauVars} vars)` : ''}`
+      : null;
+    parts.push(`
+      <div class="sfn-group" data-sfn-group="dimensions">
+        <div class="sfn-group-title">Model Dimensions</div>
+        <div class="sfn-grid">
+          ${kv('Total Variables', fmtInt(d?.totalVariables))}
+          ${kv('Variables by Type', varMix)}
+          ${kv('Logical Constraints', fmtInt(d?.totalConstraints))}
+          ${kv('Equality / Inequality', conMix)}
+          ${kv('Inequality Bounds', ineqBounds)}
+          ${kv('Objective Terms', fmtInt(d?.objectiveTerms))}
+          ${kv('Logical NNZ', fmtInt(d?.logicalNNZ))}
+          ${kv('Logical Matrix (Density)', logicalMat)}
+          ${kv('Expanded Constraints', fmtInt(d?.expandedConstraints))}
+          ${kv('Tableau Dimensions', tabMat)}
+          ${kv('Tableau NNZ', fmtInt(d?.tableauNNZ))}
+          ${kv('Tableau Density', d?.tableauDensity !== null && d?.tableauDensity !== undefined ? fmtPct(d.tableauDensity * 100) : null)}
+        </div>
+      </div>
+    `);
+
+    // 3. Optimization Configuration
+    const cfg = shown.config || {};
+    const nw = cfg.nutritionalWeights || {};
+    const pen = cfg.penalties || {};
+    const pc = cfg.preferenceCounts || {};
+    const ac = cfg.availabilityCounts || {};
+    const im = cfg.ingredientModes || {};
+    const mc = cfg.mealConstraints || {};
+    const weightsStr = `cal=${nw.calories}, pro=${nw.protein}, carb=${nw.carbs}, fat=${nw.fat}, meal=${nw.mealAllocation}, rec=${nw.macroReconciliation}`;
+    const penStr = `simp=${pen.simplicity}, qty=${pen.quantity}, bnd=${pen.boundaryExcess}`;
+    const prefCountsStr = `pref=${pc.preferred ?? 0}, neu=${pc.neutral ?? 0}, non-pref=${pc.not_preferred ?? 0}`;
+    const availStr = `norm=${ac.normal ?? 0}, low=${ac.low ?? 0}, lim=${ac.limited ?? 0}, out=${ac.out ?? 0}`;
+    parts.push(`
+      <div class="sfn-group" data-sfn-group="config">
+        <div class="sfn-group-title">Optimization Configuration</div>
+        <div class="sfn-grid">
+          ${kv('Objective Sense / Var', `${cfg.objectiveSense || 'Minimize'} (${cfg.objectiveName || 'cost'})`)}
+          ${kv('Objective Structure', cfg.objectiveFormulaHtml || formatMathHtml(cfg.objectiveFormula || ''), { isHtml: true })}
+          ${kv('Nutritional Weights', weightsStr)}
+          ${kv('Preference Weight', fmtNum(cfg.preferenceWeight, 2))}
+          ${kv('Tie-Breaker Penalties', penStr)}
+          ${kv('Preference Counts', prefCountsStr)}
+          ${kv('Ingredient Modes', `${im.discrete ?? 0} discrete / ${im.continuous ?? 0} continuous`)}
+          ${kv('Availability States', availStr)}
+          ${kv('Meal Ingredient Cap', `[${mc.minIngredients ?? 1}, ${mc.maxIngredients ?? 4}] / meal`)}
+          ${kv('Active Priority Tiers', fmtInt(cfg.activePriorityTiers))}
+          ${kv('Error Threshold', cfg.currentErrorThreshold !== undefined ? `${cfg.currentErrorThreshold}%` : null)}
+          ${kv('Locks & Custom Foods', `actuals=${cfg.lockedActualsCount ?? 0}, eaten=${cfg.lockedEatenCount ?? 0}, custom=${cfg.customFoodsCount ?? 0}`)}
+        </div>
+      </div>
+    `);
+
+    // 4. Solver Performance
+    const p = shown.performance || {};
+    const statusCls = p.finalStatus === 'OPTIMAL' ? 'is-ok' : (p.finalStatus && (p.finalStatus.includes('FAIL') || p.finalStatus.includes('INFEASIBLE') || p.finalStatus.includes('ERROR') || p.finalStatus.includes('UNBOUNDED') || p.finalStatus.includes('INCOMPLETE')) ? 'is-err' : '');
+    const bestBoundText = fmtNum(p.bestBound, 6)
+      ? `${fmtNum(p.bestBound, 6)}${p.bestBoundNote ? ` (${p.bestBoundNote})` : ''}`
+      : null;
+    parts.push(`
+      <div class="sfn-group" data-sfn-group="performance">
+        <div class="sfn-group-title">Solver Performance</div>
+        <div class="sfn-grid">
+          ${kv('Final Status', p.finalStatus, { cls: statusCls })}
+          ${kv('Integrality Satisfied', p.isIntegral === null || p.isIntegral === undefined ? null : (p.isIntegral ? 'Yes' : 'No'))}
+          ${kv('Model Build Time', fmtMs(p.modelBuildMs))}
+          ${kv('Presolve Time', fmtMs(p.presolveMs))}
+          ${kv('Optimization Time', fmtMs(p.optimizationMs))}
+          ${kv('Extraction Time', fmtMs(p.extractionMs))}
+          ${kv('Total Solve Time', fmtMs(p.totalSolveMs))}
+          ${kv('Simplex LP Solves', fmtInt(p.simplexLPSolves))}
+          ${kv('Simplex Pivots', fmtInt(p.simplexPivots))}
+          ${kv('B&B Nodes Explored', fmtInt(p.branchAndBoundNodes))}
+          ${kv('Cuts Generated', fmtInt(p.cutsGenerated))}
+          ${kv('Incumbent Solutions', fmtInt(p.incumbentSolutions))}
+          ${kv('Best Objective Value', fmtNum(p.bestObjective, 6))}
+          ${kv('Best Bound', bestBoundText)}
+          ${kv('Absolute Gap', typeof p.absoluteGap === 'number' && Number.isFinite(p.absoluteGap) ? p.absoluteGap.toExponential(3) : null)}
+          ${kv('Relative Gap', typeof p.relativeGap === 'number' && Number.isFinite(p.relativeGap) ? `${p.relativeGap.toFixed(4)}%` : null)}
+        </div>
+      </div>
+    `);
+
+    // 5. Nutritional Solution Diagnostics
+    const sol = shown.solution;
+    if (sol) {
+      const t = sol.totals || {};
+      const devs = sol.deviations || {};
+      const fmtMacroDev = (k, unit) => {
+        const dv = devs[k];
+        if (!dv || dv.value === null || dv.value === undefined) return null;
+        const sign = dv.percentage >= 0 ? '+' : '';
+        return `${dv.value.toFixed(1)} / ${dv.target ?? '?'} ${unit} (${sign}${dv.percentage.toFixed(2)}%)`;
+      };
+      const fmtAddNut = (k, unit, digits = 1) => {
+        const entry = t[k];
+        if (!entry || entry.value === null || entry.value === undefined) return entry?.unknown ? 'Unknown' : null;
+        return `${formatCleanNutrient(entry.value, digits)} ${unit}${entry.unknown ? ' (partial)' : ''}`;
+      };
+      const maxDevText = sol.maxIndividualDeviation?.macro
+        ? `${sol.maxIndividualDeviation.macro}: ${sol.maxIndividualDeviation.pct >= 0 ? '+' : ''}${sol.maxIndividualDeviation.pct.toFixed(2)}%`
+        : null;
+      const prefContribText = sol.preferenceEnabled
+        ? (sol.preferenceContribution !== null ? fmtNum(sol.preferenceContribution, 6) : null)
+        : 'Disabled (weight = 0)';
+      const ingQtyLines = (sol.selectedIngredients || []).map(item => {
+        const desc = describeFoodQuantity(item, { knownIngredients: state.ingredients });
+        return desc.mode === QUANTITY_MODES.DISCRETE
+          ? `${item.name}: ${desc.text} (discrete)`
+          : `${item.name}: ${desc.text} (${item.servings.toFixed(2)} serv, continuous)`;
+      });
+
+      parts.push(`
+        <div class="sfn-group" data-sfn-group="solution">
+          <div class="sfn-group-title">Nutritional Solution Diagnostics</div>
+          <div class="sfn-grid">
+            ${kv('Calories', fmtMacroDev('calories', 'kcal'))}
+            ${kv('Protein', fmtMacroDev('protein', 'g'))}
+            ${kv('Carbs', fmtMacroDev('carbs', 'g'))}
+            ${kv('Fat', fmtMacroDev('fat', 'g'))}
+            ${kv('Fiber', fmtAddNut('fiber', 'g', 1))}
+            ${kv('Sodium', fmtAddNut('sodium', 'mg', 0))}
+            ${kv('Potassium', fmtAddNut('potassium', 'mg', 0))}
+            ${kv('Total Weighted Error', sol.totalError !== null ? `${sol.totalError.toFixed(2)}%` : null)}
+            ${kv('Max Macro Deviation', maxDevText)}
+            ${kv('Selected / Excluded', `${sol.selectedCount} selected / ${sol.excludedCount} excluded (${sol.outCount} out, ${sol.unusedAvailableCount} unused)`)}
+            ${kv('Preference Contribution', prefContribText)}
+          </div>
+          ${listBlock('Solved Ingredient Quantities (Daily Aggregated)', ingQtyLines, 'No ingredients selected.')}
+          ${listBlock('Binding / Nearly-Binding Constraints', sol.bindingConstraints, 'None within 1e-3 boundary tolerance.')}
+          ${listBlock('Active Caps & Limits', sol.activeConstraints, 'No special availability or meal count caps active.')}
+        </div>
+      `);
+    } else {
+      parts.push(`
+        <div class="sfn-group" data-sfn-group="solution">
+          <div class="sfn-group-title">Nutritional Solution Diagnostics</div>
+          <div class="sfn-banner-sub">Unavailable — no feasible nutritional solution for this solve.</div>
+        </div>
+      `);
+    }
+
+    // 6. Expandable Debug Outputs
+    const dbg = shown.debug || {};
+    const debugTextLines = [
+      `Termination Reason: ${dbg.terminationReason || 'Unavailable'}`,
+      `Model Construction: ${dbg.modelConstructionLog || 'Unavailable'}`,
+      `Presolve: ${dbg.presolveOutput || 'Unavailable'}`,
+      ...(dbg.initializationMessages?.length ? ['--- Init / Solver Messages ---', ...dbg.initializationMessages] : []),
+      ...(dbg.optimizationLog?.length ? ['--- Optimization Log ---', ...dbg.optimizationLog] : []),
+      ...(dbg.numericalWarnings?.length ? ['--- Numerical Warnings ---', ...dbg.numericalWarnings] : []),
+      ...(dbg.constraintViolations?.length ? ['--- Constraint Residuals (>1e-5) ---', ...dbg.constraintViolations] : ['Constraint Residuals (>1e-5): None']),
+      ...(dbg.infeasibilityDiagnostics?.length ? ['--- Infeasibility Diagnostics ---', ...dbg.infeasibilityDiagnostics] : []),
+      ...(dbg.errorMessages?.length ? ['--- Errors ---', ...dbg.errorMessages] : [])
+    ];
+    if (snapshot.latestFailed && snapshot.preservedPreviousSolve && snapshot.latestAttempt?.debug) {
+      const ld = snapshot.latestAttempt.debug;
+      debugTextLines.push(
+        '',
+        '=== Latest Failed Attempt Debug ===',
+        `Termination Reason: ${ld.terminationReason || 'Unavailable'}`,
+        `Model Construction: ${ld.modelConstructionLog || 'Unavailable'}`,
+        ...(ld.optimizationLog || []),
+        ...(ld.infeasibilityDiagnostics || []),
+        ...(ld.errorMessages || [])
+      );
+    }
+
+    parts.push(`
+      <details class="sfn-debug-details" id="sfn-debug-details">
+        <summary class="sfn-debug-summary">Debug Outputs &amp; Diagnostics</summary>
+        <div class="sfn-debug-content">
+          <pre class="sfn-debug-pre">${esc(debugTextLines.join('\n'))}</pre>
+        </div>
+      </details>
+    `);
+
+    bodyEl.innerHTML = parts.join('');
   }
 };

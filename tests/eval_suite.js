@@ -42,9 +42,11 @@ import { runSolverTestSuite } from './solver.test.js';
 import { runMeasuredFoodsTestSuite } from './measured_foods.test.js';
 import { runStatsTestSuite } from './stats.test.js';
 import { runCollapsibleSectionsTestSuite } from './collapsible_sections.test.js';
-import { runSafetyCheckerTestSuite } from './safety_checker.test.js';
+import { runMaxConsumptionTestSuite } from './max_consumption.test.js';
 import { runAppraiserTestSuite } from './appraiser.test.js';
 import { runSodiumFiberPotassiumTestSuite } from './sodium_fiber_potassium.test.js';
+import { runStatsForNerdsTestSuite } from './stats_for_nerds.test.js';
+import { runCanonicalRedesignTestSuite } from './canonical_redesign.test.js';
 
 runSolverTestSuite();
 runCustomFoodsTestSuite();
@@ -55,9 +57,11 @@ runMeasuredFoodsTestSuite();
 runStatsTestSuite();
 runFormattersTests();
 runCollapsibleSectionsTestSuite();
-runSafetyCheckerTestSuite();
+runMaxConsumptionTestSuite();
 runAppraiserTestSuite();
 runSodiumFiberPotassiumTestSuite();
+runStatsForNerdsTestSuite();
+runCanonicalRedesignTestSuite();
 
 // Base nutritional target
 export const DAILY_TARGET = {
