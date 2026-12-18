@@ -498,36 +498,36 @@ export function runNutrientTargetsTestSuite() {
       UI.renderResults({ scroll: false });
       const summaryHtml = domMap.get('daily-summary').innerHTML;
 
-      // Unified compact percentage-only deviation rows across all 7 nutrients
+      // Top Deviations section contains only calories/macros (no duplicate micronutrients)
       assert.ok(summaryHtml.includes('Deviations'));
-      assert.ok(summaryHtml.includes('data-nutrient="calories"'));
-      assert.ok(summaryHtml.includes('+2.5%'));
-      // Protein (min, met -> neutral 0.0%)
-      assert.ok(summaryHtml.includes('data-nutrient="protein"'));
-      assert.ok(summaryHtml.includes('>0.0%<'));
-      // Carbs (exact, below -> Unicode minus)
-      assert.ok(summaryHtml.includes('data-nutrient="carbs"'));
-      assert.ok(summaryHtml.includes('−10.0%'));
-      // Fat (exact, above)
-      assert.ok(summaryHtml.includes('data-nutrient="fat"'));
-      assert.ok(summaryHtml.includes('+8.3%'));
-      // Fiber (min, shortfall -> negative violation %)
-      assert.ok(summaryHtml.includes('min 30 g'));
-      assert.ok(summaryHtml.includes('−26.7%'));
-      // Sodium (max, met -> neutral 0.0%)
-      assert.ok(summaryHtml.includes('max 2300 mg'));
-      assert.ok(summaryHtml.includes('data-nutrient="sodium"'));
-      // Potassium (unevaluable -> target preserved, em dash in unavailable style)
-      assert.ok(summaryHtml.includes('min 3500 mg'));
-      assert.ok(summaryHtml.includes('data-nutrient="potassium"'));
-      assert.ok(summaryHtml.includes('title="Data unavailable"'));
-      // Extract only the deviations section to verify no clutter/absolute values/pills
       const devSectionMatch = summaryHtml.match(/<div class="summary-deviations-section">[\s\S]*?<\/div>\s*<\/div>/);
       assert.ok(devSectionMatch, 'Deviations section should be rendered');
       const devHtml = devSectionMatch[0];
+      assert.deepStrictEqual(
+        [...devHtml.matchAll(/data-nutrient="([^"]+)"/g)].map(m => m[1]),
+        ['calories', 'protein', 'carbs', 'fat']
+      );
+      assert.ok(devHtml.includes('+2.5%'));
+      assert.ok(devHtml.includes('>0.0%<'));
+      assert.ok(devHtml.includes('−10.0%'));
+      assert.ok(devHtml.includes('+8.3%'));
       assert.ok(!devHtml.includes('kcal') && !devHtml.includes(' mg') && !devHtml.includes(' g<'));
       assert.ok(!devHtml.includes('severity-pill'));
       assert.ok(!/(Minor|Moderate|Severe|Within tolerance)/.test(devHtml));
+
+      // Bottom Micronutrients section displays all 3 micronutrients with intake, target, and deviation/state
+      const microSectionMatch = summaryHtml.match(/<div class="summary-micros-section">[\s\S]*?<\/div>\s*<div class="summary-actions">/);
+      assert.ok(microSectionMatch, 'Micronutrients section should be rendered');
+      const microHtml = microSectionMatch[0];
+      assert.ok(microHtml.includes('Dietary Fiber'));
+      assert.ok(microHtml.includes('min 30 g'));
+      assert.ok(microHtml.includes('−26.7%'));
+      assert.ok(microHtml.includes('Sodium'));
+      assert.ok(microHtml.includes('max 2300 mg'));
+      assert.ok(microHtml.includes('>0.0%<'));
+      assert.ok(microHtml.includes('Potassium'));
+      assert.ok(microHtml.includes('min 3500 mg'));
+      assert.ok(microHtml.includes('Data unavailable'));
       // No middle dots or unclear 'complete' word
       assert.ok(!summaryHtml.includes('·'));
       assert.ok(!summaryHtml.includes('complete'));

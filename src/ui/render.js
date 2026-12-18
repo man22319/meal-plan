@@ -2884,8 +2884,8 @@ export const UI = {
       `;
     }).join('');
 
-    const configuredDeviationRowsHtml = ALL_NUTRIENTS
-      .map(key => effectiveDeviations[key])
+    const configuredDeviationRowsHtml = macroLabels
+      .map(m => effectiveDeviations[m.key])
       .filter(ev => ev && ev.configured)
       .map(ev => {
         const meta = NUTRIENT_META[ev.nutrient];
