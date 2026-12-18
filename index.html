@@ -29,8 +29,7 @@
     <div class="wordmark">
       <div class="brand-wrap">
         <img class="header-logo-img" src="assets/img/apple-touch-icon-180x180.png"
-             onerror="this.onerror=null;this.src='assets/img/icon.jpeg';"
-             alt="Macro Solver Logo" />
+          onerror="this.onerror=null;this.src='assets/img/icon.jpeg';" alt="Macro Solver Logo" />
         <div class="logo">Macro <span>Solver</span></div>
       </div>
       <div class="subtitle">Nutritional Optimization</div>
@@ -40,10 +39,14 @@
   <main>
     <!-- ═══ TAB NAVIGATION ═══ -->
     <nav class="tab-nav" role="tablist" aria-label="Main Navigation">
-      <button type="button" class="tab-btn active" id="tab-btn-solver" role="tab" aria-selected="true" aria-controls="tab-solver">SOLVER</button>
-      <button type="button" class="tab-btn" id="tab-btn-ingredients" role="tab" aria-selected="false" aria-controls="tab-ingredients">INGREDIENTS</button>
-      <button type="button" class="tab-btn" id="tab-btn-weight" role="tab" aria-selected="false" aria-controls="tab-weight">WEIGHT</button>
-      <button type="button" class="tab-btn" id="tab-btn-recommend" role="tab" aria-selected="false" aria-controls="tab-recommend">RECOMMEND</button>
+      <button type="button" class="tab-btn active" id="tab-btn-solver" role="tab" aria-selected="true"
+        aria-controls="tab-solver">SOLVER</button>
+      <button type="button" class="tab-btn" id="tab-btn-ingredients" role="tab" aria-selected="false"
+        aria-controls="tab-ingredients">INGREDIENTS</button>
+      <button type="button" class="tab-btn" id="tab-btn-weight" role="tab" aria-selected="false"
+        aria-controls="tab-weight">WEIGHT</button>
+      <button type="button" class="tab-btn" id="tab-btn-recommend" role="tab" aria-selected="false"
+        aria-controls="tab-recommend">RECOMMEND</button>
     </nav>
 
     <!-- ══════════════════════════════════════════
@@ -80,9 +83,11 @@
               <div class="meal-count-row">
                 <label for="meal-count-display">Count</label>
                 <div class="stepper-wrap">
-                  <button type="button" class="stepper-btn" id="meal-count-dec" aria-label="Decrease meal count">−</button>
+                  <button type="button" class="stepper-btn" id="meal-count-dec"
+                    aria-label="Decrease meal count">−</button>
                   <span class="stepper-value" id="meal-count-display">3</span>
-                  <button type="button" class="stepper-btn" id="meal-count-inc" aria-label="Increase meal count">+</button>
+                  <button type="button" class="stepper-btn" id="meal-count-inc"
+                    aria-label="Increase meal count">+</button>
                 </div>
               </div>
               <div id="meal-rows"></div>
@@ -120,8 +125,10 @@
               <div id="custom-foods-totals-container" class="custom-foods-totals-container hidden"></div>
               <div id="custom-food-form-wrap" class="custom-food-form-wrap hidden"></div>
               <div class="custom-food-actions" id="custom-food-main-actions">
-                <button type="button" class="btn custom-food-add-trigger" id="add-custom-food-btn">+ Custom Food</button>
-                <button type="button" class="btn btn-cf-remove-all hidden" id="remove-all-custom-foods-btn">Remove All</button>
+                <button type="button" class="btn custom-food-add-trigger" id="add-custom-food-btn">+ Custom
+                  Food</button>
+                <button type="button" class="btn btn-cf-remove-all hidden" id="remove-all-custom-foods-btn">Remove
+                  All</button>
               </div>
             </div>
           </div>
@@ -139,12 +146,14 @@
               <div class="measured-food-inputs">
                 <div class="field-group">
                   <label for="measured-food-id-input">Ingredient ID</label>
-                  <input type="text" id="measured-food-id-input" placeholder="e.g. 7F9K" autocomplete="off" spellcheck="false" />
+                  <input type="text" id="measured-food-id-input" placeholder="e.g. 7F9K" autocomplete="off"
+                    spellcheck="false" />
                 </div>
                 <div class="field-group">
                   <label for="measured-food-amount-input" id="measured-food-amount-label">Quantity</label>
                   <div class="amount-unit-row">
-                    <input type="number" id="measured-food-amount-input" min="0" step="any" placeholder="Enter ID first" inputmode="decimal" />
+                    <input type="number" id="measured-food-amount-input" min="0" step="any" placeholder="Enter ID first"
+                      inputmode="decimal" />
                     <span id="measured-food-unit-display" class="unit-badge" aria-live="polite">—</span>
                   </div>
                 </div>
@@ -172,23 +181,28 @@
               <div class="max-consumption-inputs">
                 <div class="field-group">
                   <label for="max-consumption-id-input">Ingredient ID</label>
-                  <input type="text" id="max-consumption-id-input" placeholder="e.g. 7F9K" autocomplete="off" spellcheck="false" />
+                  <input type="text" id="max-consumption-id-input" placeholder="e.g. 7F9K" autocomplete="off"
+                    spellcheck="false" />
                 </div>
                 <div class="field-group">
                   <label for="max-consumption-threshold-input">Max Total Error (%)</label>
-                  <input type="number" id="max-consumption-threshold-input" min="0" step="any" placeholder="3" inputmode="decimal" />
+                  <input type="number" id="max-consumption-threshold-input" min="0" step="any" placeholder="3"
+                    inputmode="decimal" />
                 </div>
                 <div class="field-group">
-                  <label for="max-consumption-check-input" id="max-consumption-check-label">Check Amount (Optional)</label>
+                  <label for="max-consumption-check-input" id="max-consumption-check-label">Check Amount
+                    (Optional)</label>
                   <div class="amount-unit-row">
-                    <input type="number" id="max-consumption-check-input" min="0" step="any" placeholder="Test safety" inputmode="decimal" />
+                    <input type="number" id="max-consumption-check-input" min="0" step="any" placeholder="Test safety"
+                      inputmode="decimal" />
                     <span id="max-consumption-check-unit-display" class="unit-badge" aria-live="polite">—</span>
                   </div>
                 </div>
                 <div class="field-group">
                   <label for="max-consumption-limit-input" id="max-consumption-limit-label">Max Limit (Optional)</label>
                   <div class="amount-unit-row">
-                    <input type="number" id="max-consumption-limit-input" min="0" step="any" placeholder="None" inputmode="decimal" />
+                    <input type="number" id="max-consumption-limit-input" min="0" step="any" placeholder="None"
+                      inputmode="decimal" />
                     <span id="max-consumption-unit-display" class="unit-badge" aria-live="polite">—</span>
                   </div>
                 </div>
@@ -204,7 +218,8 @@
               <div id="max-consumption-result" class="max-consumption-result hidden"></div>
 
               <div class="max-consumption-actions">
-                <button type="button" class="btn btn-primary" id="calc-max-consumption-btn">CHECK &amp; CALCULATE MAX</button>
+                <button type="button" class="btn btn-primary" id="calc-max-consumption-btn">CHECK &amp; CALCULATE
+                  MAX</button>
               </div>
             </div>
           </div>
@@ -254,16 +269,21 @@
         <div class="section-header">
           <span>Ingredients Database</span>
           <div class="section-header-actions">
-            <button type="button" id="appraisal-key-toggle-btn" class="appraisal-key-toggle-btn" aria-label="Score key" aria-expanded="false" aria-controls="appraisal-key" title="Score key">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <button type="button" id="appraisal-key-toggle-btn" class="appraisal-key-toggle-btn" aria-label="Score key"
+              aria-expanded="false" aria-controls="appraisal-key" title="Score key">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M9 18h6" />
                 <path d="M10 22h4" />
-                <path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14" />
+                <path
+                  d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14" />
               </svg>
             </button>
             <div class="ingredient-search-wrap">
-              <input type="text" id="ingredient-search-input" class="ingredient-search-input" placeholder="Search..." aria-label="Search ingredients by name" autocomplete="off" />
-              <button type="button" id="ingredient-search-clear" class="ingredient-search-clear hidden" aria-label="Clear search" title="Clear">×</button>
+              <input type="text" id="ingredient-search-input" class="ingredient-search-input" placeholder="Search..."
+                aria-label="Search ingredients by name" autocomplete="off" />
+              <button type="button" id="ingredient-search-clear" class="ingredient-search-clear hidden"
+                aria-label="Clear search" title="Clear">×</button>
             </div>
           </div>
         </div>
@@ -301,7 +321,8 @@
         <div class="card weight-entry-card">
           <div class="weight-input-row">
             <div class="weight-input-wrap">
-              <input type="number" id="daily-weight-input" class="daily-weight-input" min="50" max="500" step="0.1" inputmode="decimal" placeholder="184.3" />
+              <input type="number" id="daily-weight-input" class="daily-weight-input" min="50" max="500" step="0.1"
+                inputmode="decimal" placeholder="184.3" />
               <span class="weight-unit-label">lb</span>
             </div>
             <button type="button" class="btn btn-record-weight" id="record-weight-btn">RECORD</button>
@@ -315,9 +336,12 @@
         <div class="section-header">
           <span>Time to Goal</span>
           <div class="section-header-actions">
-            <div class="nutrition-window-selector" id="goal-window-selector" role="group" aria-label="Goal forecast trend window">
-              <button type="button" class="nutrition-window-pill goal-window-pill active" data-days="14" id="goal-pill-14">14D</button>
-              <button type="button" class="nutrition-window-pill goal-window-pill" data-days="30" id="goal-pill-30">30D</button>
+            <div class="nutrition-window-selector" id="goal-window-selector" role="group"
+              aria-label="Goal forecast trend window">
+              <button type="button" class="nutrition-window-pill goal-window-pill active" data-days="14"
+                id="goal-pill-14">14D</button>
+              <button type="button" class="nutrition-window-pill goal-window-pill" data-days="30"
+                id="goal-pill-30">30D</button>
             </div>
           </div>
         </div>
@@ -325,7 +349,8 @@
           <div class="weight-goal-input-row">
             <label class="weight-goal-input-label" for="target-weight-input">Target Weight</label>
             <div class="weight-input-wrap">
-              <input type="number" id="target-weight-input" class="daily-weight-input" min="50" max="500" step="0.1" inputmode="decimal" placeholder="175.0" />
+              <input type="number" id="target-weight-input" class="daily-weight-input" min="50" max="500" step="0.1"
+                inputmode="decimal" placeholder="175.0" />
               <span class="weight-unit-label">lb</span>
             </div>
             <button type="button" class="btn btn-sm btn-primary" id="save-target-weight-btn">SET GOAL</button>
@@ -343,13 +368,19 @@
         <div class="section-header">
           <span>Weight Trend Summary</span>
           <div class="section-header-actions">
-            <div class="nutrition-window-selector" id="weight-window-selector" role="group" aria-label="Weight statistics timeframe">
-              <button type="button" class="nutrition-window-pill weight-window-pill" data-days="14" id="weight-pill-14">14D</button>
-              <button type="button" class="nutrition-window-pill weight-window-pill" data-days="30" id="weight-pill-30">30D</button>
-              <button type="button" class="nutrition-window-pill weight-window-pill" data-days="90" id="weight-pill-90">90D</button>
-              <button type="button" class="nutrition-window-pill weight-window-pill active" data-days="all" id="weight-pill-all">ALL</button>
+            <div class="nutrition-window-selector" id="weight-window-selector" role="group"
+              aria-label="Weight statistics timeframe">
+              <button type="button" class="nutrition-window-pill weight-window-pill" data-days="14"
+                id="weight-pill-14">14D</button>
+              <button type="button" class="nutrition-window-pill weight-window-pill" data-days="30"
+                id="weight-pill-30">30D</button>
+              <button type="button" class="nutrition-window-pill weight-window-pill" data-days="90"
+                id="weight-pill-90">90D</button>
+              <button type="button" class="nutrition-window-pill weight-window-pill active" data-days="all"
+                id="weight-pill-all">ALL</button>
             </div>
-            <button type="button" class="btn btn-sm" id="copy-weight-trend-btn" title="Copy weight trend statistics and longitudinal history to clipboard">Copy Weight Trend</button>
+            <button type="button" class="btn btn-sm" id="copy-weight-trend-btn"
+              title="Copy weight trend statistics and longitudinal history to clipboard">Copy Weight Trend</button>
           </div>
         </div>
         <div class="weight-stats-grid" id="weight-stats-grid">
@@ -368,12 +399,14 @@
         <div class="section-header">
           <span>Nutritional Trend Summary</span>
           <div class="section-header-actions">
-            <div class="nutrition-window-selector" id="nutrition-window-selector" role="group" aria-label="Nutritional trend timeframe">
+            <div class="nutrition-window-selector" id="nutrition-window-selector" role="group"
+              aria-label="Nutritional trend timeframe">
               <button type="button" class="nutrition-window-pill active" data-days="7" id="nutr-pill-7">7D</button>
               <button type="button" class="nutrition-window-pill" data-days="14" id="nutr-pill-14">14D</button>
               <button type="button" class="nutrition-window-pill" data-days="30" id="nutr-pill-30">30D</button>
             </div>
-            <button type="button" class="btn btn-sm" id="copy-nutrition-trend-btn" title="Copy nutritional trend summary to clipboard">Copy Nutritional Trend</button>
+            <button type="button" class="btn btn-sm" id="copy-nutrition-trend-btn"
+              title="Copy nutritional trend summary to clipboard">Copy Nutritional Trend</button>
           </div>
         </div>
         <div class="nutrition-hero-container" id="nutrition-hero-container">
@@ -424,7 +457,8 @@
         <div id="recommendation-cards-container" class="recommendation-cards-container">
           <div class="recommend-empty-state">
             <div class="recommend-empty-title">No Analysis Run</div>
-            <div class="recommend-empty-desc">Click "ANALYZE OPPORTUNITIES" above to simulate counterfactual food changes.</div>
+            <div class="recommend-empty-desc">Click "ANALYZE OPPORTUNITIES" above to simulate counterfactual food
+              changes.</div>
           </div>
         </div>
       </section>
@@ -448,7 +482,8 @@
 
 
     <!-- ═══ ACTUAL PORTION MODAL ═══ -->
-    <div class="modal-backdrop hidden" id="actual-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-ingredient-title">
+    <div class="modal-backdrop hidden" id="actual-modal-backdrop" role="dialog" aria-modal="true"
+      aria-labelledby="modal-ingredient-title">
       <div class="portion-modal">
         <div class="modal-header">
           <div class="modal-title-wrap">
@@ -467,7 +502,8 @@
           <div class="modal-section actual-section">
             <label class="modal-section-label" for="actual-qty-input">ACTUAL</label>
             <div class="modal-input-wrap">
-              <input type="number" id="actual-qty-input" class="actual-qty-input" min="0" step="any" inputmode="decimal" placeholder="0" />
+              <input type="number" id="actual-qty-input" class="actual-qty-input" min="0" step="any" inputmode="decimal"
+                placeholder="0" />
               <span class="modal-unit-label" id="modal-unit-display">g</span>
             </div>
             <div class="modal-input-hint" id="modal-input-hint">Enter portion actually consumed or weighed</div>

@@ -57,7 +57,8 @@ import {
   describeFoodQuantity,
   formatConsumptionProgress,
   formatServingLabel,
-  formatServingNumber
+  formatServingNumber,
+  normalizePhysicalUnit
 } from '../core/units.js';
 import { formatMathHtml } from '../core/mathRender.js';
 import {
@@ -756,6 +757,8 @@ export const UI = {
             ? 'None available — will not be used'
             : 'Fully available';
       const pref = resolvePreference(ing.preference);
+      const isVolumeUnit = normalizePhysicalUnit(ing.unit)?.dimension === 'volume';
+      const hasInvalidDensity = typeof ing.density === 'number' && (!Number.isFinite(ing.density) || ing.density <= 0);
       const prefHint = pref === 'preferred'
         ? 'Favored when comparable'
         : pref === 'not_preferred'
@@ -785,6 +788,13 @@ export const UI = {
               <option value="mL" ${ing.unit === 'mL' ? 'selected' : ''}>mL</option>
               ${ing.unit && ing.unit !== 'g' && ing.unit !== 'mL' ? `<option value="${escAttr(ing.unit)}" selected>${esc(ing.unit)}</option>` : ''}
             </select>
+          </div>
+          <div class="ing-field ing-density-field${isVolumeUnit ? '' : ' hidden'}">
+            <label for="ing-${i}-density">Density (g/mL)</label>
+            <input type="number" id="ing-${i}-density" class="${hasInvalidDensity ? 'input-error' : ''}"
+                   value="${ing.density !== undefined && ing.density !== null ? ing.density : ''}"
+                   min="0" step="any" data-i="${i}" data-f="density"
+                   placeholder="Required for CE (e.g. 1.03)" inputmode="decimal" />
           </div>
         </div>
 
@@ -914,6 +924,14 @@ export const UI = {
           if (field === 'name') {
             UI.filterIngredients();
           } else {
+            if (field === 'unit') {
+              const card = this.closest?.('.ingredient-card');
+              const densityWrap = card?.querySelector?.('.ing-density-field');
+              if (densityWrap?.classList) {
+                const isVol = normalizePhysicalUnit(this.value)?.dimension === 'volume';
+                densityWrap.classList.toggle('hidden', !isVol);
+              }
+            }
             UI.updateIngredientAppraisal(idx);
             if (field === 'unit') {
               UI.updateMeasuredFoodPreview();
@@ -927,12 +945,12 @@ export const UI = {
             this.classList?.remove('input-error');
           } else {
             const parsed = Number(val);
-            const isPositiveField = field === 'servingSize' || field === 'maxServings';
+            const isPositiveField = field === 'servingSize' || field === 'maxServings' || field === 'density';
             const isInvalid = !Number.isFinite(parsed) || (isPositiveField ? parsed <= 0 : parsed < 0);
             this.classList?.toggle('input-error', isInvalid);
             state.ingredients[idx][field] = Number.isFinite(parsed) ? parsed : val;
           }
-          if (['servingSize', 'calories', 'protein', 'carbs', 'fiber', 'fat', 'sodium', 'potassium'].includes(field)) {
+          if (['servingSize', 'density', 'calories', 'protein', 'carbs', 'fiber', 'fat', 'sodium', 'potassium'].includes(field)) {
             UI.updateIngredientAppraisal(idx);
           }
           if (['servingSize', 'fiber', 'sodium', 'potassium'].includes(field) && val !== '' && Number.isFinite(Number(val)) && Number(val) >= 0) {
@@ -2088,7 +2106,7 @@ export const UI = {
               ? formatServingLabel(activeServ, 2)
               : `${Math.round(activeQty)} ${esc(item.unit)}`;
             let subDisplay = '';
-            if (isPartiallyEaten) {
+            if (isPartiallyEaten || (isEaten && !isActual && eatenQty > 0 && remainingQty > 0)) {
               const progressText = formatConsumptionProgress(item, synced.eatenPhysical, synced.plannedPhysical, {
                 verb: consumptionLabels.pastLower,
                 eatenServings: synced.eatenServings,

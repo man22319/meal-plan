@@ -225,7 +225,13 @@ export function extractResults(raw, customState = state) {
       const actualRec = getActualRecord(meal, ing, j, i, actuals);
       const eatenRec = getEatenItemRecord(meal, ing, j, i, eatenItems);
       const isActual = Boolean(actualRec && typeof actualRec.actualQuantity === 'number');
-      const isEaten = Boolean(eatenRec && typeof eatenRec.quantity === 'number');
+      const isEaten = Boolean(
+        eatenRec && (
+          typeof eatenRec.isEaten === 'boolean'
+            ? eatenRec.isEaten
+            : typeof eatenRec.quantity === 'number'
+        )
+      );
 
       let s = (raw && raw[`x_${i}_${j}`]) || 0;
       const z = (raw && raw[`z_${i}_${j}`]) || 0;
@@ -248,6 +254,19 @@ export function extractResults(raw, customState = state) {
           const itemFiber = scaleNutrientByServings(ing.fiber, servings);
           const itemSodium = scaleNutrientByServings(ing.sodium, servings);
           const itemPotassium = scaleNutrientByServings(ing.potassium, servings);
+          const rawRecEaten = eatenRec
+            ? (typeof eatenRec.eatenQuantity === 'number'
+              ? eatenRec.eatenQuantity
+              : (typeof eatenRec.quantity === 'number' ? eatenRec.quantity : (isEaten ? lockedQuantity : 0)))
+            : null;
+          const syncedEaten = (rawRecEaten !== null && Number.isFinite(rawRecEaten) && rawRecEaten >= 0)
+            ? syncPartialServings({
+                plannedPhysical: plannedQuantity,
+                eatenPhysical: rawRecEaten,
+                servingSize: ing.servingSize || 100,
+                plannedServings: plannedQuantity / (ing.servingSize || 100)
+              })
+            : null;
 
           items.push({
             id: ing.id,
@@ -262,6 +281,11 @@ export function extractResults(raw, customState = state) {
             actualQuantity: isActual ? Number(actualRec.actualQuantity) : null,
             isActual,
             isEaten,
+            ...(syncedEaten ? {
+              eatenQuantity: syncedEaten.eatenPhysical,
+              eatenServings: syncedEaten.eatenServings,
+              remainingServings: syncedEaten.remainingServings
+            } : {}),
             unit: ing.unit,
             servings,
             servingSize: ing.servingSize,
@@ -1519,8 +1543,24 @@ export const Optimization = {
       return { errors: ['No solved quantity to lock. Press SOLVE first.'] };
     }
     if (!state.eatenItems) state.eatenItems = {};
-    const eatenQty = Number(item.quantity);
+    const meal = state.meals.find(m => m.id === mealId || m.name === mealId);
+    const ing = state.ingredients.find(i => i.id === ingId || i.name === ingId);
+    const mealIdx = state.meals.findIndex(m => m.id === mealId || m.name === mealId);
+    const existingRec = getEatenItemRecord(meal || { id: mealId }, ing || { id: ingId, name: ingId }, mealIdx, 0)
+      || state.eatenItems[`${mealId}_${ingId}`]
+      || null;
     const plannedQty = Number(item.plannedQuantity ?? item.quantity ?? 0);
+    const existingEaten = existingRec && typeof existingRec === 'object'
+      ? (typeof existingRec.eatenQuantity === 'number'
+        ? existingRec.eatenQuantity
+        : (typeof existingRec.quantity === 'number' ? existingRec.quantity : null))
+      : null;
+    const hasExistingPartial = !item.isActual &&
+      existingEaten !== null &&
+      Number.isFinite(existingEaten) &&
+      existingEaten > 0 &&
+      existingEaten < plannedQty;
+    const eatenQty = hasExistingPartial ? existingEaten : Number(item.quantity);
     const synced = syncPartialServings({
       plannedPhysical: plannedQty,
       eatenPhysical: eatenQty,
@@ -1535,7 +1575,8 @@ export const Optimization = {
       remainingServings: synced.remainingServings,
       quantity: synced.eatenPhysical,
       servings: synced.eatenServings,
-      actualQuantity: item.actualQuantity ?? null
+      actualQuantity: item.actualQuantity ?? null,
+      isEaten: true
     };
     item.isEaten = true;
     item.eatenQuantity = synced.eatenPhysical;
@@ -1563,8 +1604,15 @@ export const Optimization = {
     const meal = state.meals.find(m => m.id === mealId || m.name === mealId);
     const ing = state.ingredients.find(i => i.id === ingId || i.name === ingId);
     const idx = state.meals.findIndex(m => m.id === mealId || m.name === mealId);
-    if (getEatenItemRecord(meal || { id: mealId }, ing || { id: ingId, name: ingId }, idx, 0)
-      || (state.eatenItems && state.eatenItems[`${mealId}_${ingId}`])) {
+    const item = findResultItem(mealId, ingId);
+    const rec = getEatenItemRecord(meal || { id: mealId }, ing || { id: ingId, name: ingId }, idx, 0)
+      || (state.eatenItems && state.eatenItems[`${mealId}_${ingId}`]);
+    const isExplicitlyEaten = rec
+      ? (typeof rec === 'object' && typeof rec.isEaten === 'boolean'
+        ? rec.isEaten
+        : (typeof item?.isEaten === 'boolean' ? item.isEaten : Boolean(typeof rec === 'object' && typeof rec.quantity === 'number')))
+      : Boolean(item?.isEaten);
+    if (isExplicitlyEaten) {
       return Optimization.unmarkIngredientEaten(mealRef, ingRef);
     }
     return Optimization.markIngredientEaten(mealRef, ingRef);

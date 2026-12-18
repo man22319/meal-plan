@@ -35,7 +35,7 @@ import {
 import { isValidCustomFoodEntry, normalizeCustomFood } from '../core/customFoods.js';
 import { resolveServingSize, syncPartialServings } from '../core/units.js';
 import { recalculateIntakeHistory } from '../core/history.js';
-import { recalculateSolverResultMicros } from '../core/solver.js';
+import { getEatenItemRecord, recalculateSolverResultMicros } from '../core/solver.js';
 
 export const Persistence = {
   save() {
@@ -262,17 +262,21 @@ export const Persistence = {
           if (parsedResult.actuals && typeof parsedResult.actuals === 'object') {
             state.actuals = parsedResult.actuals;
           }
-          if (parsedResult.eatenItems && typeof parsedResult.eatenItems === 'object') {
+          if (parsedResult.eatenItems && typeof parsedResult.eatenItems === 'object' && !Array.isArray(parsedResult.eatenItems)) {
             state.eatenItems = parsedResult.eatenItems;
-            state.result.mealResults.forEach(meal => {
+            state.result.mealResults.forEach((meal, mealIdx) => {
               if (Array.isArray(meal.items)) {
                 meal.items.forEach(item => {
                   const mealId = item.mealId || meal.id;
                   const ingId = item.id || item.foodDefinitionId;
                   const key = `${mealId}_${ingId}`;
-                  const rec = state.eatenItems[key];
-                  if (rec) {
-                    const eatenQty = typeof rec === 'object' ? (rec.eatenQuantity ?? rec.quantity ?? 0) : Number(rec);
+                  const rec = state.eatenItems[key] || getEatenItemRecord(meal, item, mealIdx, 0, state.eatenItems);
+                  if (rec !== null && rec !== undefined) {
+                    const rawEatenQty = typeof rec === 'object' ? (rec.eatenQuantity ?? rec.quantity) : Number(rec);
+                    const eatenQty = (typeof rawEatenQty === 'number' && Number.isFinite(rawEatenQty) && rawEatenQty >= 0)
+                      ? rawEatenQty
+                      : null;
+                    if (eatenQty === null) return;
                     const plannedQty = item.plannedQuantity ?? item.quantity ?? 0;
                     const synced = syncPartialServings({
                       plannedPhysical: plannedQty,
@@ -283,7 +287,15 @@ export const Persistence = {
                     item.eatenQuantity = synced.eatenPhysical;
                     item.eatenServings = synced.eatenServings;
                     item.remainingServings = synced.remainingServings;
-                    item.isEaten = synced.remainingPhysical <= 0;
+                    if (typeof rec === 'object' && typeof rec.isEaten === 'boolean') {
+                      item.isEaten = rec.isEaten;
+                    } else if (item.isEaten === true) {
+                      item.isEaten = true;
+                    } else if (typeof rec === 'object' && typeof rec.quantity === 'number') {
+                      item.isEaten = true;
+                    } else {
+                      item.isEaten = synced.remainingPhysical <= 0;
+                    }
                   }
                 });
               }

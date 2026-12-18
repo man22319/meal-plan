@@ -291,12 +291,76 @@ export function runAppraiserTestSuite() {
     assert.strictEqual(milkL.servingSize, 0.24);
   });
 
+  test('Regression: 1% Milk Record A (mL) vs Record B (g) with and without explicit density', () => {
+    const recordA = {
+      name: '1% Milk',
+      servingSize: 240,
+      unit: 'mL',
+      calories: 110,
+      protein: 8,
+      carbs: 13,
+      fat: 2.5,
+      fiber: 0,
+      sodium: 125,
+      potassium: 390
+    };
+    const recordB = { ...recordA, unit: 'g' };
+    const recordAWithDensity = { ...recordA, density: 1.03 };
+    const recordAInLitersWithDensity = { ...recordA, servingSize: 0.24, unit: 'L', density: 1.03 };
+    const recordAWhitespaceDensity = { ...recordA, density: '   ' };
+
+    const ceB = appraiseIngredient(recordB).intrinsic.find(m => m.abbr === 'CE');
+    const ceANoDensity = appraiseIngredient(recordA).intrinsic.find(m => m.abbr === 'CE');
+    const ceAWithDensity = appraiseIngredient(recordAWithDensity).intrinsic.find(m => m.abbr === 'CE');
+    const ceALiters = appraiseIngredient(recordAInLitersWithDensity).intrinsic.find(m => m.abbr === 'CE');
+    const ceAWhitespace = appraiseIngredient(recordAWhitespaceDensity).intrinsic.find(m => m.abbr === 'CE');
+
+    // Record B (g): unchanged mass-based calculation
+    assert.ok(Math.abs(ceB.rawValue - (240 / 110) * 100) < 1e-9);
+    assert.strictEqual(ceB.displayScore, '1.00');
+
+    // Record A (mL, no density): explicit unavailable state; never assumes 1 mL = 1 g
+    assert.strictEqual(ceANoDensity.score, null);
+    assert.strictEqual(ceANoDensity.displayScore, 'N/A');
+    assert.strictEqual(ceANoDensity.naStatus, 'inapplicable');
+    assert.ok(ceANoDensity.naReason.includes('density'));
+
+    // Record A (mL, whitespace-only density): treated as missing, not invalid
+    assert.strictEqual(ceAWhitespace.naStatus, 'inapplicable');
+    assert.ok(ceAWhitespace.naReason.includes('requires ingredient density'));
+    assert.deepStrictEqual(parseDensityGPerMl('   '), { status: 'missing', value: null });
+
+    // Record A (mL, explicit density 1.03 g/mL): converts volume to grams accurately
+    const expectedRawMl = ((240 * 1.03) / 110) * 100;
+    assert.ok(Math.abs(ceAWithDensity.rawValue - expectedRawMl) < 1e-9);
+    assert.ok(Math.abs(ceAWithDensity.rawValue - ceB.rawValue) > 1, 'Density conversion must not assume 1 mL = 1 g');
+    assert.strictEqual(ceAWithDensity.displayScore, '1.00');
+    assert.ok(ceAWithDensity.rawDisplay.includes('247.2 g from 240.0 mL × 1.03 g/mL ÷ 110 kcal'));
+
+    // Equivalent L representation produces identical CE
+    assert.ok(Math.abs(ceALiters.rawValue - ceAWithDensity.rawValue) < 1e-9);
+    assert.strictEqual(ceALiters.score, ceAWithDensity.score);
+
+    // Other intrinsic metrics are unaffected by unit when nutrition is identical
+    const resA = appraiseIngredient(recordA);
+    const resB = appraiseIngredient(recordB);
+    for (const metric of resB.intrinsic) {
+      if (metric.abbr === 'CE') continue;
+      const counterpart = resA.intrinsic.find(m => m.abbr === metric.abbr);
+      assert.strictEqual(counterpart.rawValue, metric.rawValue, `${metric.abbr} rawValue must match`);
+      assert.strictEqual(counterpart.score, metric.score, `${metric.abbr} score must match`);
+    }
+  });
+
   test('CE handles custom food volume metadata and edge cases consistently', () => {
     const customWithDensity = { name: 'Smoothie', amount: 300, unit: 'mL', density: 1.05, calories: 210, protein: 12, carbs: 35, fat: 3 };
+    const customBlankServing = { name: 'Smoothie (blank serv)', servingSize: '', amount: 300, unit: 'mL', density: 1.05, calories: 210, protein: 12, carbs: 35, fat: 3 };
     const customWithoutDensity = { name: 'Broth', amount: 240, unit: 'mL', calories: 15, protein: 1, carbs: 2, fat: 0 };
     const ceCustomOk = appraiseIngredient(customWithDensity).intrinsic.find(m => m.abbr === 'CE');
+    const ceCustomBlankServ = appraiseIngredient(customBlankServing).intrinsic.find(m => m.abbr === 'CE');
     const ceCustomNoDens = appraiseIngredient(customWithoutDensity).intrinsic.find(m => m.abbr === 'CE');
     assert.ok(Math.abs(ceCustomOk.rawValue - ((300 * 1.05) / 210) * 100) < 1e-9);
+    assert.ok(Math.abs(ceCustomBlankServ.rawValue - ceCustomOk.rawValue) < 1e-9);
     assert.strictEqual(ceCustomNoDens.displayScore, 'N/A');
     assert.strictEqual(ceCustomNoDens.naStatus, 'inapplicable');
 
@@ -684,6 +748,127 @@ export function runAppraiserTestSuite() {
     assert.strictEqual(qtyMock.textContent, '60 g');
 
     // Restore globals
+    global.document = prevDoc;
+    state.ingredients = prevIngs;
+  });
+
+  test('UI renders density field for volume units and updates CE live on density/unit edits', () => {
+    const prevDoc = global.document;
+    const prevIngs = state.ingredients;
+
+    const milkWrap = { dataset: { i: '0' }, innerHTML: '', querySelectorAll: () => [], querySelector: () => null };
+    const oatsWrap = { dataset: { i: '1' }, innerHTML: '', querySelectorAll: () => [], querySelector: () => null };
+    const densityHidden = { value: true };
+    const milkDensityWrap = {
+      classList: {
+        toggle(cls, force) {
+          if (cls === 'hidden') densityHidden.value = Boolean(force);
+        }
+      }
+    };
+    const cardMock = {
+      querySelector(sel) {
+        if (sel === '.ing-density-field') return milkDensityWrap;
+        return null;
+      }
+    };
+    const unitSelectMock = {
+      tagName: 'SELECT',
+      dataset: { i: '0', f: 'unit' },
+      value: 'mL',
+      handlers: {},
+      addEventListener(evt, fn) { this.handlers[evt] = fn; },
+      closest(sel) { return sel === '.ingredient-card' ? cardMock : null; }
+    };
+    const densityErrors = { invalid: false };
+    const densityInputMock = {
+      tagName: 'INPUT',
+      dataset: { i: '0', f: 'density' },
+      value: '',
+      handlers: {},
+      classList: {
+        remove(cls) { if (cls === 'input-error') densityErrors.invalid = false; },
+        toggle(cls, force) { if (cls === 'input-error') densityErrors.invalid = Boolean(force); }
+      },
+      addEventListener(evt, fn) { this.handlers[evt] = fn; }
+    };
+
+    const listEl = {
+      innerHTML: '',
+      querySelectorAll(sel) {
+        if (sel === 'input, select') return [unitSelectMock, densityInputMock];
+        return [];
+      },
+      querySelector(sel) {
+        if (sel === '.ing-appraisal-wrap[data-i="0"]') return milkWrap;
+        if (sel === '.ing-appraisal-wrap[data-i="1"]') return oatsWrap;
+        return null;
+      }
+    };
+
+    global.document = {
+      getElementById(id) {
+        if (id === 'ingredient-list') return listEl;
+        return null;
+      },
+      createElement() {
+        return {
+          _text: '',
+          set textContent(v) { this._text = v; },
+          get innerHTML() {
+            return String(this._text)
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;');
+          }
+        };
+      }
+    };
+
+    state.ingredients = [
+      { id: 'MILK1', name: '1% Milk', servingSize: 240, unit: 'mL', calories: 110, protein: 8, carbs: 13, fiber: 0, fat: 2.5, sodium: 125, potassium: 390 },
+      { id: 'OATS1', name: 'Oats', servingSize: 40, unit: 'g', calories: 150, protein: 5, carbs: 27, fiber: 4, fat: 3, sodium: 2, potassium: 164 }
+    ];
+
+    UI.renderIngredients();
+
+    // Volume ingredient renders visible density field; mass ingredient hides it
+    assert.ok(listEl.innerHTML.includes('ing-density-field"'), 'mL ingredient density field must be visible');
+    assert.ok(listEl.innerHTML.includes('ing-density-field hidden"'), 'g ingredient density field must be hidden');
+    assert.ok(listEl.innerHTML.includes('data-f="density"'), 'density input must be rendered');
+
+    // Entering valid density updates CE live from N/A to 1.00
+    densityInputMock.value = '1.03';
+    densityInputMock.handlers.input.call(densityInputMock);
+    assert.strictEqual(state.ingredients[0].density, 1.03);
+    assert.strictEqual(densityErrors.invalid, false);
+    assert.ok(milkWrap.innerHTML.includes('data-metric="caloricEfficiency"') && milkWrap.innerHTML.includes('>1.00<'));
+
+    // Entering non-positive density marks error and reverts CE to N/A
+    densityInputMock.value = '0';
+    densityInputMock.handlers.input.call(densityInputMock);
+    assert.strictEqual(densityErrors.invalid, true);
+    assert.ok(milkWrap.innerHTML.includes('aria-label="Caloric Efficiency: N/A"'));
+
+    // Clearing density clears error and keeps CE at N/A
+    densityInputMock.value = '';
+    densityInputMock.handlers.input.call(densityInputMock);
+    assert.strictEqual(densityErrors.invalid, false);
+    assert.strictEqual(state.ingredients[0].density, '');
+    assert.ok(milkWrap.innerHTML.includes('aria-label="Caloric Efficiency: N/A"'));
+
+    // Switching unit to g hides density field and evaluates mass-based CE (1.00)
+    unitSelectMock.value = 'g';
+    unitSelectMock.handlers.change.call(unitSelectMock);
+    assert.strictEqual(densityHidden.value, true);
+    assert.ok(milkWrap.innerHTML.includes('aria-label="Caloric Efficiency: 1.00"'));
+
+    // Switching unit back to mL shows density field again and returns N/A when density is blank
+    unitSelectMock.value = 'mL';
+    unitSelectMock.handlers.change.call(unitSelectMock);
+    assert.strictEqual(densityHidden.value, false);
+    assert.ok(milkWrap.innerHTML.includes('aria-label="Caloric Efficiency: N/A"'));
+
     global.document = prevDoc;
     state.ingredients = prevIngs;
   });

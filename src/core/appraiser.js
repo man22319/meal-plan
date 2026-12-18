@@ -384,10 +384,18 @@ export function resolveServingMultiplier(ingredient, options = {}) {
 }
 
 function resolveReferenceQuantity(ing) {
-  if (ing?.servingSize !== undefined && ing?.servingSize !== null) {
+  const hasServingSize =
+    ing?.servingSize !== undefined &&
+    ing?.servingSize !== null &&
+    !(typeof ing.servingSize === 'string' && ing.servingSize.trim() === '');
+  if (hasServingSize) {
     return parseNutrientValue(ing.servingSize, { requirePositive: true });
   }
-  if (ing?.amount !== undefined && ing?.amount !== null) {
+  const hasAmount =
+    ing?.amount !== undefined &&
+    ing?.amount !== null &&
+    !(typeof ing.amount === 'string' && ing.amount.trim() === '');
+  if (hasAmount) {
     return parseNutrientValue(ing.amount, { requirePositive: true });
   }
   return null;

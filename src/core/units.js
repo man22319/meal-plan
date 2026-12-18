@@ -66,6 +66,9 @@ export function parseDensityGPerMl(rawDensity) {
   if (rawDensity === undefined || rawDensity === null || rawDensity === '') {
     return { status: 'missing', value: null };
   }
+  if (typeof rawDensity === 'string' && rawDensity.trim() === '') {
+    return { status: 'missing', value: null };
+  }
   if (typeof rawDensity === 'boolean') {
     return { status: 'invalid', value: null };
   }

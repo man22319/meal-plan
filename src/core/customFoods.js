@@ -285,7 +285,9 @@ export function normalizeCustomFood(rawFood) {
     ? rawFood.amountRemaining
     : synced.remainingPhysical;
   normalized.eatenQuantity = synced.eatenPhysical;
-  normalized.isEaten = synced.remainingPhysical <= 0;
+  normalized.isEaten = rawFood.isEaten === true
+    ? true
+    : (synced.remainingPhysical <= 0 ? (rawFood.isEaten !== false || synced.eatenPhysical > 0) : false);
 
   return normalized;
 }
