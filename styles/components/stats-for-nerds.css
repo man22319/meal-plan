@@ -11,25 +11,17 @@
   font-size: 0.65rem;
   font-weight: 500;
   letter-spacing: 0.08em;
-  color: var(--muted, #8e8e93);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.10));
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
   border-radius: 4px;
   padding: 2px 7px;
   text-transform: uppercase;
 }
 
-.sfn-header-status.status-ok {
-  color: var(--status-success);
-  border-color: var(--status-success-border);
-}
-
-.sfn-header-status.status-warn {
-  color: var(--status-warning);
-  border-color: var(--status-warning-border);
-}
-
 .sfn-header-status.status-err {
   color: var(--status-error);
+  background: var(--status-error-bg);
   border-color: var(--status-error-border);
 }
 
@@ -131,10 +123,6 @@
   color: var(--dim, #48484a);
   font-style: italic;
   font-weight: 400;
-}
-
-.sfn-v.is-ok {
-  color: var(--status-success);
 }
 
 .sfn-v.is-err {

@@ -279,6 +279,17 @@
                   d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14" />
               </svg>
             </button>
+            <button type="button" id="ingredient-sort-toggle-btn" class="ingredient-sort-toggle-btn"
+              aria-label="Sort ingredients" aria-expanded="false" aria-controls="ingredient-sort-panel"
+              title="Sort ingredients">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 6h18" />
+                <path d="M7 12h10" />
+                <path d="M10 18h4" />
+              </svg>
+              <span id="ingredient-sort-active-dot" class="sort-active-dot hidden" aria-hidden="true"></span>
+            </button>
             <div class="ingredient-search-wrap">
               <input type="text" id="ingredient-search-input" class="ingredient-search-input" placeholder="Search..."
                 aria-label="Search ingredients by name" autocomplete="off" />
@@ -294,6 +305,9 @@
               <span>Add Ingredient</span>
             </button>
           </div>
+          <div id="ingredient-sort-active-bar" class="ingredient-sort-active-bar hidden" aria-live="polite"></div>
+          <div id="ingredient-sort-panel" class="ingredient-sort-panel hidden" role="region"
+            aria-label="Sort ingredients"></div>
           <div id="appraisal-key" class="appraisal-key hidden"></div>
           <div id="ingredient-search-empty" class="empty-state hidden">
             <div class="empty-title">No matches found</div>

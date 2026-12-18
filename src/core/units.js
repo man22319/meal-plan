@@ -3,6 +3,8 @@
  * and context-aware unit formatting helpers.
  */
 
+import { ALL_NUTRIENTS, parseOptionalNutrient } from './nutrients.js';
+
 export const QUANTITY_MODES = Object.freeze({
   DISCRETE: 'discrete',
   CONTINUOUS: 'continuous',
@@ -149,6 +151,268 @@ export function convertQuantityToGrams(value, unit, { density = undefined } = {}
     canonicalUnit: info.canonical,
     rawUnit: info.rawUnit,
     usedDensity: true,
+  };
+}
+
+/**
+ * Convert a physical quantity to milliliters using dimensionally valid conversions:
+ * - Volume units (mL, L) convert directly via exact metric factors.
+ * - Mass units (g, kg, mg) convert to grams first and require an explicit positive
+ *   density (g/mL) to convert to milliliters. Never assumes 1 mL = 1 g.
+ *
+ * @param {number} value
+ * @param {*} unit
+ * @param {object} [options={}]
+ * @param {*} [options.density] - Ingredient density in g/mL (required for mass units)
+ * @returns {object} Conversion outcome with ok flag, milliliters (when ok), and structured reason (when not ok)
+ */
+export function convertQuantityToMilliliters(value, unit, { density = undefined } = {}) {
+  const rawUnit = typeof unit === 'string' ? unit.trim() : '';
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return { ok: false, reason: 'invalid_value', dimension: null, rawUnit };
+  }
+  if (!rawUnit) {
+    return { ok: false, reason: 'missing_unit', dimension: null, rawUnit: '' };
+  }
+
+  const info = normalizePhysicalUnit(rawUnit);
+  if (!info) {
+    return { ok: false, reason: 'unsupported_unit', dimension: null, rawUnit };
+  }
+
+  if (info.dimension === 'volume') {
+    return {
+      ok: true,
+      milliliters: value * info.factorToBase,
+      dimension: 'volume',
+      canonicalUnit: info.canonical,
+      rawUnit: info.rawUnit,
+      usedDensity: false,
+    };
+  }
+
+  // Mass unit: convert strictly to grams, then require explicit positive density (g/mL)
+  const grams = value * info.factorToBase;
+  const densityInfo = parseDensityGPerMl(density);
+  if (densityInfo.status === 'missing') {
+    return {
+      ok: false,
+      reason: 'missing_density',
+      dimension: 'mass',
+      grams,
+      canonicalUnit: info.canonical,
+      rawUnit: info.rawUnit,
+    };
+  }
+  if (densityInfo.status === 'invalid') {
+    return {
+      ok: false,
+      reason: 'invalid_density',
+      dimension: 'mass',
+      grams,
+      canonicalUnit: info.canonical,
+      rawUnit: info.rawUnit,
+    };
+  }
+
+  return {
+    ok: true,
+    milliliters: grams / densityInfo.value,
+    grams,
+    density: densityInfo.value,
+    dimension: 'mass',
+    canonicalUnit: info.canonical,
+    rawUnit: info.rawUnit,
+    usedDensity: true,
+  };
+}
+
+/**
+ * Convert a physical quantity between any supported mass/volume units (g, kg, mg, mL, L).
+ * - Same-dimension conversions (mass↔mass, volume↔volume) use exact metric ratios.
+ * - Cross-dimension conversions (mass↔volume) require an explicit positive density (g/mL).
+ * - Never assumes 1 mL = 1 g and never silently invents density.
+ * - Computes directly through the base unit (g or mL) with full floating-point precision.
+ *
+ * @param {number} value
+ * @param {*} fromUnit
+ * @param {*} toUnit
+ * @param {object} [options={}]
+ * @param {*} [options.density] - Ingredient density in g/mL (required for cross-dimension conversions)
+ * @returns {object}
+ */
+export function convertQuantity(value, fromUnit, toUnit, { density = undefined } = {}) {
+  const rawFrom = typeof fromUnit === 'string' ? fromUnit.trim() : '';
+  const rawTo = typeof toUnit === 'string' ? toUnit.trim() : '';
+
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return { ok: false, reason: 'invalid_value', fromUnit: rawFrom, toUnit: rawTo };
+  }
+  if (!rawFrom || !rawTo) {
+    return { ok: false, reason: 'missing_unit', fromUnit: rawFrom, toUnit: rawTo };
+  }
+
+  const fromInfo = normalizePhysicalUnit(rawFrom);
+  const toInfo = normalizePhysicalUnit(rawTo);
+  if (!fromInfo || !toInfo) {
+    return {
+      ok: false,
+      reason: 'unsupported_unit',
+      fromUnit: rawFrom,
+      toUnit: rawTo,
+      unsupportedUnit: !fromInfo ? rawFrom : rawTo,
+    };
+  }
+
+  // Same dimension: exact metric conversion (no density needed)
+  if (fromInfo.dimension === toInfo.dimension) {
+    const baseValue = value * fromInfo.factorToBase;
+    return {
+      ok: true,
+      value: baseValue / toInfo.factorToBase,
+      fromUnit: fromInfo.canonical,
+      toUnit: toInfo.canonical,
+      fromDimension: fromInfo.dimension,
+      toDimension: toInfo.dimension,
+      usedDensity: false,
+    };
+  }
+
+  // Cross-dimension conversion: requires explicit positive density (g/mL)
+  const densityInfo = parseDensityGPerMl(density);
+  if (densityInfo.status === 'missing') {
+    return {
+      ok: false,
+      reason: 'missing_density',
+      fromUnit: fromInfo.canonical,
+      toUnit: toInfo.canonical,
+      fromDimension: fromInfo.dimension,
+      toDimension: toInfo.dimension,
+    };
+  }
+  if (densityInfo.status === 'invalid') {
+    return {
+      ok: false,
+      reason: 'invalid_density',
+      fromUnit: fromInfo.canonical,
+      toUnit: toInfo.canonical,
+      fromDimension: fromInfo.dimension,
+      toDimension: toInfo.dimension,
+    };
+  }
+
+  const fromBase = value * fromInfo.factorToBase;
+  const toBase = fromInfo.dimension === 'volume'
+    ? fromBase * densityInfo.value   // mL -> g
+    : fromBase / densityInfo.value;  // g -> mL
+
+  return {
+    ok: true,
+    value: toBase / toInfo.factorToBase,
+    fromUnit: fromInfo.canonical,
+    toUnit: toInfo.canonical,
+    fromDimension: fromInfo.dimension,
+    toDimension: toInfo.dimension,
+    usedDensity: true,
+    density: densityInfo.value,
+  };
+}
+
+/**
+ * Derive normalized nutrient values per reference basis (default: per 100 g or per 100 mL)
+ * from an ingredient's existing serving definition without mutating the ingredient.
+ *
+ * Uses density (g/mL) only when converting between mass and volume representations.
+ * Never assumes 1 mL = 1 g and preserves null/missing nutrient semantics.
+ *
+ * @param {object} ingredient
+ * @param {'g'|'kg'|'mg'|'mL'|'L'} basisUnit - Target unit (typically 'g' or 'mL')
+ * @param {object} [options={}]
+ * @param {*} [options.density] - Optional density override (defaults to ingredient.density)
+ * @param {number} [options.basisAmount=100] - Target reference amount (default 100)
+ * @param {Array<string>} [options.nutrients=ALL_NUTRIENTS] - Nutrient keys to normalize
+ * @returns {object}
+ */
+export function normalizeNutritionPerBasis(
+  ingredient,
+  basisUnit,
+  { density = undefined, basisAmount = 100, nutrients = ALL_NUTRIENTS } = {}
+) {
+  const rawBasis = typeof basisUnit === 'string' ? basisUnit.trim() : '';
+  const basisInfo = normalizePhysicalUnit(rawBasis);
+  if (!basisInfo) {
+    return { ok: false, reason: 'unsupported_unit', unit: rawBasis, basis: basisAmount };
+  }
+  if (typeof basisAmount !== 'number' || !Number.isFinite(basisAmount) || basisAmount <= 0) {
+    return { ok: false, reason: 'invalid_basis', unit: basisInfo.canonical, basis: basisAmount };
+  }
+  if (!ingredient || typeof ingredient !== 'object') {
+    return { ok: false, reason: 'invalid_ingredient', unit: basisInfo.canonical, basis: basisAmount };
+  }
+
+  const rawServing = (
+    ingredient.servingSize !== undefined &&
+    ingredient.servingSize !== null &&
+    !(typeof ingredient.servingSize === 'string' && ingredient.servingSize.trim() === '')
+  )
+    ? ingredient.servingSize
+    : ingredient.amount;
+
+  const refQty = (typeof rawServing === 'number')
+    ? rawServing
+    : (typeof rawServing === 'string' && rawServing.trim() !== '' ? Number(rawServing.trim()) : NaN);
+
+  if (!Number.isFinite(refQty) || refQty <= 0) {
+    return { ok: false, reason: 'missing_serving_size', unit: basisInfo.canonical, basis: basisAmount };
+  }
+
+  const effectiveDensity = density !== undefined ? density : ingredient.density;
+  const conv = convertQuantity(refQty, ingredient.unit, basisInfo.canonical, { density: effectiveDensity });
+  if (!conv.ok) {
+    return {
+      ok: false,
+      reason: conv.reason,
+      unit: basisInfo.canonical,
+      basis: basisAmount,
+      fromUnit: conv.fromUnit,
+      toUnit: conv.toUnit,
+    };
+  }
+
+  const scaleFactor = basisAmount / conv.value;
+  const normalizedNutrients = {};
+  for (const key of nutrients) {
+    const val = parseOptionalNutrient(ingredient[key]);
+    normalizedNutrients[key] = val === null ? null : val * scaleFactor;
+  }
+
+  return {
+    ok: true,
+    basis: basisAmount,
+    unit: basisInfo.canonical,
+    perLabel: `${basisAmount} ${basisInfo.canonical}`,
+    referenceQuantity: refQty,
+    referenceUnit: conv.fromUnit,
+    convertedReferenceQuantity: conv.value,
+    scaleFactor,
+    usedDensity: conv.usedDensity,
+    density: conv.usedDensity ? conv.density : null,
+    nutrients: normalizedNutrients,
+  };
+}
+
+/**
+ * Derive both per-100-g and per-100-mL nutritional representations for an ingredient
+ * without mutating the original record.
+ *
+ * @param {object} ingredient
+ * @param {object} [options={}]
+ * @returns {{ per100g: object, per100mL: object }}
+ */
+export function getNormalizedNutrition(ingredient, options = {}) {
+  return {
+    per100g: normalizeNutritionPerBasis(ingredient, 'g', { ...options, basisAmount: 100 }),
+    per100mL: normalizeNutritionPerBasis(ingredient, 'mL', { ...options, basisAmount: 100 }),
   };
 }
 

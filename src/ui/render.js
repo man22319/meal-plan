@@ -73,6 +73,17 @@ import {
 } from '../core/formatters.js';
 import { APPRAISAL_METRICS, appraiseIngredient } from '../core/appraiser.js';
 import {
+  DEFAULT_SORT_STATE,
+  SORT_CATEGORIES,
+  getSortCriterion,
+  normalizeSortState,
+  createRecencyTracker,
+  getSortDirectionLabel,
+  formatActiveSortLabel,
+  doesFieldAffectSort,
+  sortIngredientIndices
+} from '../core/ingredientSort.js';
+import {
   ALL_NUTRIENTS,
   ADDITIONAL_NUTRIENTS,
   NUTRIENT_META,
@@ -94,6 +105,8 @@ let activeWeightWindowDays = null; // null = All recorded history
 let activeGoalForecastWindowDays = 14;
 const selectedAppraisalByIngId = {};
 const appraisalServingsByIngId = {};
+let activeIngredientSort = { ...DEFAULT_SORT_STATE };
+const ingredientRecencyTracker = createRecencyTracker();
 
 export function esc(str) {
   if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
@@ -391,6 +404,251 @@ export const UI = {
   },
 
   // ── INGREDIENTS ──
+  getIngredientSortState() {
+    return { ...activeIngredientSort };
+  },
+
+  resetIngredientRecencyTracker(ingredients = state.ingredients) {
+    ingredientRecencyTracker.reset(ingredients);
+  },
+
+  getSortedIngredientIndices() {
+    return sortIngredientIndices(state.ingredients, activeIngredientSort, {
+      recencyTracker: ingredientRecencyTracker,
+      getServings: (ing, idx) => UI._getIngredientAppraisalServings(ing, idx)
+    });
+  },
+
+  setIngredientSort(key, direction = undefined, { render = true } = {}) {
+    const criterion = getSortCriterion(key);
+    if (!criterion) {
+      activeIngredientSort = { ...DEFAULT_SORT_STATE };
+    } else if (criterion.key === 'default') {
+      activeIngredientSort = { ...DEFAULT_SORT_STATE };
+    } else if (direction === 'asc' || direction === 'desc') {
+      activeIngredientSort = normalizeSortState({ key: criterion.key, direction });
+    } else if (activeIngredientSort.key === criterion.key) {
+      activeIngredientSort = {
+        key: criterion.key,
+        direction: activeIngredientSort.direction === 'asc' ? 'desc' : 'asc'
+      };
+    } else {
+      activeIngredientSort = normalizeSortState({
+        key: criterion.key,
+        direction: criterion.defaultDirection
+      });
+    }
+
+    if (render) {
+      UI.renderIngredientSortControls();
+      UI.applyIngredientSortOrder();
+    }
+    return { ...activeIngredientSort };
+  },
+
+  resetIngredientSort({ render = true } = {}) {
+    activeIngredientSort = { ...DEFAULT_SORT_STATE };
+    if (render) {
+      UI.renderIngredientSortControls();
+      UI.applyIngredientSortOrder();
+    }
+    return { ...activeIngredientSort };
+  },
+
+  applyIngredientSortOrder() {
+    const container = document.getElementById('ingredient-list');
+    if (!container || typeof container.querySelectorAll !== 'function' || typeof container.appendChild !== 'function') {
+      UI.filterIngredients();
+      return;
+    }
+
+    const cards = Array.from(container.querySelectorAll('.ingredient-card'));
+    if (cards.length <= 1) {
+      UI.filterIngredients();
+      return;
+    }
+
+    const cardByIndex = new Map();
+    cards.forEach(card => {
+      const idx = parseInt(card.dataset?.i, 10);
+      if (Number.isInteger(idx)) {
+        cardByIndex.set(idx, card);
+      }
+    });
+
+    const orderedIndices = UI.getSortedIngredientIndices();
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+
+    orderedIndices.forEach(idx => {
+      const card = cardByIndex.get(idx);
+      if (card) {
+        container.appendChild(card);
+      }
+    });
+
+    if (activeEl && typeof activeEl.focus === 'function' && container.contains?.(activeEl)) {
+      activeEl.focus({ preventScroll: true });
+    }
+
+    UI.filterIngredients();
+  },
+
+  _toggleSortPanel(forceHidden) {
+    const panel = document.getElementById('ingredient-sort-panel');
+    const toggleBtn = document.getElementById('ingredient-sort-toggle-btn');
+    if (!panel) return;
+    const isNowHidden = typeof forceHidden === 'boolean'
+      ? panel.classList.toggle('hidden', forceHidden)
+      : panel.classList.toggle('hidden');
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-expanded', isNowHidden ? 'false' : 'true');
+      toggleBtn.classList.toggle('active', !isNowHidden);
+    }
+  },
+
+  renderIngredientSortControls() {
+    const toggleBtn = document.getElementById('ingredient-sort-toggle-btn');
+    const activeDot = document.getElementById('ingredient-sort-active-dot');
+    const activeBar = document.getElementById('ingredient-sort-active-bar');
+    const panelEl = document.getElementById('ingredient-sort-panel');
+
+    if (toggleBtn && typeof toggleBtn.addEventListener === 'function' && !toggleBtn.dataset?.bound) {
+      if (toggleBtn.dataset) toggleBtn.dataset.bound = 'true';
+      toggleBtn.addEventListener('click', () => {
+        UI._toggleSortPanel();
+      });
+    }
+
+    const isDefault = activeIngredientSort.key === 'default';
+    const summaryLabel = formatActiveSortLabel(activeIngredientSort);
+    const arrow = activeIngredientSort.direction === 'asc' ? '↑' : '↓';
+    const dirLabel = getSortDirectionLabel(activeIngredientSort.key, activeIngredientSort.direction);
+
+    if (toggleBtn?.classList) {
+      toggleBtn.classList.toggle('has-sort', !isDefault);
+    }
+    if (activeDot?.classList) {
+      activeDot.classList.toggle('hidden', isDefault);
+    }
+
+    if (activeBar) {
+      if (isDefault) {
+        activeBar.classList?.add('hidden');
+        activeBar.innerHTML = '';
+      } else {
+        activeBar.classList?.remove('hidden');
+        activeBar.innerHTML = `
+          <div class="sort-active-info">
+            <span class="sort-active-lbl">Sorted</span>
+            <span class="sort-active-val">${esc(summaryLabel)}</span>
+          </div>
+          <div class="sort-active-actions">
+            <button type="button" class="sort-mini-btn" data-sort-action="flip-dir" title="Reverse sort direction">${esc(arrow)} ${esc(dirLabel)}</button>
+            <button type="button" class="sort-mini-btn" data-sort-action="reset" title="Restore default database order">Reset</button>
+          </div>
+        `;
+        activeBar.querySelector?.('[data-sort-action="flip-dir"]')?.addEventListener('click', () => {
+          UI.setIngredientSort(activeIngredientSort.key);
+        });
+        activeBar.querySelector?.('[data-sort-action="reset"]')?.addEventListener('click', () => {
+          UI.resetIngredientSort();
+        });
+      }
+    }
+
+    if (!panelEl) return;
+
+    const ascLabel = activeIngredientSort.key === 'name'
+      ? '↑ A–Z'
+      : activeIngredientSort.key === 'recency'
+        ? '↑ Oldest'
+        : '↑ Low–High';
+    const descLabel = activeIngredientSort.key === 'name'
+      ? '↓ Z–A'
+      : activeIngredientSort.key === 'recency'
+        ? '↓ Newest'
+        : '↓ High–Low';
+
+    const renderBasicGroup = () => {
+      const items = [
+        { key: 'default', dir: 'asc', label: 'Default' },
+        { key: 'name', dir: 'asc', label: 'A–Z' },
+        { key: 'name', dir: 'desc', label: 'Z–A' },
+        { key: 'recency', dir: 'desc', label: 'Newest' },
+        { key: 'recency', dir: 'asc', label: 'Oldest' }
+      ];
+      return items.map(item => {
+        const isActive = activeIngredientSort.key === item.key && activeIngredientSort.direction === item.dir;
+        return `<button type="button" class="sort-option-btn${isActive ? ' active' : ''}" data-sort-key="${escAttr(item.key)}" data-sort-dir="${escAttr(item.dir)}" aria-pressed="${isActive ? 'true' : 'false'}">${esc(item.label)}</button>`;
+      }).join('');
+    };
+
+    const renderCategoryOptions = (category) => {
+      if (category.id === 'basic') return renderBasicGroup();
+      return category.criteria.map(c => {
+        const isActive = activeIngredientSort.key === c.key;
+        const dirGlyph = isActive ? `<span class="sort-opt-dir" aria-hidden="true">${arrow}</span>` : '';
+        if (category.id === 'intrinsic' || category.id === 'serving') {
+          return `<button type="button" class="sort-option-btn${isActive ? ' active' : ''}" data-sort-key="${escAttr(c.key)}" title="${escAttr(c.name)}" aria-pressed="${isActive ? 'true' : 'false'}"><span class="sort-opt-abbr">${esc(c.abbr)}</span><span class="sort-opt-name">${esc(c.name)}</span>${dirGlyph}</button>`;
+        }
+        return `<button type="button" class="sort-option-btn${isActive ? ' active' : ''}" data-sort-key="${escAttr(c.key)}" title="${escAttr(c.label)}" aria-pressed="${isActive ? 'true' : 'false'}">${esc(c.shortLabel)}${dirGlyph}</button>`;
+      }).join('');
+    };
+
+    panelEl.innerHTML = `
+      <div class="sort-panel-header">
+        <div class="sort-panel-title-wrap">
+          <span class="sort-panel-title">Sort</span>
+          <span class="sort-panel-current">${esc(summaryLabel)}</span>
+        </div>
+        <div class="sort-panel-controls">
+          <div class="sort-dir-group" role="group" aria-label="Sort direction">
+            <button type="button" class="sort-dir-btn${!isDefault && activeIngredientSort.direction === 'asc' ? ' active' : ''}" data-sort-set-dir="asc"${isDefault ? ' disabled' : ''} aria-pressed="${!isDefault && activeIngredientSort.direction === 'asc' ? 'true' : 'false'}">${esc(ascLabel)}</button>
+            <button type="button" class="sort-dir-btn${!isDefault && activeIngredientSort.direction === 'desc' ? ' active' : ''}" data-sort-set-dir="desc"${isDefault ? ' disabled' : ''} aria-pressed="${!isDefault && activeIngredientSort.direction === 'desc' ? 'true' : 'false'}">${esc(descLabel)}</button>
+          </div>
+          <button type="button" class="sort-mini-btn" data-sort-action="reset"${isDefault ? ' disabled' : ''}>Reset</button>
+          <button type="button" class="sort-panel-close" data-sort-action="close" aria-label="Close sort panel" title="Close">×</button>
+        </div>
+      </div>
+      <div class="sort-groups">
+        ${SORT_CATEGORIES.map(cat => `
+          <div class="sort-group">
+            <span class="sort-group-label">${esc(cat.label)}</span>
+            <div class="sort-options-grid">${renderCategoryOptions(cat)}</div>
+          </div>
+        `).join('')}
+      </div>
+      <div class="sort-panel-note">mL entries normalized to per 100 g using density (g/mL) when set. Unavailable values always appear last.</div>
+    `;
+
+    panelEl.querySelectorAll?.('.sort-option-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.sortKey;
+        const explicitDir = btn.dataset.sortDir;
+        if (explicitDir === 'asc' || explicitDir === 'desc') {
+          UI.setIngredientSort(key, explicitDir);
+        } else {
+          UI.setIngredientSort(key);
+        }
+      });
+    });
+
+    panelEl.querySelectorAll?.('[data-sort-set-dir]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (activeIngredientSort.key === 'default') return;
+        UI.setIngredientSort(activeIngredientSort.key, btn.dataset.sortSetDir);
+      });
+    });
+
+    panelEl.querySelector?.('[data-sort-action="reset"]')?.addEventListener('click', () => {
+      UI.resetIngredientSort();
+    });
+
+    panelEl.querySelector?.('[data-sort-action="close"]')?.addEventListener('click', () => {
+      UI._toggleSortPanel(true);
+    });
+  },
+
   filterIngredients() {
     const searchInput = document.getElementById('ingredient-search-input');
     const clearBtn = document.getElementById('ingredient-search-clear');
@@ -727,6 +985,7 @@ export const UI = {
 
   renderIngredients() {
     UI.renderAppraisalKey();
+    UI.renderIngredientSortControls();
     UI.initIngredientAddTriggers();
     const container = document.getElementById('ingredient-list');
     if (!container) return;
@@ -745,8 +1004,12 @@ export const UI = {
     state.ingredients.forEach(ing => {
       ensureIngredientId(ing, state.ingredients);
     });
+    ingredientRecencyTracker.capture(state.ingredients);
 
-    container.innerHTML = state.ingredients.map((ing, i) => {
+    const orderedIndices = UI.getSortedIngredientIndices();
+
+    container.innerHTML = orderedIndices.map((i) => {
+      const ing = state.ingredients[i];
       const mode = ing.quantityMode === 'discrete' ? 'discrete' : 'continuous';
       const avail = resolveAvailability(ing.availability);
       const availHint = avail === 'low'
@@ -936,6 +1199,9 @@ export const UI = {
             if (field === 'unit') {
               UI.updateMeasuredFoodPreview();
               UI.updateMaxConsumptionPreview();
+              if (doesFieldAffectSort(activeIngredientSort.key, 'unit')) {
+                UI.applyIngredientSortOrder();
+              }
             }
           }
         } else {
@@ -962,6 +1228,22 @@ export const UI = {
         Persistence.save();
       });
     });
+
+    if (typeof container.addEventListener === 'function' && !container.dataset?.sortChangeBound) {
+      if (container.dataset) container.dataset.sortChangeBound = 'true';
+      container.addEventListener('change', (e) => {
+        const target = e?.target;
+        if (!target) return;
+        const field = target.dataset?.f;
+        if (field && doesFieldAffectSort(activeIngredientSort.key, field)) {
+          UI.applyIngredientSortOrder();
+          return;
+        }
+        if (target.classList?.contains('appraisal-servings-input') && doesFieldAffectSort(activeIngredientSort.key, 'servings')) {
+          UI.applyIngredientSortOrder();
+        }
+      });
+    }
 
     container.querySelectorAll('.ing-appraisal-wrap').forEach(wrap => {
       const idx = parseInt(wrap.dataset.i, 10);
@@ -1042,7 +1324,7 @@ export const UI = {
     if (searchInput && searchInput.value) {
       searchInput.value = '';
     }
-    state.ingredients.push({
+    const newIng = {
       id: generateIngredientId(state.ingredients),
       name: '',
       servingSize: '',
@@ -1059,13 +1341,19 @@ export const UI = {
       quantityMode: 'continuous',
       availability: 'normal',
       preference: 'neutral'
-    });
+    };
+    state.ingredients.push(newIng);
+    ingredientRecencyTracker.capture(state.ingredients);
+    const newIdx = state.ingredients.length - 1;
     Persistence.save();
     UI.renderIngredients();
-    const cards = document.getElementById('ingredient-list')?.querySelectorAll('.ingredient-card');
+    const listEl = document.getElementById('ingredient-list');
+    const cards = listEl?.querySelectorAll('.ingredient-card');
     if (cards && cards.length > 0) {
-      const last = cards[cards.length - 1];
-      const nameInput = last.querySelector('.ing-name-input');
+      const targetCard = Array.from(cards).find(
+        c => (c.dataset?.id && c.dataset.id === newIng.id) || c.dataset?.i === String(newIdx)
+      ) || cards[cards.length - 1];
+      const nameInput = targetCard.querySelector('.ing-name-input');
       if (nameInput) {
         nameInput.focus();
         nameInput.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -5567,7 +5855,6 @@ export const UI = {
       statusEl.className = 'sfn-header-status';
       if (activeSolving) {
         statusEl.textContent = 'SOLVING...';
-        statusEl.classList.add('status-warn');
       } else if (!snapshot.hasSolveData) {
         statusEl.textContent = 'IDLE';
       } else if (snapshot.latestFailed) {
@@ -5576,8 +5863,6 @@ export const UI = {
       } else {
         const st = snapshot.displaySolve?.performance?.finalStatus || 'READY';
         statusEl.textContent = st;
-        if (st === 'OPTIMAL') statusEl.classList.add('status-ok');
-        else statusEl.classList.add('status-warn');
       }
     }
 
@@ -5735,7 +6020,7 @@ export const UI = {
 
     // 4. Solver Performance
     const p = shown.performance || {};
-    const statusCls = p.finalStatus === 'OPTIMAL' ? 'is-ok' : (p.finalStatus && (p.finalStatus.includes('FAIL') || p.finalStatus.includes('INFEASIBLE') || p.finalStatus.includes('ERROR') || p.finalStatus.includes('UNBOUNDED') || p.finalStatus.includes('INCOMPLETE')) ? 'is-err' : '');
+    const statusCls = p.finalStatus && (p.finalStatus.includes('FAIL') || p.finalStatus.includes('INFEASIBLE') || p.finalStatus.includes('ERROR') || p.finalStatus.includes('UNBOUNDED') || p.finalStatus.includes('INCOMPLETE')) ? 'is-err' : '';
     const bestBoundText = fmtNum(p.bestBound, 6)
       ? `${fmtNum(p.bestBound, 6)}${p.bestBoundNote ? ` (${p.bestBoundNote})` : ''}`
       : null;

@@ -24,6 +24,7 @@ import {
   createCustomFoodFromIngredient,
   parseRange
 } from './customFoods.js';
+import { convertQuantity } from './units.js';
 import { Validation } from './validation.js';
 import { PRECISION } from './precision.js';
 import { formatQuantity, formatPercent } from './formatters.js';
@@ -112,6 +113,7 @@ export function validateMaxConsumptionInputs(foodId, options = {}, customState =
 
   // Optional unit compatibility check when a caller specifies an explicit unit
   const rawUnit = options?.unit;
+  let conversionSourceUnit = null;
   if (rawUnit !== undefined && rawUnit !== null && String(rawUnit).trim() !== '') {
     if (typeof rawUnit !== 'string') {
       return { valid: false, error: `Invalid unit for ${ingredient.name}. Expected ${meta.unit}.` };
@@ -122,9 +124,23 @@ export function validateMaxConsumptionInputs(foodId, options = {}, customState =
         return { valid: false, error: `Discrete ingredient "${ingredient.name}" must be evaluated in servings.` };
       }
     } else if (meta.unit === 'g' && lu !== 'g') {
-      return { valid: false, error: 'This food is measured in mass (g) and cannot be evaluated using another unit.' };
+      const convCheck = convertQuantity(1, rawUnit, meta.unit, { density: ingredient.density });
+      if (!convCheck.ok) {
+        if (convCheck.reason === 'invalid_density') {
+          return { valid: false, error: `Invalid ingredient density for converting ${rawUnit.trim()} to ${meta.unit}; density must be a positive number (g/mL).` };
+        }
+        return { valid: false, error: 'This food is measured in mass (g) and cannot be evaluated using another unit.' };
+      }
+      conversionSourceUnit = rawUnit.trim();
     } else if (meta.unit === 'mL' && lu !== 'ml') {
-      return { valid: false, error: 'This food is measured in volume (mL) and cannot be evaluated using another unit.' };
+      const convCheck = convertQuantity(1, rawUnit, meta.unit, { density: ingredient.density });
+      if (!convCheck.ok) {
+        if (convCheck.reason === 'invalid_density') {
+          return { valid: false, error: `Invalid ingredient density for converting ${rawUnit.trim()} to ${meta.unit}; density must be a positive number (g/mL).` };
+        }
+        return { valid: false, error: 'This food is measured in volume (mL) and cannot be evaluated using another unit.' };
+      }
+      conversionSourceUnit = rawUnit.trim();
     }
   }
 
@@ -148,7 +164,9 @@ export function validateMaxConsumptionInputs(foodId, options = {}, customState =
       if (meta.mode === 'discrete' && !meta.allowFractionalServings && !Number.isInteger(parsedCheck)) {
         return { valid: false, error: 'This discrete ingredient requires whole-number servings.' };
       }
-      requestedQuantity = parsedCheck;
+      requestedQuantity = conversionSourceUnit
+        ? convertQuantity(parsedCheck, conversionSourceUnit, meta.unit, { density: ingredient.density }).value
+        : parsedCheck;
     }
   }
 
@@ -164,7 +182,9 @@ export function validateMaxConsumptionInputs(foodId, options = {}, customState =
       if (!Number.isFinite(parsedMax) || parsedMax <= 0) {
         return { valid: false, error: `Optional quantity limit must be a positive number (${meta.unit}).` };
       }
-      maxQuantityConstraint = parsedMax;
+      maxQuantityConstraint = conversionSourceUnit
+        ? convertQuantity(parsedMax, conversionSourceUnit, meta.unit, { density: ingredient.density }).value
+        : parsedMax;
     }
   }
 

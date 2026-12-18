@@ -22,7 +22,8 @@ import {
   normalizeQuantityMode,
   resolveFoodQuantityMode,
   resolveServingSize,
-  syncPartialServings
+  syncPartialServings,
+  convertQuantity
 } from './units.js';
 
 const MACROS = PRIMARY_MACROS;
@@ -1036,8 +1037,23 @@ export function validateMeasuredQuantityInput(ingredient, quantityInput, unit) {
     return { valid: false, error: meta.error };
   }
 
+  let physicalAmount = numAmount;
+  let usedDensity = false;
+  let densityUsed = null;
   if (canonicalUnit !== meta.unit) {
-    return { valid: false, error: 'This ingredient does not have a valid g/mL serving definition and cannot be logged using this unit.' };
+    const conv = convertQuantity(numAmount, canonicalUnit, meta.unit, { density: ingredient.density });
+    if (!conv.ok) {
+      if (conv.reason === 'invalid_density') {
+        return {
+          valid: false,
+          error: `Invalid ingredient density for converting ${canonicalUnit} to ${meta.unit}; density must be a positive number (g/mL).`
+        };
+      }
+      return { valid: false, error: 'This ingredient does not have a valid g/mL serving definition and cannot be logged using this unit.' };
+    }
+    physicalAmount = conv.value;
+    usedDensity = conv.usedDensity;
+    densityUsed = conv.usedDensity ? conv.density : null;
   }
 
   const macroCheck = validateIngredientMacros(ingredient);
@@ -1049,10 +1065,13 @@ export function validateMeasuredQuantityInput(ingredient, quantityInput, unit) {
     valid: true,
     meta,
     macroCheck,
-    servings: numAmount / meta.servingSize,
-    physicalAmount: numAmount,
+    servings: physicalAmount / meta.servingSize,
+    physicalAmount,
     physicalUnit: meta.unit,
-    inputUnit: meta.unit
+    inputUnit: canonicalUnit,
+    inputAmount: numAmount,
+    usedDensity,
+    ...(densityUsed !== null ? { density: densityUsed } : {})
   };
 }
 

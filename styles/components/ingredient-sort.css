@@ -1,0 +1,393 @@
+/* ══════════════════════════════════════════
+   INGREDIENT SORTING — Neutral grayscale layout
+   Header toggle button, active sort bar, and
+   compact categorized sorting panel
+══════════════════════════════════════════ */
+
+/* ── Ingredients Database Header Row (keep title & controls horizontally aligned) ── */
+#ingredients-section > .section-header {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+#ingredients-section > .section-header > span {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+#ingredients-section .section-header-actions {
+  flex-wrap: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 4px;
+}
+
+#ingredients-section .ingredient-search-wrap {
+  width: 132px;
+  min-width: 72px;
+  max-width: 140px;
+  flex: 1 1 132px;
+}
+
+@media (max-width: 420px) {
+  #ingredients-section > .section-header {
+    gap: 6px;
+  }
+  #ingredients-section > .section-header > span {
+    font-size: 0.72rem;
+    letter-spacing: 0.04em;
+  }
+  #ingredients-section .ingredient-search-wrap {
+    flex: 1 1 108px;
+    min-width: 68px;
+  }
+}
+
+/* ── Header Toggle Button (matches .appraisal-key-toggle-btn) ── */
+.ingredient-sort-toggle-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--silver);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.ingredient-sort-toggle-btn:hover {
+  border-color: var(--border-hi);
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--white);
+}
+
+.ingredient-sort-toggle-btn.active,
+.ingredient-sort-toggle-btn.has-sort {
+  border-color: rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--white);
+}
+
+.ingredient-sort-toggle-btn.active {
+  border-color: rgba(255, 255, 255, 0.45);
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.ingredient-sort-toggle-btn:focus-visible {
+  outline: 1px solid var(--white);
+  outline-offset: 1px;
+}
+
+.sort-active-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--white);
+  pointer-events: none;
+}
+
+.sort-active-dot.hidden {
+  display: none;
+}
+
+/* ── Compact Active Sort Status Bar ── */
+.ingredient-sort-active-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.ingredient-sort-active-bar.hidden {
+  display: none;
+}
+
+.sort-active-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sort-active-lbl {
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: var(--dim);
+  flex-shrink: 0;
+}
+
+.sort-active-val {
+  font-family: var(--font-sans);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--white);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sort-active-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* ── Compact Sorting Panel ── */
+.ingredient-sort-panel {
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.ingredient-sort-panel.hidden {
+  display: none;
+}
+
+.sort-panel-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.sort-panel-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sort-panel-title {
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--white);
+}
+
+.sort-panel-current {
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sort-panel-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.sort-dir-group {
+  display: inline-flex;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px;
+  gap: 1px;
+}
+
+.sort-dir-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  font-weight: 500;
+  letter-spacing: 0.2px;
+  padding: 2px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.12s, background 0.12s, border-color 0.12s;
+}
+
+.sort-dir-btn:hover:not(:disabled):not(.active) {
+  color: var(--white);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.sort-dir-btn.active {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: var(--white);
+}
+
+.sort-dir-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.sort-mini-btn {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--silver);
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  font-weight: 500;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  padding: 3px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.12s, background 0.12s, border-color 0.12s;
+}
+
+.sort-mini-btn:hover:not(:disabled) {
+  border-color: var(--border-hi);
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--white);
+}
+
+.sort-mini-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.sort-panel-close {
+  background: none;
+  border: 1px solid transparent;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sort-panel-close:hover {
+  color: var(--white);
+  border-color: var(--border);
+}
+
+/* ── Category Groups ── */
+.sort-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sort-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sort-group-label {
+  font-family: var(--font-sans);
+  font-size: 0.64rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.sort-options-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sort-option-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 4px 7px;
+  font-family: var(--font-mono);
+  font-size: 0.59rem;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--silver);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.12s, background 0.12s, border-color 0.12s;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sort-option-btn:hover:not(.active) {
+  border-color: var(--border-hi);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--white);
+}
+
+.sort-option-btn.active {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: var(--white);
+  color: var(--white);
+}
+
+.sort-option-btn:focus-visible,
+.sort-dir-btn:focus-visible,
+.sort-mini-btn:focus-visible,
+.sort-panel-close:focus-visible {
+  outline: 1px solid var(--white);
+  outline-offset: 1px;
+}
+
+.sort-opt-abbr {
+  font-weight: 600;
+  color: var(--white);
+}
+
+.sort-opt-name {
+  font-family: var(--font-sans);
+  font-size: 0.66rem;
+  color: var(--muted);
+}
+
+.sort-option-btn.active .sort-opt-name {
+  color: var(--silver);
+}
+
+.sort-opt-dir {
+  font-size: 0.58rem;
+  color: var(--white);
+  margin-left: 1px;
+}
+
+.sort-panel-note {
+  font-family: var(--font-sans);
+  font-size: 0.68rem;
+  line-height: 1.35;
+  color: var(--dim);
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}

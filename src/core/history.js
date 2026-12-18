@@ -13,6 +13,7 @@ import {
   scaleNutrientByQuantity,
   aggregateNutrientFields
 } from './nutrients.js';
+import { convertQuantity } from './units.js';
 
 const TRACKED_NUTRIENTS = ALL_NUTRIENTS;
 
@@ -80,18 +81,31 @@ export function computeScaledAdditionalNutrient(item, nutrientKey, ing = null, {
   let scaled = null;
   const itemUnit = typeof item?.unit === 'string' ? item.unit.trim().toLowerCase() : '';
   const ingUnit = typeof ing?.unit === 'string' ? ing.unit.trim().toLowerCase() : '';
-  const unitsCompatible = !itemUnit || !ingUnit || itemUnit === ingUnit;
+  const unitsDirectlyCompatible = !itemUnit || !ingUnit || itemUnit === ingUnit;
+  const convertedQty = (
+    ing &&
+    !unitsDirectlyCompatible &&
+    typeof item?.quantity === 'number' && Number.isFinite(item.quantity) && item.quantity >= 0
+  )
+    ? convertQuantity(item.quantity, item.unit, ing.unit, { density: ing.density })
+    : null;
 
   if (
     ing &&
-    unitsCompatible &&
+    unitsDirectlyCompatible &&
     typeof item?.quantity === 'number' && Number.isFinite(item.quantity) && item.quantity >= 0 &&
     typeof ing.servingSize === 'number' && Number.isFinite(ing.servingSize) && ing.servingSize > 0
   ) {
     scaled = scaleNutrientByQuantity(base, item.quantity, ing.servingSize);
+  } else if (
+    ing &&
+    convertedQty?.ok &&
+    typeof ing.servingSize === 'number' && Number.isFinite(ing.servingSize) && ing.servingSize > 0
+  ) {
+    scaled = scaleNutrientByQuantity(base, convertedQty.value, ing.servingSize);
   } else if (typeof item?.servings === 'number' && Number.isFinite(item.servings) && item.servings >= 0) {
     scaled = scaleNutrientByServings(base, item.servings);
-  } else if (typeof item?.quantity === 'number' && Number.isFinite(item.quantity) && item.quantity >= 0) {
+  } else if (unitsDirectlyCompatible && typeof item?.quantity === 'number' && Number.isFinite(item.quantity) && item.quantity >= 0) {
     const refSize = (typeof item?.servingSize === 'number' && Number.isFinite(item.servingSize) && item.servingSize > 0)
       ? item.servingSize
       : (typeof ing?.servingSize === 'number' && Number.isFinite(ing.servingSize) && ing.servingSize > 0 ? ing.servingSize : null);

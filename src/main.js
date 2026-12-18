@@ -204,6 +204,15 @@ function setupEventListeners() {
     }
   });
 
+  // Close sort panel with Escape when focused inside sort controls
+  const sortPanel = document.getElementById('ingredient-sort-panel');
+  sortPanel?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      UI._toggleSortPanel(true);
+      document.getElementById('ingredient-sort-toggle-btn')?.focus();
+    }
+  });
+
   // Add ingredient triggers (top and bottom buttons share UI.addIngredient)
   UI.initIngredientAddTriggers();
 
@@ -222,6 +231,7 @@ function setupEventListeners() {
         fileInput.files[0],
         () => {
           if (searchInput) searchInput.value = '';
+          UI.resetIngredientRecencyTracker();
           UI.renderTargets();
           UI.renderMeals();
           UI.renderIngredients();
@@ -249,6 +259,8 @@ function setupEventListeners() {
   document.getElementById('clear-data-btn')?.addEventListener('click', () => {
     if (searchInput) searchInput.value = '';
     Persistence.resetToDefaults();
+    UI.resetIngredientSort({ render: false });
+    UI.resetIngredientRecencyTracker();
     UI.renderTargets();
     UI.renderMeals();
     UI.renderIngredients();
@@ -435,6 +447,7 @@ function setupEventListeners() {
 
 document.addEventListener('DOMContentLoaded', () => {
   Persistence.load();
+  UI.resetIngredientRecencyTracker();
   UI.renderTargets();
   UI.renderMeals();
   UI.renderIngredients();
