@@ -90,10 +90,10 @@ export function runIngredientSortTestSuite() {
   }
 
   // ── 1. Criteria catalog & HTML placement ──
-  test('All 4 categories and 21 criteria are registered accurately', () => {
+  test('All 5 categories and 24 criteria are registered accurately', () => {
     assert.deepStrictEqual(
       SORT_CATEGORIES.map(c => c.id),
-      ['basic', 'nutrition', 'intrinsic', 'serving']
+      ['basic', 'nutrition', 'intrinsic', 'serving', 'properties']
     );
     const nutritionKeys = SORT_CATEGORIES[1].criteria.map(c => c.nutrientKey);
     assert.deepStrictEqual(nutritionKeys, [...ALL_NUTRIENTS]);
@@ -110,13 +110,25 @@ export function runIngredientSortTestSuite() {
       APPRAISAL_METRICS.filter(m => m.category === 'serving').map(m => m.id)
     );
 
-    assert.strictEqual(SORT_CRITERIA.length, 3 + 7 + 7 + 4);
+    assert.strictEqual(SORT_CATEGORIES[4].label, 'Ingredient Properties');
+    assert.deepStrictEqual(
+      SORT_CATEGORIES[4].criteria.map(c => c.key),
+      ['property:quantityMode', 'property:availability', 'property:preference']
+    );
+
+    assert.strictEqual(SORT_CRITERIA.length, 3 + 7 + 7 + 4 + 3);
     assert.deepStrictEqual(normalizeSortState({ key: 'invalid', direction: 'desc' }), DEFAULT_SORT_STATE);
     assert.deepStrictEqual(normalizeSortState({ key: 'default', direction: 'desc' }), { key: 'default', direction: 'asc' });
     assert.ok(formatActiveSortLabel({ key: 'name', direction: 'asc' }).includes('A–Z'));
     assert.ok(formatActiveSortLabel({ key: 'name', direction: 'desc' }).includes('Z–A'));
     assert.ok(formatActiveSortLabel({ key: 'recency', direction: 'desc' }).includes('newest'));
     assert.ok(formatActiveSortLabel({ key: 'recency', direction: 'asc' }).includes('oldest'));
+    assert.strictEqual(formatActiveSortLabel({ key: 'property:quantityMode', direction: 'asc' }), 'Quantity Mode (mass first)');
+    assert.strictEqual(formatActiveSortLabel({ key: 'property:quantityMode', direction: 'desc' }), 'Quantity Mode (volume first)');
+    assert.strictEqual(formatActiveSortLabel({ key: 'property:availability', direction: 'asc' }), 'Availability (available first)');
+    assert.strictEqual(formatActiveSortLabel({ key: 'property:availability', direction: 'desc' }), 'Availability (unavailable first)');
+    assert.strictEqual(formatActiveSortLabel({ key: 'property:preference', direction: 'asc' }), 'Preference (preferred first)');
+    assert.strictEqual(formatActiveSortLabel({ key: 'property:preference', direction: 'desc' }), 'Preference (non-preferred first)');
   });
 
   test('HTML places sort button immediately beside lightbulb and adjacent to search field', () => {
@@ -401,6 +413,112 @@ export function runIngredientSortTestSuite() {
     assert.strictEqual(doesFieldAffectSort('appraisal:proteinDensity', 'protein'), true);
     assert.strictEqual(doesFieldAffectSort('appraisal:proteinPerServing', 'servings'), true);
     assert.strictEqual(doesFieldAffectSort('appraisal:proteinPerServing', 'protein'), true);
+    assert.strictEqual(doesFieldAffectSort('property:quantityMode', 'unit'), true);
+    assert.strictEqual(doesFieldAffectSort('property:quantityMode', 'quantityMode'), false);
+    assert.strictEqual(doesFieldAffectSort('property:availability', 'availability'), true);
+    assert.strictEqual(doesFieldAffectSort('property:availability', 'name'), false);
+    assert.strictEqual(doesFieldAffectSort('property:preference', 'preference'), true);
+    assert.strictEqual(doesFieldAffectSort('property:preference', 'availability'), false);
+  });
+
+  // ── 7b. Ingredient Properties sorting (Quantity Mode, Availability, Preference) ──
+  test('Quantity Mode groups mass (g/kg) and volume (mL/L) stably with missing/unsupported units last', () => {
+    const items = [
+      { id: 'v1', name: 'Milk', unit: 'mL', quantityMode: 'discrete' },
+      { id: 'u1', name: 'Eggs', unit: '' },
+      { id: 'm1', name: 'Chicken', unit: 'g', quantityMode: 'continuous' },
+      { id: 'v2', name: 'Broth', unit: 'L' },
+      { id: 'u2', name: 'Mystery', unit: 'tbsp' },
+      { id: 'm2', name: 'Flour', unit: 'kg', quantityMode: 'discrete' },
+      { id: 'u3', name: 'NoUnit' },
+      { id: 'm3', name: 'Salt', unit: 'mg' },
+      { id: 'v3', name: 'Oil', unit: 'ml' }
+    ];
+    const snapshot = JSON.stringify(items);
+
+    // Mass first (asc): preserves DB order within mass, volume, and missing groups
+    const massFirst = sortIngredients(items, { key: 'property:quantityMode', direction: 'asc' }).map(i => i.id);
+    assert.deepStrictEqual(massFirst, ['m1', 'm2', 'm3', 'v1', 'v2', 'v3', 'u1', 'u2', 'u3']);
+
+    // Volume first (desc): missing/unsupported remain strictly last in original order
+    const volFirst = sortIngredients(items, { key: 'property:quantityMode', direction: 'desc' }).map(i => i.id);
+    assert.deepStrictEqual(volFirst, ['v1', 'v2', 'v3', 'm1', 'm2', 'm3', 'u1', 'u2', 'u3']);
+
+    // Explicit reasons distinguish missing vs unsupported
+    assert.strictEqual(getSortValueForIngredient(items[1], 'property:quantityMode').reason, 'missing_unit');
+    assert.strictEqual(getSortValueForIngredient(items[4], 'property:quantityMode').reason, 'unsupported_unit');
+    assert.strictEqual(getSortValueForIngredient(items[6], 'property:quantityMode').available, false);
+
+    // Immutability check
+    assert.strictEqual(JSON.stringify(items), snapshot);
+  });
+
+  test('Availability sorts using existing state, never infers from name/nutrition, and keeps missing distinct', () => {
+    const items = [
+      { id: 'out1', name: 'Fresh Chicken (out)', availability: 'out', calories: 165 },
+      { id: 'lim1', name: 'Broccoli', availability: 'limited', calories: 34 },
+      { id: 'miss1', name: 'Out of Stock Label (missing)', calories: 100 },
+      { id: 'norm1', name: 'Empty Oats', availability: 'normal', calories: 389 },
+      { id: 'low1', name: 'Rice', availability: 'low', calories: 130 },
+      { id: 'boolFalse', name: 'False Flag', availability: false },
+      { id: 'norm2', name: 'Yogurt', availability: 'normal', calories: 59 },
+      { id: 'out2', name: 'Milk', availability: 'out', calories: 150 },
+      { id: 'badStr', name: 'Invalid State', availability: 'unknown_state' }
+    ];
+    const snapshot = JSON.stringify(items);
+
+    // Available first (asc): normal -> low -> limited -> out -> missing/invalid (stable within ties)
+    const availFirst = sortIngredients(items, { key: 'property:availability', direction: 'asc' }).map(i => i.id);
+    assert.deepStrictEqual(availFirst, ['norm1', 'norm2', 'low1', 'lim1', 'out1', 'out2', 'miss1', 'boolFalse', 'badStr']);
+
+    // Unavailable first (desc): out -> limited -> low -> normal -> missing/invalid (stable within ties)
+    const unavailFirst = sortIngredients(items, { key: 'property:availability', direction: 'desc' }).map(i => i.id);
+    assert.deepStrictEqual(unavailFirst, ['out1', 'out2', 'lim1', 'low1', 'norm1', 'norm2', 'miss1', 'boolFalse', 'badStr']);
+
+    // Missing / false / invalid are never coerced to 'normal' or 'out'
+    assert.strictEqual(getSortValueForIngredient(items[2], 'property:availability').available, false);
+    assert.strictEqual(getSortValueForIngredient(items[2], 'property:availability').reason, 'missing_availability');
+    assert.strictEqual(getSortValueForIngredient(items[5], 'property:availability').available, false);
+    assert.strictEqual(getSortValueForIngredient(items[5], 'property:availability').reason, 'invalid_availability');
+    assert.strictEqual(getSortValueForIngredient(items[8], 'property:availability').available, false);
+
+    // Immutability check
+    assert.strictEqual(JSON.stringify(items), snapshot);
+  });
+
+  test('Preference sorts using existing property semantics and keeps missing distinct from neutral/not_preferred', () => {
+    const items = [
+      { id: 'np1', name: 'Celery', preference: 'not_preferred' },
+      { id: 'miss1', name: 'Missing 1' },
+      { id: 'neu1', name: 'Oats', preference: 'neutral' },
+      { id: 'pref1', name: 'Salmon', preference: 'preferred' },
+      { id: 'false1', name: 'Boolean False', preference: false },
+      { id: 'pref2', name: 'Berries', preference: 'preferred' },
+      { id: 'np2', name: 'Liver', preference: 'not_preferred' },
+      { id: 'neu2', name: 'Rice', preference: 'neutral' },
+      { id: 'bad1', name: 'Bad Pref', preference: 'favorite' },
+      { id: 'empty1', name: 'Empty Pref', preference: '' }
+    ];
+    const snapshot = JSON.stringify(items);
+
+    // Preferred first (asc): preferred -> neutral -> not_preferred -> missing/invalid (stable within ties)
+    const prefFirst = sortIngredients(items, { key: 'property:preference', direction: 'asc' }).map(i => i.id);
+    assert.deepStrictEqual(prefFirst, ['pref1', 'pref2', 'neu1', 'neu2', 'np1', 'np2', 'miss1', 'false1', 'bad1', 'empty1']);
+
+    // Non-preferred first (desc): not_preferred -> neutral -> preferred -> missing/invalid (stable within ties)
+    const nonPrefFirst = sortIngredients(items, { key: 'property:preference', direction: 'desc' }).map(i => i.id);
+    assert.deepStrictEqual(nonPrefFirst, ['np1', 'np2', 'neu1', 'neu2', 'pref1', 'pref2', 'miss1', 'false1', 'bad1', 'empty1']);
+
+    // Missing / false / invalid remain distinguishable from 'neutral' and 'not_preferred'
+    assert.strictEqual(getSortValueForIngredient(items[1], 'property:preference').available, false);
+    assert.strictEqual(getSortValueForIngredient(items[1], 'property:preference').reason, 'missing_preference');
+    assert.strictEqual(getSortValueForIngredient(items[4], 'property:preference').available, false);
+    assert.strictEqual(getSortValueForIngredient(items[4], 'property:preference').reason, 'invalid_preference');
+    assert.strictEqual(getSortValueForIngredient(items[8], 'property:preference').available, false);
+    assert.strictEqual(getSortValueForIngredient(items[9], 'property:preference').reason, 'missing_preference');
+
+    // Immutability check
+    assert.strictEqual(JSON.stringify(items), snapshot);
   });
 
   // ── 8. UI integration: search + sort, adding, editing density/nutrients, metadata preservation ──
@@ -560,7 +678,38 @@ export function runIngredientSortTestSuite() {
       const newIng = state.ingredients[state.ingredients.length - 1];
       assert.strictEqual(domCards[0].dataset.id, newIng.id);
 
+      // New Ingredient Properties category is rendered with clear controls
+      UI.setIngredientSort('property:quantityMode', 'desc');
+      assert.ok(sortPanel.innerHTML.includes('Ingredient Properties'));
+      assert.ok(sortPanel.innerHTML.includes('data-sort-key="property:quantityMode"'));
+      assert.ok(sortPanel.innerHTML.includes('data-sort-key="property:availability"'));
+      assert.ok(sortPanel.innerHTML.includes('data-sort-key="property:preference"'));
+      assert.ok(sortPanel.innerHTML.includes('↑ Mass first'));
+      assert.ok(sortPanel.innerHTML.includes('↓ Volume first'));
+      assert.ok(sortActiveBar.innerHTML.includes('Quantity Mode (volume first)'));
+      // Volume entries (ING1 Whole Milk, ING3 Almond Milk) grouped before mass (ING2 Chicken Breast)
+      assert.deepStrictEqual(domCards.slice(0, 2).map(c => c.dataset.id), ['ING1', 'ING3']);
+
+      // Combine search with Availability sort (unavailable/limited first)
+      UI.setIngredientSort('property:availability', 'desc');
+      assert.ok(sortPanel.innerHTML.includes('↑ Available first'));
+      assert.ok(sortPanel.innerHTML.includes('↓ Unavailable first'));
+      searchInput.value = 'milk';
+      UI.filterIngredients();
+      const milkByAvail = domCards.filter(c => c.style.display === '').map(c => c.dataset.id);
+      // Almond Milk is 'limited' (rank 2), Whole Milk is 'low' (rank 1)
+      assert.deepStrictEqual(milkByAvail, ['ING3', 'ING1']);
+
+      // Combine search with Preference sort (preferred first)
+      UI.setIngredientSort('property:preference', 'asc');
+      assert.ok(sortPanel.innerHTML.includes('↑ Preferred first'));
+      assert.ok(sortPanel.innerHTML.includes('↓ Non-preferred first'));
+      const milkByPref = domCards.filter(c => c.style.display === '').map(c => c.dataset.id);
+      // Whole Milk is 'preferred' (rank 0), Almond Milk is 'not_preferred' (rank 2)
+      assert.deepStrictEqual(milkByPref, ['ING1', 'ING3']);
+
       // Resetting sort restores default database order without mutating metadata
+      searchInput.value = '';
       UI.resetIngredientSort();
       assert.deepStrictEqual(domCards.map(c => c.dataset.id), ['ING1', 'ING2', 'ING3', newIng.id]);
       assert.strictEqual(state.ingredients[0].availability, 'low');

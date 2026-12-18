@@ -27,6 +27,13 @@ import {
   combineNutrientTotals
 } from './customFoods.js';
 import {
+  evaluateDailySeverity,
+  SEVERITY_LEVELS,
+  SEVERITY_LABELS,
+  SEVERITY_ICONS,
+  SEVERITY_CSS_CLASSES
+} from './severity.js';
+import {
   QUANTITY_MODES,
   resolveFoodQuantityMode,
   resolveServingSize,
@@ -240,15 +247,30 @@ export function formatNutrientTarget(evaluation, { includeUnit = true } = {}) {
 
 /**
  * Centralized formatter for a nutrient target evaluation object.
- * Produces consistent display text and semantic CSS class across UI and text exports
- * without inventing adherence indicators for unconfigured or unevaluable nutrients.
+ * Produces consistent display text, graduated severity metadata, and semantic CSS class
+ * across UI and text exports without inventing adherence indicators for unconfigured
+ * or unevaluable nutrients.
  *
  * @param {Object} evaluation - Result from evaluateNutrientTarget()
- * @returns {{ actualText: string, targetText: string, deviationText: string, statusText: string, cssClass: string }}
+ * @param {Object} [options={}]
+ * @param {boolean} [options.isInProgress=false] - Whether this represents partial/in-progress today intake
+ * @param {Object} [options.config] - Optional severity config override
+ * @returns {{ actualText: string, targetText: string, deviationText: string, statusText: string, cssClass: string, severity: string|null, severityLabel: string, severityIcon: string, signedViolationPct: number|null, signedPercentText: string }}
  */
-export function formatNutrientEvaluation(evaluation) {
+export function formatNutrientEvaluation(evaluation, options = {}) {
   if (!evaluation || typeof evaluation !== 'object') {
-    return { actualText: '—', targetText: '—', deviationText: '', statusText: '', cssClass: '' };
+    return {
+      actualText: '—',
+      targetText: '—',
+      deviationText: '',
+      statusText: '',
+      cssClass: '',
+      severity: null,
+      severityLabel: '',
+      severityIcon: '',
+      signedViolationPct: null,
+      signedPercentText: ''
+    };
   }
 
   const meta = NUTRIENT_META[evaluation.nutrient] || { unit: '', decimals: 1 };
@@ -269,7 +291,18 @@ export function formatNutrientEvaluation(evaluation) {
   const targetText = formatNutrientTarget(evaluation, { includeUnit: true });
 
   if (evaluation.state === 'unconfigured') {
-    return { actualText, targetText: '—', deviationText: '', statusText: '', cssClass: '' };
+    return {
+      actualText,
+      targetText: '—',
+      deviationText: '',
+      statusText: '',
+      cssClass: '',
+      severity: null,
+      severityLabel: '',
+      severityIcon: '',
+      signedViolationPct: null,
+      signedPercentText: ''
+    };
   }
 
   if (evaluation.state === 'unevaluable') {
@@ -278,9 +311,36 @@ export function formatNutrientEvaluation(evaluation) {
       targetText,
       deviationText: evaluation.statusLabel || 'Data unavailable',
       statusText: evaluation.statusLabel || 'Data unavailable',
-      cssClass: 'deviation-unavailable'
+      cssClass: SEVERITY_CSS_CLASSES.unavailable,
+      severity: null,
+      severityLabel: SEVERITY_LABELS.unavailable,
+      severityIcon: SEVERITY_ICONS.unavailable,
+      signedViolationPct: null,
+      signedPercentText: ''
     };
   }
+
+  // Compute graduated severity via single shared violation() implementation
+  const rawTargetForSeverity = evaluation.mode === TARGET_MODES.RANGE
+    ? evaluation.targetRange
+    : (typeof evaluation.target === 'number' ? { value: evaluation.target, mode: evaluation.mode } : null);
+  const sevEval = evaluateDailySeverity(evaluation.actual, rawTargetForSeverity, {
+    isInProgress: Boolean(options.isInProgress),
+    nutrient: evaluation.nutrient,
+    mode: evaluation.mode,
+    config: options.config
+  });
+  const signedViolationPct = sevEval.violationPct;
+  const signedPercentText = typeof signedViolationPct === 'number' && Number.isFinite(signedViolationPct)
+    ? formatPercent(signedViolationPct, 1, true)
+    : '';
+  const severityMeta = {
+    severity: sevEval.severity,
+    severityLabel: sevEval.statusLabel,
+    severityIcon: sevEval.icon,
+    signedViolationPct,
+    signedPercentText
+  };
 
   // Evaluable
   const pctPart = evaluation.percentage !== null && Number.isFinite(evaluation.percentage)
@@ -296,7 +356,12 @@ export function formatNutrientEvaluation(evaluation) {
           targetText,
           deviationText: evaluation.percentage !== null ? '0 kcal (0.0%)' : '0 kcal',
           statusText: 'Met',
-          cssClass: 'deviation-zero'
+          cssClass: 'deviation-zero',
+          severity: SEVERITY_LEVELS.NONE,
+          severityLabel: SEVERITY_LABELS.none,
+          severityIcon: SEVERITY_ICONS.none,
+          signedViolationPct: signedViolationPct ?? 0,
+          signedPercentText: signedPercentText || '0.0%'
         };
       }
       const sign = evaluation.absolute > 0 ? '+' : '-';
@@ -306,7 +371,8 @@ export function formatNutrientEvaluation(evaluation) {
         targetText,
         deviationText: `${absStr}${pctPart}`,
         statusText: evaluation.statusLabel,
-        cssClass: 'deviation-error'
+        cssClass: sevEval.cssClass,
+        ...severityMeta
       };
     }
 
@@ -319,7 +385,12 @@ export function formatNutrientEvaluation(evaluation) {
         targetText,
         deviationText: evaluation.percentage !== null ? `${zeroStr} (${Math.abs(roundedAbs) <= 0.001 ? '0.0%' : formatPercent(evaluation.percentage, 1, true)})` : zeroStr,
         statusText: 'Met',
-        cssClass: 'deviation-zero'
+        cssClass: 'deviation-zero',
+        severity: SEVERITY_LEVELS.NONE,
+        severityLabel: SEVERITY_LABELS.none,
+        severityIcon: SEVERITY_ICONS.none,
+        signedViolationPct: signedViolationPct ?? 0,
+        signedPercentText: signedPercentText || '0.0%'
       };
     }
     const sign = evaluation.absolute > 0 ? '+' : '-';
@@ -328,7 +399,8 @@ export function formatNutrientEvaluation(evaluation) {
       targetText,
       deviationText: `${sign}${fmtExactNum(evaluation.absolute)} ${meta.unit}${pctPart}`,
       statusText: evaluation.statusLabel,
-      cssClass: 'deviation-error'
+      cssClass: sevEval.cssClass,
+      ...severityMeta
     };
   }
 
@@ -339,7 +411,12 @@ export function formatNutrientEvaluation(evaluation) {
         targetText,
         deviationText: `0 ${meta.unit} shortfall`,
         statusText: evaluation.statusLabel || 'Met',
-        cssClass: 'deviation-zero'
+        cssClass: 'deviation-zero',
+        severity: SEVERITY_LEVELS.NONE,
+        severityLabel: SEVERITY_LABELS.none,
+        severityIcon: SEVERITY_ICONS.none,
+        signedViolationPct: 0,
+        signedPercentText: '0.0%'
       };
     }
     const pctShort = evaluation.percentage !== null && Number.isFinite(evaluation.percentage)
@@ -350,7 +427,8 @@ export function formatNutrientEvaluation(evaluation) {
       targetText,
       deviationText: `${fmtNum(evaluation.absolute)} ${meta.unit} shortfall${pctShort}`,
       statusText: evaluation.statusLabel || 'Shortfall',
-      cssClass: 'deviation-error'
+      cssClass: sevEval.cssClass,
+      ...severityMeta
     };
   }
 
@@ -361,7 +439,12 @@ export function formatNutrientEvaluation(evaluation) {
         targetText,
         deviationText: `0 ${meta.unit} excess`,
         statusText: evaluation.statusLabel || 'Met',
-        cssClass: 'deviation-zero'
+        cssClass: 'deviation-zero',
+        severity: SEVERITY_LEVELS.NONE,
+        severityLabel: SEVERITY_LABELS.none,
+        severityIcon: SEVERITY_ICONS.none,
+        signedViolationPct: 0,
+        signedPercentText: '0.0%'
       };
     }
     const pctExc = evaluation.percentage !== null && Number.isFinite(evaluation.percentage)
@@ -372,7 +455,8 @@ export function formatNutrientEvaluation(evaluation) {
       targetText,
       deviationText: `${fmtNum(evaluation.absolute)} ${meta.unit} excess${pctExc}`,
       statusText: evaluation.statusLabel || 'Excess',
-      cssClass: 'deviation-error'
+      cssClass: sevEval.cssClass,
+      ...severityMeta
     };
   }
 
@@ -382,7 +466,12 @@ export function formatNutrientEvaluation(evaluation) {
     targetText,
     deviationText: 'Within range',
     statusText: evaluation.statusLabel || 'Within range',
-    cssClass: 'deviation-zero'
+    cssClass: 'deviation-zero',
+    severity: SEVERITY_LEVELS.NONE,
+    severityLabel: SEVERITY_LABELS.none,
+    severityIcon: SEVERITY_ICONS.none,
+    signedViolationPct: 0,
+    signedPercentText: '0.0%'
   };
 }
 

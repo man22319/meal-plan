@@ -1,0 +1,27 @@
+{
+  "_synthetic": true,
+  "_note": "SYNTHETIC FIXTURE FOR WIRING CHECK ONLY — NOT REAL USER DATA, NOT A CALIBRATION FINDING.",
+  "targets": {
+    "calories": 2000,
+    "protein": 150,
+    "carbs": 200,
+    "fat": 65,
+    "fiber": 30,
+    "sodium": 2300,
+    "potassium": 3500
+  },
+  "intakeHistory": {
+    "2026-12-01": { "date": "2026-12-01", "eatenItemCount": 3, "totals": { "calories": 2250, "protein": 155, "carbs": 230, "fat": 70, "fiber": 28, "sodium": 2600, "potassium": 3400 } },
+    "2026-12-02": { "date": "2026-12-02", "eatenItemCount": 3, "totals": { "calories": 2200, "protein": 152, "carbs": 225, "fat": 68, "fiber": 31, "sodium": 2550, "potassium": 3600 } },
+    "2026-12-03": { "date": "2026-12-03", "eatenItemCount": 3, "totals": { "calories": 2180, "protein": 148, "carbs": 220, "fat": 72, "fiber": 26, "sodium": 2500, "potassium": 3300 } },
+    "2026-12-04": { "date": "2026-12-04", "eatenItemCount": 3, "totals": { "calories": 2000, "protein": 150, "carbs": 200, "fat": 65, "fiber": 32, "sodium": 2100, "potassium": 3550 } },
+    "2026-12-05": { "date": "2026-12-05", "eatenItemCount": 3, "totals": { "calories": 2010, "protein": 151, "carbs": 198, "fat": 64, "fiber": 30, "sodium": 2150, "potassium": 3500 } },
+    "2026-12-06": { "date": "2026-12-06", "eatenItemCount": 3, "totals": { "calories": 1990, "protein": 154, "carbs": 202, "fat": 66, "fiber": 33, "sodium": 2200, "potassium": 3700 } },
+    "2026-12-07": { "date": "2026-12-07", "eatenItemCount": 3, "totals": { "calories": 2020, "protein": 149, "carbs": 204, "fat": 65, "fiber": 29, "sodium": 2280, "potassium": 3480 } },
+    "2026-12-08": { "date": "2026-12-08", "eatenItemCount": 0, "items": [], "totals": { "calories": 0, "protein": 0, "carbs": 0, "fat": 0, "fiber": 0, "sodium": 0, "potassium": 0 } },
+    "2026-12-09": { "date": "2026-12-09", "eatenItemCount": 3, "totals": { "calories": 2120, "protein": 158, "carbs": 215, "fat": 67, "fiber": 31, "sodium": null, "potassium": 3520 } },
+    "2026-12-10": { "date": "2026-12-10", "eatenItemCount": 3, "totals": { "calories": 2140, "protein": 160, "carbs": 218, "fat": 68, "fiber": 34, "sodium": 2480, "potassium": 3650 } },
+    "2026-12-11": { "date": "2026-12-11", "eatenItemCount": 3, "totals": { "calories": 2080, "protein": 153, "carbs": 205, "fat": 66, "fiber": 30, "sodium": 2350, "potassium": 3490 } },
+    "2026-12-12": { "date": "2026-12-12", "eatenItemCount": 3, "totals": { "calories": 2000, "protein": 150, "carbs": 200, "fat": 65, "fiber": 32, "sodium": 2250, "potassium": 3510 } }
+  }
+}

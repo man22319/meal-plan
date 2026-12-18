@@ -51,6 +51,8 @@ import { runSodiumFiberPotassiumTestSuite } from './sodium_fiber_potassium.test.
 import { runStatsForNerdsTestSuite } from './stats_for_nerds.test.js';
 import { runCanonicalRedesignTestSuite } from './canonical_redesign.test.js';
 import { runNutrientTargetsTestSuite } from './nutrient_targets.test.js';
+import { runSeverityTestSuite } from './severity.test.js';
+import { runDeviationColorTestSuite } from './deviation_color.test.js';
 
 runSolverTestSuite();
 runCustomFoodsTestSuite();
@@ -70,6 +72,8 @@ runSodiumFiberPotassiumTestSuite();
 runStatsForNerdsTestSuite();
 runCanonicalRedesignTestSuite();
 runNutrientTargetsTestSuite();
+runSeverityTestSuite();
+runDeviationColorTestSuite();
 
 // Base nutritional target
 export const DAILY_TARGET = {

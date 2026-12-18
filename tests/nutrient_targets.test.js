@@ -344,7 +344,7 @@ export function runNutrientTargetsTestSuite() {
     assert.ok(approxEqual(sodOver.percentage, 10));
     assert.strictEqual(sodOver.statusLabel, 'Excess');
     const sodOverFmt = formatNutrientEvaluation(sodOver);
-    assert.strictEqual(sodOverFmt.cssClass, 'deviation-error');
+    assert.strictEqual(sodOverFmt.cssClass, 'deviation-moderate');
     assert.strictEqual(sodOverFmt.deviationText, '230 mg excess (10.0%)');
   });
 
@@ -498,25 +498,36 @@ export function runNutrientTargetsTestSuite() {
       UI.renderResults({ scroll: false });
       const summaryHtml = domMap.get('daily-summary').innerHTML;
 
-      // Calories
-      assert.ok(summaryHtml.includes('Calorie difference'));
-      assert.ok(summaryHtml.includes('+50 kcal (+2.5%)'));
-      // Protein (min, met)
-      assert.ok(summaryHtml.includes('Protein (min)'));
-      assert.ok(summaryHtml.includes('Met (0 g shortfall)'));
-      // Carbs (exact, below)
-      assert.ok(summaryHtml.includes('-20.0 g (-10.0%)'));
+      // Unified compact percentage-only deviation rows across all 7 nutrients
+      assert.ok(summaryHtml.includes('Deviations'));
+      assert.ok(summaryHtml.includes('data-nutrient="calories"'));
+      assert.ok(summaryHtml.includes('+2.5%'));
+      // Protein (min, met -> neutral 0.0%)
+      assert.ok(summaryHtml.includes('data-nutrient="protein"'));
+      assert.ok(summaryHtml.includes('>0.0%<'));
+      // Carbs (exact, below -> Unicode minus)
+      assert.ok(summaryHtml.includes('data-nutrient="carbs"'));
+      assert.ok(summaryHtml.includes('−10.0%'));
       // Fat (exact, above)
-      assert.ok(summaryHtml.includes('+5.0 g (+8.3%)'));
-      // Fiber (min, shortfall)
+      assert.ok(summaryHtml.includes('data-nutrient="fat"'));
+      assert.ok(summaryHtml.includes('+8.3%'));
+      // Fiber (min, shortfall -> negative violation %)
       assert.ok(summaryHtml.includes('min 30 g'));
-      assert.ok(summaryHtml.includes('8 g shortfall (26.7%)'));
-      // Sodium (max, met — neutral, NOT error!)
+      assert.ok(summaryHtml.includes('−26.7%'));
+      // Sodium (max, met -> neutral 0.0%)
       assert.ok(summaryHtml.includes('max 2300 mg'));
-      assert.ok(summaryHtml.includes('deviation-zero">Met (0 mg excess)'));
-      // Potassium (unevaluable, target preserved!)
+      assert.ok(summaryHtml.includes('data-nutrient="sodium"'));
+      // Potassium (unevaluable -> target preserved, em dash in unavailable style)
       assert.ok(summaryHtml.includes('min 3500 mg'));
-      assert.ok(summaryHtml.includes('Data unavailable'));
+      assert.ok(summaryHtml.includes('data-nutrient="potassium"'));
+      assert.ok(summaryHtml.includes('title="Data unavailable"'));
+      // Extract only the deviations section to verify no clutter/absolute values/pills
+      const devSectionMatch = summaryHtml.match(/<div class="summary-deviations-section">[\s\S]*?<\/div>\s*<\/div>/);
+      assert.ok(devSectionMatch, 'Deviations section should be rendered');
+      const devHtml = devSectionMatch[0];
+      assert.ok(!devHtml.includes('kcal') && !devHtml.includes(' mg') && !devHtml.includes(' g<'));
+      assert.ok(!devHtml.includes('severity-pill'));
+      assert.ok(!/(Minor|Moderate|Severe|Within tolerance)/.test(devHtml));
       // No middle dots or unclear 'complete' word
       assert.ok(!summaryHtml.includes('·'));
       assert.ok(!summaryHtml.includes('complete'));
@@ -570,9 +581,13 @@ export function runNutrientTargetsTestSuite() {
     ], (domMap) => {
       UI.renderResults({ scroll: false });
       const html = domMap.get('daily-summary').innerHTML;
-      assert.ok(html.includes('Calorie difference'));
-      assert.ok(!html.includes('summary-macro-diffs'), 'Unconfigured macros must not render deviation rows');
-      assert.ok(!html.includes('summary-micro-row-targeted'), 'Unconfigured micros must not render target/adherence rows');
+      assert.ok(html.includes('data-nutrient="calories"'));
+      assert.ok(!html.includes('data-nutrient="protein"'), 'Unconfigured macros must not render deviation rows');
+      assert.ok(!html.includes('data-nutrient="carbs"'), 'Unconfigured macros must not render deviation rows');
+      assert.ok(!html.includes('data-nutrient="fat"'), 'Unconfigured macros must not render deviation rows');
+      assert.ok(!html.includes('data-nutrient="fiber"'), 'Unconfigured micros must not render deviation rows');
+      assert.ok(!html.includes('data-nutrient="sodium"'), 'Unconfigured micros must not render deviation rows');
+      assert.ok(!html.includes('data-nutrient="potassium"'), 'Unconfigured micros must not render deviation rows');
       assert.ok(!html.includes('shortfall') && !html.includes('excess'));
       assert.ok(html.includes('28 g') && html.includes('1800 mg') && html.includes('3200 mg'));
     });
@@ -783,6 +798,124 @@ export function runNutrientTargetsTestSuite() {
     assert.strictEqual(withTargetsOut.result.combinedDeviations.fiber.target, 45);
     assert.strictEqual(withTargetsOut.result.combinedDeviations.sodium.target, 500);
     assert.strictEqual(withTargetsOut.result.combinedDeviations.potassium.target, 4500);
+  });
+
+  test('RR-6: Micronutrient rows display only signed percentage deviation beneath intake and target', () => {
+    const domIds = [
+      'results-section', 'meal-result-cards', 'unassigned-custom-cards',
+      'consumption-container', 'daily-summary', 'approx-notice',
+      'custom-food-infeasible-notice', 'solver-debug-container', 'uneaten-all-btn'
+    ];
+
+    // Case 1: Fiber shortfall (-65.6%), Sodium excess (+29.5%), Potassium shortfall (-45.7%)
+    resetState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60, fiber: 25, sodium: 2300, potassium: 3500 };
+    state.result = {
+      totals: {
+        calories: 2000, protein: 150, carbs: 200, fat: 60,
+        fiber: 8.6, sodium: 2977.9, potassium: 1900.5,
+        fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false
+      },
+      combinedTotals: {
+        calories: 2000, protein: 150, carbs: 200, fat: 60,
+        fiber: 8.6, sodium: 2977.9, potassium: 1900.5,
+        fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false
+      },
+      mealResults: []
+    };
+
+    withDom(domIds, (domMap) => {
+      UI.renderResults({ scroll: false });
+      const html = domMap.get('daily-summary').innerHTML;
+      const microSection = html.match(/<div class="summary-micros-section">[\s\S]*?<\/div>\s*<div class="summary-actions">/);
+      assert.ok(microSection, 'Micronutrients section should be rendered');
+      const microHtml = microSection[0];
+
+      // Intake and target preserved
+      assert.ok(microHtml.includes('8.6 g'));
+      assert.ok(microHtml.includes('/ min 25 g'));
+      assert.ok(microHtml.includes('2977.9 mg'));
+      assert.ok(microHtml.includes('/ max 2300 mg'));
+      assert.ok(microHtml.includes('1900.5 mg'));
+      assert.ok(microHtml.includes('/ min 3500 mg'));
+
+      // Signed percentages with severity classes beneath intake & target
+      const evalMatches = [...microHtml.matchAll(/<div class="summary-micro-eval ([^"]+)">([^<]+)<\/div>/g)];
+      assert.strictEqual(evalMatches.length, 3, 'All 3 micronutrients must render an eval line');
+      assert.strictEqual(evalMatches[0][1], 'deviation-severe');
+      assert.strictEqual(evalMatches[0][2], '−65.6%');
+      assert.strictEqual(evalMatches[1][1], 'deviation-severe');
+      assert.strictEqual(evalMatches[1][2], '+29.5%');
+      assert.strictEqual(evalMatches[2][1], 'deviation-severe');
+      assert.strictEqual(evalMatches[2][2], '−45.7%');
+
+      // No verbose words
+      assert.ok(!/shortfall|excess|above target|below target/i.test(microHtml), 'Must not include verbose status words');
+    });
+
+    // Case 2: Zero deviation (0.0%), unavailable (no fabricated %), and zero target (—)
+    resetState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60, fiber: 25, sodium: 0, potassium: 3500 };
+    state.result = {
+      totals: {
+        calories: 2000, protein: 150, carbs: 200, fat: 60,
+        fiber: 30, sodium: 120, potassium: null,
+        fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: true
+      },
+      combinedTotals: {
+        calories: 2000, protein: 150, carbs: 200, fat: 60,
+        fiber: 30, sodium: 120, potassium: null,
+        fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: true
+      },
+      mealResults: []
+    };
+
+    withDom(domIds, (domMap) => {
+      UI.renderResults({ scroll: false });
+      const html = domMap.get('daily-summary').innerHTML;
+      const microSection = html.match(/<div class="summary-micros-section">[\s\S]*?<\/div>\s*<div class="summary-actions">/);
+      assert.ok(microSection, 'Micronutrients section should be rendered');
+      const microHtml = microSection[0];
+
+      const evalMatches = [...microHtml.matchAll(/<div class="summary-micro-eval ([^"]+)"[^>]*>([^<]+)<\/div>/g)];
+      assert.strictEqual(evalMatches.length, 3);
+      assert.strictEqual(evalMatches[0][1], 'deviation-zero');
+      assert.strictEqual(evalMatches[0][2], '0.0%');
+      assert.strictEqual(evalMatches[1][1], 'deviation-unavailable');
+      assert.strictEqual(evalMatches[1][2], '—');
+      assert.strictEqual(evalMatches[2][1], 'deviation-unavailable');
+      assert.strictEqual(evalMatches[2][2], 'Data unavailable');
+      assert.ok(!/shortfall|excess|above target/i.test(microHtml));
+    });
+
+    // Case 3: Unconfigured micronutrients render no eval line or target
+    resetState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60 };
+    state.result = {
+      totals: {
+        calories: 2000, protein: 150, carbs: 200, fat: 60,
+        fiber: 20, sodium: 1800, potassium: 2800,
+        fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false
+      },
+      combinedTotals: {
+        calories: 2000, protein: 150, carbs: 200, fat: 60,
+        fiber: 20, sodium: 1800, potassium: 2800,
+        fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false
+      },
+      mealResults: []
+    };
+
+    withDom(domIds, (domMap) => {
+      UI.renderResults({ scroll: false });
+      const html = domMap.get('daily-summary').innerHTML;
+      const microSection = html.match(/<div class="summary-micros-section">[\s\S]*?<\/div>\s*<div class="summary-actions">/);
+      assert.ok(microSection, 'Micronutrients section should be rendered');
+      const microHtml = microSection[0];
+      assert.ok(!microHtml.includes('summary-micro-eval'));
+      assert.ok(!microHtml.includes('summary-micro-row-targeted'));
+      assert.ok(!microHtml.includes('%'));
+      assert.ok(microHtml.includes('20 g') && microHtml.includes('1800 mg') && microHtml.includes('2800 mg'));
+    });
   });
 
   console.log(`\nNutrient Targets Tests Completed: ${passed} PASSED, ${failed} FAILED\n`);

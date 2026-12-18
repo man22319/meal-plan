@@ -195,6 +195,7 @@ export const state = {
     availabilityLimited: 0.002
   },
   maxTotalError: DEFAULT_MAX_TOTAL_ERROR,
+  adaptiveSeverityEnabled: false,
   actuals: {},
   eatenItems: {},
   weightHistory: {},

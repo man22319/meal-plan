@@ -96,11 +96,26 @@ import {
   normalizeTargetConfig,
   evaluateAllNutrientTargets
 } from '../core/nutrients.js';
+import {
+  evaluateWeeklyAllNutrients,
+  resolveWeeklyComponentColorFlags,
+  WEEKLY_LABELS
+} from '../core/severity.js';
+import { DEFAULT_SEVERITY_CONFIG } from '../core/severityConfig.js';
+import {
+  getWeekContext,
+  shiftWeekDateKey
+} from '../core/weekContext.js';
+import {
+  getDeviationColor,
+  formatSignedDeviationPercent
+} from '../core/deviationColor.js';
 
 
 
 const EPSILON = 0.001;
 let activeNutritionWindowDays = 7;
+let activeCalendarWeekOffset = 0; // 0 = current week (Mon-Sun), -1 = previous completed week
 let activeWeightWindowDays = null; // null = All recorded history
 let activeGoalForecastWindowDays = 14;
 const selectedAppraisalByIngId = {};
@@ -558,16 +573,21 @@ export const UI = {
 
     if (!panelEl) return;
 
-    const ascLabel = activeIngredientSort.key === 'name'
-      ? '↑ A–Z'
-      : activeIngredientSort.key === 'recency'
-        ? '↑ Oldest'
-        : '↑ Low–High';
-    const descLabel = activeIngredientSort.key === 'name'
-      ? '↓ Z–A'
-      : activeIngredientSort.key === 'recency'
-        ? '↓ Newest'
-        : '↓ High–Low';
+    const activeCriterion = getSortCriterion(activeIngredientSort.key);
+    const ascLabel = activeCriterion?.ascLabel
+      ? `↑ ${activeCriterion.ascLabel}`
+      : activeIngredientSort.key === 'name'
+        ? '↑ A–Z'
+        : activeIngredientSort.key === 'recency'
+          ? '↑ Oldest'
+          : '↑ Low–High';
+    const descLabel = activeCriterion?.descLabel
+      ? `↓ ${activeCriterion.descLabel}`
+      : activeIngredientSort.key === 'name'
+        ? '↓ Z–A'
+        : activeIngredientSort.key === 'recency'
+          ? '↓ Newest'
+          : '↓ High–Low';
 
     const renderBasicGroup = () => {
       const items = [
@@ -2864,33 +2884,20 @@ export const UI = {
       `;
     }).join('');
 
-    const calEval = effectiveDeviations.calories;
-    const calFmt = formatNutrientEvaluation(calEval);
-    const calDiffCls = calEval.state === 'evaluable'
-      ? calFmt.cssClass
-      : (calEval.state === 'unevaluable' ? 'deviation-unavailable' : 'deviation-zero');
-    const calDiffText = calEval.state === 'unconfigured'
-      ? '—'
-      : (calEval.state === 'unevaluable' ? calFmt.statusText : calFmt.deviationText);
-
-    const macroDiffRowsHtml = ['protein', 'carbs', 'fat']
+    const configuredDeviationRowsHtml = ALL_NUTRIENTS
       .map(key => effectiveDeviations[key])
       .filter(ev => ev && ev.configured)
       .map(ev => {
         const meta = NUTRIENT_META[ev.nutrient];
         const fmt = formatNutrientEvaluation(ev);
-        const modeQualifier = ev.mode === TARGET_MODES.MIN
-          ? ' (min)'
-          : (ev.mode === TARGET_MODES.MAX ? ' (max)' : (ev.mode === TARGET_MODES.RANGE ? ' (range)' : ''));
-        const rightText = ev.state === 'unevaluable'
-          ? fmt.statusText
-          : (ev.deviationType === 'signed'
-            ? fmt.deviationText
-            : `${fmt.statusText} (${fmt.deviationText})`);
+        const isUnavailable = ev.state === 'unevaluable' || fmt.signedViolationPct === null;
+        const color = getDeviationColor(fmt.signedViolationPct, { unavailable: isUnavailable });
+        const pctText = isUnavailable ? '—' : formatSignedDeviationPercent(fmt.signedViolationPct, 1);
+        const titleAttr = isUnavailable ? ` title="${escAttr(fmt.statusText || 'Unavailable')}"` : '';
         return `
-          <div class="summary-dev-row">
-            <span class="summary-dev-lbl">${meta.label}${modeQualifier}</span>
-            <span class="summary-dev-val ${fmt.cssClass}">${esc(rightText)}</span>
+          <div class="summary-dev-row" data-nutrient="${escAttr(ev.nutrient)}">
+            <span class="summary-dev-lbl">${esc(meta.label)}</span>
+            <span class="summary-dev-val" style="color: ${color.oklch}"${titleAttr}>${esc(pctText)}</span>
           </div>
         `;
       }).join('');
@@ -2944,9 +2951,12 @@ export const UI = {
 
       const fmt = formatNutrientEvaluation(ev);
       const targetTagHtml = `<span class="summary-micro-target">/ ${esc(fmt.targetText)}</span>`;
+      const isUnavailable = ev.state === 'unevaluable' || fmt.signedViolationPct === null;
       const evalDetailHtml = ev.state === 'unevaluable'
         ? `<div class="summary-micro-eval deviation-unavailable">${esc(fmt.statusText)}</div>`
-        : `<div class="summary-micro-eval ${fmt.cssClass}">${esc(fmt.statusText)} (${esc(fmt.deviationText)})</div>`;
+        : (isUnavailable
+          ? `<div class="summary-micro-eval deviation-unavailable" title="Unavailable">—</div>`
+          : `<div class="summary-micro-eval ${fmt.cssClass}">${esc(formatSignedDeviationPercent(fmt.signedViolationPct, 1))}</div>`);
 
       return `
         <div class="summary-micro-row summary-micro-row-targeted">
@@ -3012,11 +3022,12 @@ export const UI = {
             </table>
           </div>
 
-          ${calEval.configured ? `<div class="summary-cal-diff-row">
-            <span class="summary-cal-diff-lbl">Calorie difference</span>
-            <span class="summary-cal-diff-val ${calDiffCls}">${calDiffText}</span>
+          ${configuredDeviationRowsHtml ? `<div class="summary-deviations-section">
+            <div class="summary-deviations-title">Deviations</div>
+            <div class="summary-deviations-list">
+              ${configuredDeviationRowsHtml}
+            </div>
           </div>` : ''}
-          ${macroDiffRowsHtml ? `<div class="summary-macro-diffs">${macroDiffRowsHtml}</div>` : ''}
 
           <div class="summary-micros-section">
             <div class="summary-micros-title">Micronutrients</div>
@@ -4278,7 +4289,108 @@ export const UI = {
       }
     }
 
-    // ── NUTRITIONAL TREND SUMMARY (HERO LAYOUT) ──
+    // ── CALENDAR WEEK ("This week (Mon-Sun)") GRADUATED SEVERITY ──
+    const calendarWeekContainer = document.getElementById('calendar-week-container');
+    if (calendarWeekContainer) {
+      const cwSelector = document.getElementById('calendar-week-selector');
+      if (cwSelector && !cwSelector.dataset.bound) {
+        cwSelector.dataset.bound = 'true';
+        cwSelector.addEventListener('click', (e) => {
+          const btn = e.target.closest('.cw-week-pill');
+          if (!btn) return;
+          const offset = parseInt(btn.getAttribute('data-week-offset'), 10);
+          if (!isNaN(offset) && offset !== activeCalendarWeekOffset) {
+            activeCalendarWeekOffset = offset;
+            UI.renderWeightTab();
+          }
+        });
+      }
+      const cwPills = document.querySelectorAll('.cw-week-pill');
+      cwPills.forEach(pill => {
+        const offset = parseInt(pill.getAttribute('data-week-offset'), 10);
+        pill.classList.toggle('active', offset === activeCalendarWeekOffset);
+      });
+
+      const currentWeekCtx = getWeekContext(today);
+      const viewedWeekDateKey = activeCalendarWeekOffset === 0
+        ? today
+        : shiftWeekDateKey(currentWeekCtx, activeCalendarWeekOffset);
+      const cwResult = evaluateWeeklyAllNutrients({
+        intakeHistory: state.intakeHistory,
+        todayKey: today,
+        viewedWeekDateKey,
+        fallbackTargets: state.targets,
+        targetModes: state.targetModes,
+        config: {
+          ...DEFAULT_SEVERITY_CONFIG,
+          adaptive: {
+            ...DEFAULT_SEVERITY_CONFIG.adaptive,
+            enabled: Boolean(state.adaptiveSeverityEnabled)
+          }
+        }
+      });
+      const wk = cwResult.weekContext;
+
+      const cwHeading = wk.isPastWeek
+        ? `Past week (Mon-Sun): ${wk.weekStart} to ${wk.weekEnd}`
+        : `${WEEKLY_LABELS.THIS_WEEK}: ${wk.weekStart} to ${wk.weekEnd}`;
+      const cwStatusNote = wk.isPastWeek
+        ? 'Completed week'
+        : `In progress · ${wk.previousDayKeys.length} completed day${wk.previousDayKeys.length === 1 ? '' : 's'} before today`;
+
+      const nutrientCardsHtml = ALL_NUTRIENTS.map(key => {
+        const meta = NUTRIENT_META[key];
+        const res = cwResult.nutrients[key];
+
+        const renderCompRow = (comp) => {
+          if (!comp) return '';
+          const colorFlags = resolveWeeklyComponentColorFlags(comp);
+          const color = getDeviationColor(comp.violationPct, colorFlags);
+          const pctText = formatSignedDeviationPercent(comp.violationPct, 1);
+          const rawTitle = comp.statusLabel || '';
+          const titleText = rawTitle ? rawTitle.charAt(0).toUpperCase() + rawTitle.slice(1) : '';
+          const titleAttr = titleText ? ` title="${escAttr(titleText)}"` : '';
+          return `
+            <div class="cw-component-row">
+              <span class="cw-component-label">${esc(comp.label || '')}</span>
+              <span class="cw-component-val" style="color: ${color.oklch}"${titleAttr}>${esc(pctText)}</span>
+            </div>
+          `;
+        };
+
+        let bodyHtml = '';
+        if (wk.isPastWeek) {
+          bodyHtml = renderCompRow(res.actualWeekly);
+        } else {
+          bodyHtml = [
+            renderCompRow(res.daily),
+            renderCompRow(res.wtd),
+            res.scenario && res.scenario.actual !== null ? renderCompRow(res.scenario) : ''
+          ].join('');
+        }
+
+        return `
+          <div class="cw-nutrient-group" data-nutrient="${escAttr(key)}">
+            <div class="cw-nutrient-header">
+              <span class="cw-nutrient-title">${esc(meta.label)}</span>
+            </div>
+            ${bodyHtml}
+          </div>
+        `;
+      }).join('');
+
+      calendarWeekContainer.innerHTML = `
+        <div class="calendar-week-meta">
+          <span>${esc(cwHeading)}</span>
+          <span>${esc(cwStatusNote)}</span>
+        </div>
+        <div class="calendar-week-list">
+          ${nutrientCardsHtml}
+        </div>
+      `;
+    }
+
+    // ── NUTRITIONAL TREND SUMMARY (HERO LAYOUT — ROLLING WINDOW) ──
     const nutritionHeroContainer = document.getElementById('nutrition-hero-container');
     if (nutritionHeroContainer) {
       const selector = document.getElementById('nutrition-window-selector');
@@ -4361,7 +4473,7 @@ export const UI = {
           <div class="nutrition-hero-card nutrition-empty-card">
             <div class="nutrition-hero-header">
               <span class="nutrition-hero-label">AVERAGE DAILY CALORIES</span>
-              <span class="nutrition-days-badge">${activeNutritionWindowDays}-day window · 0 logged days</span>
+              <span class="nutrition-days-badge">Last ${activeNutritionWindowDays} days (rolling) · 0 logged days</span>
             </div>
             <div class="nutrition-hero-val"><span class="dim-dash">—</span></div>
             <div class="nutrition-hero-empty-msg">No intake snapshots in this period</div>
@@ -4494,7 +4606,7 @@ export const UI = {
           <div class="nutrition-hero-card">
             <div class="nutrition-hero-header">
               <span class="nutrition-hero-label">AVERAGE DAILY CALORIES</span>
-              <span class="nutrition-days-badge">${activeNutritionWindowDays}-day window · ${intakeStats.distinctDays} logged day${intakeStats.distinctDays === 1 ? '' : 's'}</span>
+              <span class="nutrition-days-badge">Last ${activeNutritionWindowDays} days (rolling) · ${intakeStats.distinctDays} logged day${intakeStats.distinctDays === 1 ? '' : 's'}</span>
             </div>
             <div class="nutrition-hero-primary-row">
               <div class="nutrition-hero-val-wrap">
@@ -4678,7 +4790,7 @@ export const UI = {
           <div class="card nutrition-breakdown-card">
             <div class="nutrition-breakdown-header">
               <span class="nutrition-breakdown-title">STATISTICAL BREAKDOWN</span>
-              <span class="history-count-badge">${activeNutritionWindowDays}-day window · ${intakeStats.distinctDays} logged day${intakeStats.distinctDays === 1 ? '' : 's'}</span>
+              <span class="history-count-badge">Last ${activeNutritionWindowDays} days (rolling) · ${intakeStats.distinctDays} logged day${intakeStats.distinctDays === 1 ? '' : 's'}</span>
             </div>
             <div class="table-responsive">
               <table class="history-table nutrition-table">

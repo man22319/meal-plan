@@ -5,19 +5,23 @@
 //
 // Reuses canonical calculation helpers without duplication:
 //   - Nutrition per 100 g: normalizeNutritionPerBasis() from ./units.js
+//   - Physical unit dim:   normalizePhysicalUnit() from ./units.js
 //   - Nutrient metadata:   ALL_NUTRIENTS, NUTRIENT_META from ./nutrients.js
 //   - Appraisal scores:    APPRAISAL_METRICS, evaluateMetric() from ./appraiser.js
+//   - Property domains:    AVAILABILITY_STATES, PREFERENCE_STATES from ./state.js
 //
 // Guarantees:
 //   - Never mutates the input ingredients array or any ingredient record.
 //   - Never assumes 1 mL = 1 g or uses a fallback density.
 //   - Never coerces missing/invalid nutrient values to 0.
+//   - Never coerces missing/invalid property states to defaults or unavailable states.
 //   - Always places unavailable/missing values AFTER valid values regardless of direction.
 //   - Keeps ties stable using original database order.
 
 import { ALL_NUTRIENTS, NUTRIENT_META } from './nutrients.js';
-import { normalizeNutritionPerBasis } from './units.js';
+import { normalizeNutritionPerBasis, normalizePhysicalUnit } from './units.js';
 import { APPRAISAL_METRICS, evaluateMetric } from './appraiser.js';
+import { AVAILABILITY_STATES, PREFERENCE_STATES } from './state.js';
 
 export const DEFAULT_SORT_STATE = Object.freeze({
   key: 'default',
@@ -114,6 +118,52 @@ const SERVING_CRITERIA = Object.freeze(
     }))
 );
 
+const AVAILABILITY_RANK = Object.freeze(
+  Object.fromEntries(AVAILABILITY_STATES.map((s, idx) => [s, idx]))
+);
+const PREFERENCE_RANK = Object.freeze(
+  Object.fromEntries(PREFERENCE_STATES.map((s, idx) => [s, idx]))
+);
+
+const PROPERTY_CRITERIA = Object.freeze([
+  Object.freeze({
+    key: 'property:quantityMode',
+    category: 'properties',
+    label: 'Quantity Mode',
+    shortLabel: 'Quantity Mode',
+    defaultDirection: 'asc',
+    valueType: 'enum',
+    ascLabel: 'Mass first',
+    descLabel: 'Volume first',
+    ascSummary: 'Quantity Mode (mass first)',
+    descSummary: 'Quantity Mode (volume first)'
+  }),
+  Object.freeze({
+    key: 'property:availability',
+    category: 'properties',
+    label: 'Availability',
+    shortLabel: 'Availability',
+    defaultDirection: 'asc',
+    valueType: 'enum',
+    ascLabel: 'Available first',
+    descLabel: 'Unavailable first',
+    ascSummary: 'Availability (available first)',
+    descSummary: 'Availability (unavailable first)'
+  }),
+  Object.freeze({
+    key: 'property:preference',
+    category: 'properties',
+    label: 'Preference',
+    shortLabel: 'Preference',
+    defaultDirection: 'asc',
+    valueType: 'enum',
+    ascLabel: 'Preferred first',
+    descLabel: 'Non-preferred first',
+    ascSummary: 'Preference (preferred first)',
+    descSummary: 'Preference (non-preferred first)'
+  })
+]);
+
 export const SORT_CATEGORIES = Object.freeze([
   Object.freeze({
     id: 'basic',
@@ -134,6 +184,11 @@ export const SORT_CATEGORIES = Object.freeze([
     id: 'serving',
     label: 'Serving Contribution',
     criteria: SERVING_CRITERIA
+  }),
+  Object.freeze({
+    id: 'properties',
+    label: 'Ingredient Properties',
+    criteria: PROPERTY_CRITERIA
   })
 ]);
 
@@ -141,7 +196,8 @@ export const SORT_CRITERIA = Object.freeze([
   ...BASIC_CRITERIA,
   ...NUTRITION_CRITERIA,
   ...INTRINSIC_CRITERIA,
-  ...SERVING_CRITERIA
+  ...SERVING_CRITERIA,
+  ...PROPERTY_CRITERIA
 ]);
 
 const CRITERIA_BY_KEY = new Map(SORT_CRITERIA.map(c => [c.key, c]));
@@ -250,6 +306,10 @@ export function getSortDirectionLabel(key, direction) {
   if (norm.key === 'default') return 'Database order';
   if (norm.key === 'name') return norm.direction === 'asc' ? 'A–Z' : 'Z–A';
   if (norm.key === 'recency') return norm.direction === 'desc' ? 'Newest' : 'Oldest';
+  const criterion = getSortCriterion(norm.key);
+  if (criterion?.ascLabel && criterion?.descLabel) {
+    return norm.direction === 'asc' ? criterion.ascLabel : criterion.descLabel;
+  }
   return norm.direction === 'asc' ? 'Low–High' : 'High–Low';
 }
 
@@ -269,6 +329,9 @@ export function formatActiveSortLabel(sortState) {
     return norm.direction === 'desc' ? 'Recently added (newest first)' : 'Oldest added (oldest first)';
   }
   const criterion = getSortCriterion(norm.key);
+  if (criterion?.ascSummary && criterion?.descSummary) {
+    return norm.direction === 'asc' ? criterion.ascSummary : criterion.descSummary;
+  }
   const arrow = norm.direction === 'asc' ? '↑' : '↓';
   const dirLabel = getSortDirectionLabel(norm.key, norm.direction);
   return `${criterion.label} · ${arrow} ${dirLabel}`;
@@ -347,6 +410,40 @@ export function getSortValueForIngredient(ingredient, sortKey, options = {}) {
     return { value: outcome.score, available: true };
   }
 
+  if (criterion.category === 'properties') {
+    if (criterion.key === 'property:quantityMode') {
+      const rawUnit = ingredient?.unit;
+      if (rawUnit === undefined || rawUnit === null || (typeof rawUnit === 'string' && rawUnit.trim() === '')) {
+        return { value: null, available: false, reason: 'missing_unit' };
+      }
+      const unitInfo = normalizePhysicalUnit(rawUnit);
+      if (!unitInfo) {
+        return { value: null, available: false, reason: 'unsupported_unit' };
+      }
+      return { value: unitInfo.dimension === 'mass' ? 0 : 1, available: true };
+    }
+    if (criterion.key === 'property:availability') {
+      const rawAvail = ingredient?.availability;
+      if (rawAvail === undefined || rawAvail === null || (typeof rawAvail === 'string' && rawAvail.trim() === '')) {
+        return { value: null, available: false, reason: 'missing_availability' };
+      }
+      if (typeof rawAvail !== 'string' || !Object.prototype.hasOwnProperty.call(AVAILABILITY_RANK, rawAvail)) {
+        return { value: null, available: false, reason: 'invalid_availability' };
+      }
+      return { value: AVAILABILITY_RANK[rawAvail], available: true };
+    }
+    if (criterion.key === 'property:preference') {
+      const rawPref = ingredient?.preference;
+      if (rawPref === undefined || rawPref === null || (typeof rawPref === 'string' && rawPref.trim() === '')) {
+        return { value: null, available: false, reason: 'missing_preference' };
+      }
+      if (typeof rawPref !== 'string' || !Object.prototype.hasOwnProperty.call(PREFERENCE_RANK, rawPref)) {
+        return { value: null, available: false, reason: 'invalid_preference' };
+      }
+      return { value: PREFERENCE_RANK[rawPref], available: true };
+    }
+  }
+
   return { value: originalIndex, available: true };
 }
 
@@ -364,6 +461,12 @@ export function doesFieldAffectSort(sortKey, field) {
   }
   if (criterion.key === 'name') {
     return field === 'name';
+  }
+  if (criterion.category === 'properties') {
+    if (criterion.key === 'property:quantityMode') return field === 'unit';
+    if (criterion.key === 'property:availability') return field === 'availability';
+    if (criterion.key === 'property:preference') return field === 'preference';
+    return false;
   }
   if (criterion.category === 'nutrition') {
     return field === 'servingSize' || field === 'unit' || field === 'density' || field === criterion.nutrientKey;

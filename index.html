@@ -408,10 +408,27 @@
         </div>
       </section>
 
-      <!-- ═══ NUTRITIONAL TREND SUMMARY ═══ -->
+      <!-- ═══ CALENDAR WEEK (MON-SUN) ═══ -->
+      <section class="section" id="calendar-week-section">
+        <div class="section-header">
+          <span>This week (Mon-Sun)</span>
+          <div class="section-header-actions">
+            <div class="nutrition-window-selector" id="calendar-week-selector" role="group"
+              aria-label="Calendar week selector">
+              <button type="button" class="nutrition-window-pill cw-week-pill" data-week-offset="-1" id="cw-btn-prev">Previous week</button>
+              <button type="button" class="nutrition-window-pill cw-week-pill active" data-week-offset="0" id="cw-btn-current">This week</button>
+            </div>
+          </div>
+        </div>
+        <div class="card calendar-week-card" id="calendar-week-container">
+          <!-- Populated by renderWeightTab() -->
+        </div>
+      </section>
+
+      <!-- ═══ NUTRITIONAL TREND SUMMARY (ROLLING WINDOW) ═══ -->
       <section class="section" id="nutrition-trend-section">
         <div class="section-header">
-          <span>Nutritional Trend Summary</span>
+          <span>Rolling Nutritional Trend Summary</span>
           <div class="section-header-actions">
             <div class="nutrition-window-selector" id="nutrition-window-selector" role="group"
               aria-label="Nutritional trend timeframe">

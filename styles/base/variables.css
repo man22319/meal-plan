@@ -23,6 +23,26 @@
   --status-error-bg: rgba(181, 116, 116, 0.10);
   --status-error-border: rgba(181, 116, 116, 0.26);
 
+  /* Graduated severity palette (muted, desaturated) */
+  --severity-none: var(--muted);
+  --severity-none-bg: rgba(139, 141, 150, 0.06);
+  --severity-none-border: rgba(139, 141, 150, 0.18);
+  --severity-minor: #b5a26e;
+  --severity-minor-bg: rgba(181, 162, 110, 0.07);
+  --severity-minor-border: rgba(181, 162, 110, 0.20);
+  --severity-moderate: #bd885c;
+  --severity-moderate-bg: rgba(189, 136, 92, 0.10);
+  --severity-moderate-border: rgba(189, 136, 92, 0.26);
+  --severity-severe: var(--status-error);
+  --severity-severe-bg: var(--status-error-bg);
+  --severity-severe-border: var(--status-error-border);
+  --severity-in-progress: #7e98ad;
+  --severity-in-progress-bg: rgba(126, 152, 173, 0.09);
+  --severity-in-progress-border: rgba(126, 152, 173, 0.24);
+  --severity-unavailable: #6d707a;
+  --severity-unavailable-bg: rgba(109, 112, 122, 0.06);
+  --severity-unavailable-border: rgba(109, 112, 122, 0.18);
+
   /* Mapped tokens */
   --red: var(--status-error-bg);
   --red-text: var(--status-error);

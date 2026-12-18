@@ -1241,8 +1241,8 @@ export function runCustomFoodsTestSuite() {
       summaryHtml.includes('Optimized') &&
       summaryHtml.includes('Total') &&
       summaryHtml.includes('Target') &&
-      summaryHtml.includes('Calorie difference'),
-      'Daily summary renders merged Custom/Optimized/Total/Target table and calorie difference'
+      summaryHtml.includes('data-nutrient="calories"'),
+      'Daily summary renders merged Custom/Optimized/Total/Target table and calorie deviation row'
     );
   } finally {
     global.document = prevDoc;

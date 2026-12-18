@@ -50,7 +50,8 @@ export const Persistence = {
           : DEFAULT_MAX_TOTAL_ERROR,
         targetWeight: (typeof state.targetWeight === 'number' && Number.isFinite(state.targetWeight) && state.targetWeight > 0)
           ? state.targetWeight
-          : null
+          : null,
+        adaptiveSeverityEnabled: Boolean(state.adaptiveSeverityEnabled)
       }));
       localStorage.setItem(TARGETS_KEY, JSON.stringify(state.targets));
       localStorage.setItem(MEALS_KEY, JSON.stringify(state.meals));
@@ -163,6 +164,7 @@ export const Persistence = {
             });
             state.targetModes = nextModes;
           }
+          state.adaptiveSeverityEnabled = parsedSettings.adaptiveSeverityEnabled === true;
         }
       }
 
@@ -372,6 +374,7 @@ export const Persistence = {
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
     state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT };
     state.maxTotalError = DEFAULT_MAX_TOTAL_ERROR;
+    state.adaptiveSeverityEnabled = false;
     state.actuals = {};
     state.eatenItems = {};
     state.weightHistory = {};
@@ -430,6 +433,7 @@ export const ImportExport = {
       targetWeight: (typeof state.targetWeight === 'number' && Number.isFinite(state.targetWeight) && state.targetWeight > 0)
         ? state.targetWeight
         : null,
+      adaptiveSeverityEnabled: Boolean(state.adaptiveSeverityEnabled),
       weightHistory: state.weightHistory || {},
       intakeHistory: state.intakeHistory || {},
       customFoods: state.customFoods || [],
@@ -511,6 +515,7 @@ export const ImportExport = {
         } else if (!('targetWeight' in parsed)) {
           state.targetWeight = null;
         }
+        state.adaptiveSeverityEnabled = parsed.adaptiveSeverityEnabled === true;
 
         if (parsed.weightHistory && typeof parsed.weightHistory === 'object' && !Array.isArray(parsed.weightHistory)) {
           state.weightHistory = parsed.weightHistory;
@@ -692,6 +697,10 @@ export const ImportExport = {
       if (typeof data.targetWeight !== 'number' || !Number.isFinite(data.targetWeight) || data.targetWeight <= 0) {
         errors.push('targetWeight must be a positive number or null.');
       }
+    }
+
+    if (typeof data.adaptiveSeverityEnabled !== 'undefined' && typeof data.adaptiveSeverityEnabled !== 'boolean') {
+      errors.push('adaptiveSeverityEnabled must be a boolean.');
     }
 
     if (typeof data.weightHistory !== 'undefined') {

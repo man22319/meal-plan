@@ -848,7 +848,7 @@ export function calculateQuantile(sortedValues, p) {
 /**
  * Computes Monday-start calendar week bounds (YYYY-MM-DD) for a UTC midnight ms timestamp.
  */
-function getIsoWeekBounds(ms) {
+export function getIsoWeekBounds(ms) {
   const d = new Date(ms);
   const dayOfWeek = d.getUTCDay(); // 0=Sun, 1=Mon, ..., 6=Sat
   const offsetFromMon = (dayOfWeek + 6) % 7;
