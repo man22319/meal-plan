@@ -4,7 +4,7 @@
 ══════════════════════════════════════════ */
 
 .custom-foods-count-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.75rem;
   font-weight: 500;
   color: var(--silver);
@@ -28,7 +28,7 @@
 
 /* ── Empty State ── */
 .custom-food-empty {
-  font-family: 'Barlow', sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.85rem;
   color: var(--muted);
   padding: 8px 4px;
@@ -71,7 +71,7 @@
 }
 
 .custom-food-name {
-  font-family: 'Barlow', sans-serif;
+  font-family: var(--font-sans);
   font-weight: 600;
   font-size: 0.95rem;
   color: var(--white);
@@ -79,13 +79,13 @@
 }
 
 .custom-food-sub {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.72rem;
   color: var(--silver);
 }
 
 .custom-food-meal-tag {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.62rem;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -98,7 +98,7 @@
 
 .custom-food-macros,
 .custom-food-micros {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.80rem;
   color: var(--silver);
   display: flex;
@@ -137,7 +137,7 @@
 }
 
 .custom-food-confidence-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -154,7 +154,7 @@
 }
 
 .btn-cf-action {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   background: transparent;
   border: 1px solid var(--border);
@@ -191,7 +191,7 @@
 }
 
 .cf-totals-label {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.78rem;
   font-weight: 600;
   text-transform: uppercase;
@@ -203,7 +203,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.74rem;
   font-variant-numeric: tabular-nums;
   color: var(--white);
@@ -229,7 +229,7 @@
 }
 
 .cf-form-title {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-weight: 600;
   font-size: 0.88rem;
   letter-spacing: 0.06em;
@@ -248,7 +248,7 @@
 }
 
 .cf-mode-btn {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   padding: 6px 8px;
   border-radius: 4px;
@@ -268,7 +268,7 @@
 }
 
 .cf-form-helper {
-  font-family: 'Barlow', sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.74rem;
   color: var(--muted);
   margin-top: -6px;
@@ -281,7 +281,7 @@
 }
 
 .cf-form-field label {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -291,7 +291,7 @@
 .cf-input-text,
 .cf-input-num,
 .cf-select {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.85rem;
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid var(--border);
@@ -333,7 +333,7 @@
 }
 
 .cf-macro-col label {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -360,7 +360,7 @@
   background: transparent;
   border: none;
   color: var(--muted);
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.58rem;
   padding: 3px 0;
   text-align: center;
@@ -387,7 +387,7 @@
 }
 
 .cf-range-label {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.55rem;
   color: var(--muted);
   text-align: center;
@@ -420,7 +420,7 @@
 }
 
 .cf-range-sep {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   color: var(--dim);
 }
@@ -429,7 +429,7 @@
   background: var(--status-error-bg);
   border: 1px solid var(--status-error-border);
   color: var(--status-error);
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.70rem;
   padding: 6px 8px;
   border-radius: 4px;
@@ -456,7 +456,7 @@
 
 /* ── Result Card Modifications ── */
 .result-group-header {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.60rem;
   font-weight: 600;
   letter-spacing: 1px;
@@ -484,7 +484,7 @@
 }
 
 .custom-badge {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.58rem;
   font-weight: 500;
   letter-spacing: 0.05em;
@@ -510,7 +510,7 @@
 }
 
 .plan-adjustment-title {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.85rem;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -519,14 +519,14 @@
 }
 
 .plan-adjustment-body {
-  font-family: 'Barlow', sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.82rem;
   line-height: 1.35;
   color: var(--silver);
 }
 
 .plan-adjustment-note {
-  font-family: 'Barlow', sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.74rem;
   color: var(--muted);
 }
@@ -586,7 +586,7 @@
   border-radius: 0 !important;
   padding: 0 0 0 2px !important;
   margin: 0 !important;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.72rem;
   color: var(--muted, #6c7885);
   user-select: all;
@@ -610,7 +610,7 @@
 .result-ingredient-id,
 .consumption-food-id {
   display: inline-block;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   color: var(--muted, #6c7885);
   margin-left: 6px;
@@ -643,7 +643,7 @@
 }
 
 .measured-food-inputs label {
-  font-family: 'Barlow', sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.8rem;
   font-weight: 500;
   color: var(--silver, #b0b8c0);
@@ -651,7 +651,7 @@
 
 .measured-food-inputs input[type="text"],
 .measured-food-inputs input[type="number"] {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.88rem;
   padding: 7px 10px;
   background: rgba(0, 0, 0, 0.25);
@@ -680,7 +680,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.82rem;
   color: var(--silver, #d1d1d6);
   background: rgba(255, 255, 255, 0.04);
@@ -693,7 +693,7 @@
 
 .amount-unit-row select.unit-select {
   width: 72px;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.85rem;
   background: rgba(0, 0, 0, 0.25);
   border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
@@ -726,14 +726,14 @@
 }
 
 .preview-found-title {
-  font-family: 'Barlow', sans-serif;
+  font-family: var(--font-sans);
   font-weight: 600;
   font-size: 0.95rem;
   color: var(--white, #f0f4f8);
 }
 
 .preview-serving-info {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.72rem;
   color: var(--silver, #b0b8c0);
 }
@@ -743,7 +743,7 @@
   flex-wrap: wrap;
   gap: 6px 12px;
   align-items: center;
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.76rem;
   font-variant-numeric: tabular-nums;
   color: var(--white);
@@ -771,7 +771,7 @@
   border: 1px solid var(--status-error-border);
   border-radius: 6px;
   padding: 8px 12px;
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.82rem;
   color: var(--status-error);
   animation: fadeIn 0.15s ease;

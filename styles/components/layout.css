@@ -7,7 +7,7 @@
 html, body {
   background-color: var(--bg);
   color: var(--white);
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-weight: 400;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
@@ -100,7 +100,7 @@ header {
 }
 
 .logo {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-weight: 700;
   font-size: 1.2rem;
   letter-spacing: 0.08em;
@@ -114,7 +114,7 @@ header {
 }
 
 .subtitle {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.6rem;
   color: var(--dim);
   letter-spacing: 1.5px;
@@ -150,7 +150,7 @@ main {
   border: 1px solid transparent;
   border-radius: 8px;
   color: var(--dim);
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.82rem;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -210,7 +210,7 @@ main {
 }
 
 .utility-label {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.6rem;
   letter-spacing: 1.5px;
   text-transform: uppercase;
@@ -224,7 +224,7 @@ main {
 }
 
 .section-header {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-weight: 600;
   font-size: 0.78rem;
   letter-spacing: 0.08em;
@@ -445,7 +445,7 @@ main {
 
 /* ── Bottom hint ── */
 .log-hint {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.55rem;
   color: var(--dim);
   letter-spacing: 0.06em;
@@ -456,7 +456,7 @@ main {
 
 /* ── Shared Mathematical Notation & Responsive Tables ── */
 .math-expr {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
   line-height: 1.5;

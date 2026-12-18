@@ -8,7 +8,7 @@
 }
 
 .results-reminder {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.60rem;
   font-weight: 400;
   color: var(--dim);
@@ -39,7 +39,7 @@
 }
 
 .eaten-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.58rem;
   font-weight: 500;
   letter-spacing: 0.8px;
@@ -52,7 +52,7 @@
 }
 
 .partial-badge {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.58rem;
   font-weight: 500;
   letter-spacing: 0.05em;
@@ -110,7 +110,7 @@
 }
 
 .result-meal-name {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-weight: 600;
   font-size: 0.96rem;
   letter-spacing: 0.05em;
@@ -119,7 +119,7 @@
 }
 
 .result-meal-pct {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.74rem;
   font-weight: 500;
   color: var(--silver);
@@ -138,7 +138,7 @@
 }
 
 .result-cal-actual {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-weight: 600;
   font-size: 1.28rem;
   letter-spacing: 0.01em;
@@ -148,7 +148,7 @@
 }
 
 .result-cal-target {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.8rem;
   font-weight: 500;
   color: var(--dim);
@@ -203,14 +203,14 @@
 }
 
 .result-ingredient-name {
-  font-family: 'Barlow', sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.92rem;
   color: var(--silver);
   font-weight: 500;
 }
 
 .result-planned-sub {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   color: var(--dim);
   letter-spacing: 0.3px;
@@ -230,7 +230,7 @@
 }
 
 .result-ingredient-qty {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.82rem;
   font-weight: 500;
   color: var(--silver);
@@ -239,7 +239,7 @@
 }
 
 .actual-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.58rem;
   font-weight: 500;
   letter-spacing: 0.6px;
@@ -253,7 +253,7 @@
 .result-servings {
   color: var(--dim);
   font-size: 0.70rem;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-weight: 400;
 }
 
@@ -268,7 +268,7 @@
 }
 
 .result-macro-item {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   display: flex;
   align-items: baseline;
   gap: 4px;
@@ -311,7 +311,7 @@
 }
 
 .result-micro-item {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   display: flex;
   align-items: baseline;
   gap: 4px;
@@ -344,7 +344,7 @@
 
 .result-no-items {
   color: var(--dim);
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   padding: 4px 0;
 }
@@ -358,14 +358,14 @@
   border-radius: 12px;
   padding: 14px 16px;
   margin-bottom: 10px;
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   box-shadow:
     0 8px 32px rgba(0, 0, 0, 0.35),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .summary-title {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-weight: 700;
   font-size: 0.92rem;
   letter-spacing: 0.04em;
@@ -384,7 +384,7 @@
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 
@@ -506,6 +506,36 @@
   font-variant-numeric: tabular-nums;
 }
 
+.summary-macro-diffs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 6px;
+}
+
+.summary-dev-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.summary-dev-lbl {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.summary-dev-val {
+  font-size: 0.76rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
 .summary-micros-section {
   margin-top: 10px;
   padding-top: 10px;
@@ -533,6 +563,33 @@
   align-items: baseline;
   flex-wrap: wrap;
   gap: 6px 12px;
+}
+
+.summary-micro-row-targeted {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.summary-micro-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.summary-micro-target {
+  font-size: 0.74rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-micro-eval {
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .summary-micro-name {
@@ -573,9 +630,13 @@
   color: var(--silver);
 }
 
+.deviation-unavailable {
+  color: var(--muted);
+}
+
 /* ── Approximate notice ── */
 .approx-notice {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.76rem;
   color: var(--silver);
   text-align: center;
@@ -648,7 +709,7 @@
 }
 
 .modal-meal-tag {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   font-weight: 600;
   letter-spacing: 1px;
@@ -657,7 +718,7 @@
 }
 
 .modal-ingredient-name {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-weight: 600;
   font-size: 1.1rem;
   letter-spacing: 0.03em;
@@ -693,7 +754,7 @@
 }
 
 .modal-section-label {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   font-weight: 600;
   letter-spacing: 1px;
@@ -702,7 +763,7 @@
 }
 
 .modal-planned-value {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 1rem;
   font-weight: 500;
   color: var(--silver);
@@ -724,7 +785,7 @@
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 8px;
   padding: 10px 42px 10px 12px;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 1.15rem;
   font-weight: 600;
   color: var(--white);
@@ -741,14 +802,14 @@
 .modal-unit-label {
   position: absolute;
   right: 12px;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.85rem;
   color: var(--dim);
   pointer-events: none;
 }
 
 .modal-input-hint {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.62rem;
   color: var(--dim);
   line-height: 1.3;
@@ -795,7 +856,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 10px;
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   font-size: 0.72rem;
   font-weight: 500;
@@ -841,7 +902,7 @@
 
 /* ── WEIGHT TAB STYLES ── */
 .weight-today-date {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   color: var(--dim);
 }
@@ -874,7 +935,7 @@
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 8px;
   padding: 8px 38px 8px 14px;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 1.25rem;
   font-weight: 600;
   color: var(--white);
@@ -891,7 +952,7 @@
 .weight-unit-label {
   position: absolute;
   right: 14px;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.85rem;
   color: var(--dim);
   pointer-events: none;
@@ -902,7 +963,7 @@
   min-width: 100px;
   height: 44px;
   padding: 0 18px;
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.88rem;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -930,7 +991,7 @@
 }
 
 .weight-status-hint {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   color: var(--dim);
 }
@@ -949,7 +1010,7 @@
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: 8px;
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
 }
 
 .stat-card {
@@ -965,7 +1026,7 @@
 }
 
 .stat-label {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.72rem;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -974,7 +1035,7 @@
 }
 
 .stat-value {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 1.2rem;
   font-weight: 600;
   color: var(--white);
@@ -1025,7 +1086,7 @@
 }
 
 .hac-title {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.72rem;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -1034,7 +1095,7 @@
 }
 
 .hac-meta-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.72rem;
   color: var(--white);
   background: rgba(255, 255, 255, 0.06);
@@ -1056,7 +1117,7 @@
 .hac-table-header {
   display: grid;
   grid-template-columns: 1.1fr 1.2fr 1.2fr;
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.66rem;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -1082,7 +1143,7 @@
 }
 
 .hac-horizon-name {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.82rem;
   font-weight: 600;
   color: var(--white);
@@ -1090,7 +1151,7 @@
 }
 
 .hac-lag-tag {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   color: var(--dim);
   background: rgba(255, 255, 255, 0.04);
@@ -1105,7 +1166,7 @@
 }
 
 .hac-col-se {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.85rem;
   font-weight: 600;
   color: var(--white);
@@ -1113,7 +1174,7 @@
 }
 
 .hac-col-ci {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.82rem;
   font-weight: 600;
   color: var(--white);
@@ -1135,7 +1196,7 @@
 }
 
 .hac-empty-title {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.74rem;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -1156,7 +1217,7 @@
 }
 
 .hac-diagnostic-tag {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.62rem;
   font-weight: 600;
   color: rgba(255, 255, 255, 0.7);
@@ -1169,7 +1230,7 @@
 }
 
 .hac-meta-badge {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.64rem;
   font-weight: 500;
   color: var(--dim);
@@ -1213,7 +1274,7 @@
 }
 
 .hac-horizon-badge {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.58rem;
   font-weight: 600;
   color: #fff;
@@ -1231,7 +1292,7 @@
 }
 
 .hac-horizon-title {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.82rem;
   font-weight: 600;
   color: var(--white);
@@ -1240,7 +1301,7 @@
 }
 
 .hac-horizon-slope {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 1.12rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -1271,14 +1332,14 @@
 }
 
 .subitem-label {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.72rem;
   font-weight: 500;
   color: var(--muted);
 }
 
 .subitem-val {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.78rem;
   font-weight: 600;
   color: var(--white);
@@ -1294,7 +1355,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
 }
 
 .weight-conclusion-label {
@@ -1338,7 +1399,7 @@
   justify-content: space-between;
   align-items: baseline;
   gap: 4px 10px;
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1354,7 +1415,7 @@
 }
 
 .hac-rate-status {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.72rem;
   font-weight: 600;
   padding: 2px 7px;
@@ -1376,7 +1437,7 @@
 }
 
 .hac-rate-meta {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.78rem;
   color: var(--muted);
 }
@@ -1384,7 +1445,7 @@
 .hac-details-section {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   padding-top: 8px;
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
 }
 
 .hac-details-toggle {
@@ -1438,7 +1499,7 @@
 }
 
 .hac-footnote {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.76rem;
   line-height: 1.4;
   color: var(--muted);
@@ -1454,7 +1515,7 @@
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(255, 255, 255, 0.07);
   border-radius: 8px;
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1473,7 +1534,7 @@
   flex-direction: column;
   gap: 8px;
   margin-top: 8px;
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
 }
 
 .weight-desc-grid {
@@ -1559,7 +1620,7 @@
 }
 
 .weight-weekly-table {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1579,7 +1640,7 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
 }
 
 .weight-goal-input-row {
@@ -1589,16 +1650,49 @@
   gap: 8px;
 }
 
+.weight-goal-input-row .weight-input-wrap {
+  flex: 0 1 160px;
+  min-width: 144px;
+}
+
+.weight-goal-input-row .daily-weight-input {
+  min-width: 0;
+  padding-right: 42px;
+}
+
 .weight-goal-input-row .btn {
   width: auto;
-  flex: 1 1 110px;
+  flex: 0 0 auto;
 }
 
 .weight-goal-input-label {
   font-size: 0.78rem;
   font-weight: 600;
   color: var(--silver);
+  margin-bottom: 0;
   margin-right: auto;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+@media (max-width: 540px) {
+  .weight-goal-input-label {
+    flex: 1 0 100%;
+    margin-right: 0;
+  }
+
+  .weight-goal-input-row .weight-input-wrap {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+
+  .weight-goal-input-row .btn {
+    flex: 1 1 0;
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
 }
 
 .weight-goal-error {
@@ -1761,7 +1855,7 @@
 }
 
 .hac-sensitivity-title {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.68rem;
   font-weight: 600;
   letter-spacing: 0.5px;
@@ -1781,7 +1875,7 @@
 }
 
 .hac-sens-table th {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.64rem;
   font-weight: 600;
   color: var(--muted);
@@ -1801,7 +1895,7 @@
 .sens-th-horizon,
 .sens-td-horizon {
   text-align: left;
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.72rem;
   font-weight: 500;
   color: var(--silver);
@@ -1810,7 +1904,7 @@
 .sens-th-num,
 .sens-td-num {
   text-align: right;
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.74rem;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -1818,7 +1912,7 @@
 }
 
 .hac-influential-note {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.70rem;
   color: var(--dim);
   line-height: 1.35;
@@ -1848,7 +1942,7 @@
 
 .heuristic-tag {
   color: var(--muted);
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -1856,7 +1950,7 @@
 }
 
 .heuristic-val {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-weight: 600;
   color: var(--white);
 }
@@ -1880,7 +1974,7 @@
   background: transparent;
   border: none;
   color: var(--muted);
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.62rem;
   font-weight: 500;
   padding: 3px 7px;
@@ -1925,7 +2019,7 @@
 }
 
 .nutrition-hero-label {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.70rem;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -1934,7 +2028,7 @@
 }
 
 .nutrition-days-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   color: var(--silver);
 }
@@ -1953,7 +2047,7 @@
 }
 
 .nutrition-hero-val {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 1.85rem;
   font-weight: 600;
   color: var(--white);
@@ -1969,7 +2063,7 @@
 }
 
 .target-diff-pill {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   padding: 3px 8px;
   border-radius: 4px;
@@ -2013,7 +2107,7 @@
 }
 
 .macro-split-incomplete {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   color: var(--dim);
   font-style: italic;
@@ -2038,14 +2132,14 @@
 }
 
 .macro-sub-meta {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.70rem;
   color: var(--silver);
   font-variant-numeric: tabular-nums;
 }
 
 .macro-sub-pct {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   color: var(--dim);
   font-variant-numeric: tabular-nums;
@@ -2073,7 +2167,7 @@
 }
 
 .stat-sd-tag {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.70rem;
   color: var(--silver);
   background: rgba(255, 255, 255, 0.05);
@@ -2097,7 +2191,7 @@
 }
 
 .substat-label {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.64rem;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -2106,7 +2200,7 @@
 }
 
 .substat-val {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.76rem;
   color: var(--silver);
   font-variant-numeric: tabular-nums;
@@ -2119,7 +2213,7 @@
 }
 
 .macro-sd-tag {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.62rem;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -2138,7 +2232,7 @@
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
 }
 
@@ -2174,7 +2268,7 @@
 }
 
 .nutrition-breakdown-title {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.70rem;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -2237,7 +2331,7 @@
 
 /* ── LONGITUDINAL HISTORY TABLE ── */
 .history-count-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.62rem;
   color: var(--dim);
 }
@@ -2256,7 +2350,7 @@
 .history-table {
   width: 100%;
   border-collapse: collapse;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.74rem;
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -2304,7 +2398,7 @@
 .history-empty {
   padding: 24px 16px;
   text-align: center;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.75rem;
   color: var(--dim);
 }
@@ -2318,7 +2412,7 @@
 }
 
 .solver-debug-toggle-btn {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.6rem;
   font-weight: 600;
   letter-spacing: 1px;
@@ -2341,7 +2435,7 @@
   width: 100%;
   box-sizing: border-box;
   text-align: left;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   line-height: 1.5;
   color: var(--muted);
@@ -2363,7 +2457,7 @@
 
 /* ── Snapshot Inline Hint (error / warn) ── */
 .snapshot-inline-hint {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   line-height: 1.4;
   padding: 6px 10px;
@@ -2428,7 +2522,7 @@
 }
 
 .late-snapshot-label {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.74rem;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -2437,7 +2531,7 @@
 }
 
 .late-snapshot-date-input {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.76rem;
   color: var(--white);
   background: rgba(0, 0, 0, 0.35);
@@ -2448,7 +2542,7 @@
 }
 
 .late-snapshot-warning {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   line-height: 1.4;
   color: var(--status-warning);
@@ -2462,14 +2556,14 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.76rem;
   color: var(--silver);
   cursor: pointer;
 }
 
 .late-snapshot-error {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   color: var(--status-error);
   background: var(--status-error-bg);

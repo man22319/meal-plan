@@ -19,6 +19,11 @@ import {
   evaluateMetric,
   appraiseIngredient
 } from '../src/core/appraiser.js';
+import {
+  normalizePhysicalUnit,
+  parseDensityGPerMl,
+  convertQuantityToGrams
+} from '../src/core/units.js';
 import { state } from '../src/core/state.js';
 import { Validation } from '../src/core/validation.js';
 import { Persistence, ImportExport } from '../src/io/persistence.js';
@@ -198,7 +203,7 @@ export function runAppraiserTestSuite() {
     assert.ok(fdZero.score < 0.25);
   });
 
-  test('CE calculates g / 100 kcal for mass units and returns inapplicable N/A for volume units (mL)', () => {
+  test('CE calculates g / 100 kcal for mass units and returns inapplicable N/A for volume units without density', () => {
     const solid = { name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fat: 0 };
     const liquid = { name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fat: 8 };
     const ceSolid = appraiseIngredient(solid).intrinsic.find(m => m.abbr === 'CE');
@@ -207,6 +212,167 @@ export function runAppraiserTestSuite() {
     assert.ok(Math.abs(ceSolid.rawValue - (103 / 180) * 100) < 1e-9);
     assert.strictEqual(ceLiquid.displayScore, 'N/A');
     assert.strictEqual(ceLiquid.naStatus, 'inapplicable');
+    assert.ok(ceLiquid.naReason.includes('density'));
+  });
+
+  test('Centralized unit conversion supports g, kg, mg, mL, L without assuming 1 mL = 1 g', () => {
+    assert.strictEqual(normalizePhysicalUnit('g').canonical, 'g');
+    assert.strictEqual(normalizePhysicalUnit('KG').canonical, 'kg');
+    assert.strictEqual(normalizePhysicalUnit('mg').canonical, 'mg');
+    assert.strictEqual(normalizePhysicalUnit('ml').canonical, 'mL');
+    assert.strictEqual(normalizePhysicalUnit('mL').canonical, 'mL');
+    assert.strictEqual(normalizePhysicalUnit('l').canonical, 'L');
+    assert.strictEqual(normalizePhysicalUnit('L').canonical, 'L');
+    assert.strictEqual(normalizePhysicalUnit('cup'), null);
+    assert.strictEqual(normalizePhysicalUnit(''), null);
+
+    assert.deepStrictEqual(parseDensityGPerMl(undefined), { status: 'missing', value: null });
+    assert.deepStrictEqual(parseDensityGPerMl(''), { status: 'missing', value: null });
+    assert.deepStrictEqual(parseDensityGPerMl(0), { status: 'invalid', value: null });
+    assert.deepStrictEqual(parseDensityGPerMl(-1.02), { status: 'invalid', value: null });
+    assert.deepStrictEqual(parseDensityGPerMl('abc'), { status: 'invalid', value: null });
+    assert.deepStrictEqual(parseDensityGPerMl(1.03), { status: 'ok', value: 1.03 });
+
+    assert.strictEqual(convertQuantityToGrams(0.5, 'kg').grams, 500);
+    assert.strictEqual(convertQuantityToGrams(2500, 'mg').grams, 2.5);
+    assert.strictEqual(convertQuantityToGrams(240, 'mL').ok, false);
+    assert.strictEqual(convertQuantityToGrams(240, 'mL').reason, 'missing_density');
+    assert.strictEqual(convertQuantityToGrams(1, 'L').reason, 'missing_density');
+    assert.ok(Math.abs(convertQuantityToGrams(1, 'L', { density: 0.92 }).grams - 920) < 1e-9);
+    assert.ok(Math.abs(convertQuantityToGrams(240, 'mL', { density: 1.03 }).grams - 247.2) < 1e-9);
+    assert.strictEqual(convertQuantityToGrams(240, 'mL', { density: -1 }).reason, 'invalid_density');
+    assert.strictEqual(convertQuantityToGrams(2, 'cup', { density: 1.0 }).reason, 'unsupported_unit');
+  });
+
+  test('CE handles mass units (g, kg, mg) and volume units (mL, L) with density, preserving original metadata', () => {
+    const oatsG = { name: 'Oats (g)', servingSize: 100, unit: 'g', calories: 380, protein: 13, carbs: 67, fat: 6.5 };
+    const oatsKg = { name: 'Oats (kg)', servingSize: 0.1, unit: 'kg', calories: 380, protein: 13, carbs: 67, fat: 6.5 };
+    const oatsMg = { name: 'Oats (mg)', servingSize: 100000, unit: 'mg', calories: 380, protein: 13, carbs: 67, fat: 6.5 };
+    const ceG = appraiseIngredient(oatsG).intrinsic.find(m => m.abbr === 'CE');
+    const ceKg = appraiseIngredient(oatsKg).intrinsic.find(m => m.abbr === 'CE');
+    const ceMg = appraiseIngredient(oatsMg).intrinsic.find(m => m.abbr === 'CE');
+
+    assert.ok(Math.abs(ceG.rawValue - (100 / 380) * 100) < 1e-9);
+    assert.ok(Math.abs(ceKg.rawValue - ceG.rawValue) < 1e-9);
+    assert.ok(Math.abs(ceMg.rawValue - ceG.rawValue) < 1e-9);
+    assert.strictEqual(ceKg.score, ceG.score);
+
+    // Volume-based ingredients with distinct densities
+    const milkMl = { name: 'Whole Milk', servingSize: 240, unit: 'mL', density: 1.03, calories: 150, protein: 8, carbs: 12, fat: 8 };
+    const milkL = { name: 'Whole Milk (L)', servingSize: 0.24, unit: 'L', density: 1.03, calories: 150, protein: 8, carbs: 12, fat: 8 };
+    const oliveOil = { name: 'Olive Oil', servingSize: 15, unit: 'mL', density: 0.92, calories: 120, protein: 0, carbs: 0, fat: 14 };
+    const honey = { name: 'Honey', servingSize: 15, unit: 'mL', density: 1.42, calories: 64, protein: 0, carbs: 17, fat: 0 };
+
+    const ceMilkMl = appraiseIngredient(milkMl).intrinsic.find(m => m.abbr === 'CE');
+    const ceMilkL = appraiseIngredient(milkL).intrinsic.find(m => m.abbr === 'CE');
+    const ceOil = appraiseIngredient(oliveOil).intrinsic.find(m => m.abbr === 'CE');
+    const ceHoney = appraiseIngredient(honey).intrinsic.find(m => m.abbr === 'CE');
+
+    assert.ok(Math.abs(ceMilkMl.rawValue - ((240 * 1.03) / 150) * 100) < 1e-9);
+    assert.ok(Math.abs(ceMilkL.rawValue - ceMilkMl.rawValue) < 1e-9);
+    assert.ok(Math.abs(ceOil.rawValue - ((15 * 0.92) / 120) * 100) < 1e-9);
+    assert.ok(Math.abs(ceHoney.rawValue - ((15 * 1.42) / 64) * 100) < 1e-9);
+    assert.ok(ceMilkMl.rawDisplay.includes('247.2 g from 240.0 mL × 1.03 g/mL ÷ 150 kcal'));
+    assert.strictEqual(ceMilkMl.unit, 'g / 100 kcal');
+
+    // Different densities with identical volume and calories yield distinct CE values
+    const sameVolA = { name: 'Fluid A', servingSize: 100, unit: 'mL', density: 0.85, calories: 100 };
+    const sameVolB = { name: 'Fluid B', servingSize: 100, unit: 'mL', density: 1.25, calories: 100 };
+    const ceA = appraiseIngredient(sameVolA).intrinsic.find(m => m.abbr === 'CE');
+    const ceB = appraiseIngredient(sameVolB).intrinsic.find(m => m.abbr === 'CE');
+    assert.ok(Math.abs(ceA.rawValue - 85) < 1e-9);
+    assert.ok(Math.abs(ceB.rawValue - 125) < 1e-9);
+    assert.ok(ceB.score > ceA.score);
+
+    // Original metadata is preserved unchanged
+    assert.strictEqual(milkMl.unit, 'mL');
+    assert.strictEqual(milkMl.servingSize, 240);
+    assert.strictEqual(milkL.unit, 'L');
+    assert.strictEqual(milkL.servingSize, 0.24);
+  });
+
+  test('CE handles custom food volume metadata and edge cases consistently', () => {
+    const customWithDensity = { name: 'Smoothie', amount: 300, unit: 'mL', density: 1.05, calories: 210, protein: 12, carbs: 35, fat: 3 };
+    const customWithoutDensity = { name: 'Broth', amount: 240, unit: 'mL', calories: 15, protein: 1, carbs: 2, fat: 0 };
+    const ceCustomOk = appraiseIngredient(customWithDensity).intrinsic.find(m => m.abbr === 'CE');
+    const ceCustomNoDens = appraiseIngredient(customWithoutDensity).intrinsic.find(m => m.abbr === 'CE');
+    assert.ok(Math.abs(ceCustomOk.rawValue - ((300 * 1.05) / 210) * 100) < 1e-9);
+    assert.strictEqual(ceCustomNoDens.displayScore, 'N/A');
+    assert.strictEqual(ceCustomNoDens.naStatus, 'inapplicable');
+
+    // Missing calories with valid volume + density
+    const noCal = appraiseIngredient({ name: 'No Cal', servingSize: 240, unit: 'mL', density: 1.03 }).intrinsic.find(m => m.abbr === 'CE');
+    assert.strictEqual(noCal.displayScore, 'N/A');
+    assert.strictEqual(noCal.naStatus, 'missing');
+
+    // Zero calories with valid volume + density
+    const zeroCal = appraiseIngredient({ name: 'Water', servingSize: 240, unit: 'mL', density: 1.0, calories: 0 }).intrinsic.find(m => m.abbr === 'CE');
+    assert.strictEqual(zeroCal.displayScore, 'N/A');
+    assert.strictEqual(zeroCal.naStatus, 'inapplicable');
+
+    // Zero quantity
+    const zeroQty = appraiseIngredient({ name: 'Empty', servingSize: 0, unit: 'mL', density: 1.03, calories: 100 }).intrinsic.find(m => m.abbr === 'CE');
+    assert.strictEqual(zeroQty.displayScore, 'N/A');
+    assert.strictEqual(zeroQty.naStatus, 'missing');
+
+    // Missing serving quantity
+    const missingQty = appraiseIngredient({ name: 'Missing Qty', unit: 'mL', density: 1.03, calories: 100 }).intrinsic.find(m => m.abbr === 'CE');
+    assert.strictEqual(missingQty.displayScore, 'N/A');
+    assert.strictEqual(missingQty.naStatus, 'missing');
+
+    // Missing / invalid unit metadata
+    const missingUnit = appraiseIngredient({ name: 'No Unit', servingSize: 100, unit: '', calories: 100 }).intrinsic.find(m => m.abbr === 'CE');
+    assert.strictEqual(missingUnit.displayScore, 'N/A');
+    assert.strictEqual(missingUnit.naStatus, 'inapplicable');
+
+    // Invalid density
+    const badDensity = appraiseIngredient({ name: 'Bad Density', servingSize: 240, unit: 'mL', density: 0, calories: 150 }).intrinsic.find(m => m.abbr === 'CE');
+    assert.strictEqual(badDensity.displayScore, 'N/A');
+    assert.strictEqual(badDensity.naStatus, 'missing');
+
+    // Unsupported unit
+    const cupUnit = appraiseIngredient({ name: 'Cup Food', servingSize: 1, unit: 'cup', density: 1.0, calories: 150 }).intrinsic.find(m => m.abbr === 'CE');
+    assert.strictEqual(cupUnit.displayScore, 'N/A');
+    assert.strictEqual(cupUnit.naStatus, 'inapplicable');
+
+    // Mixed mass-based and volume-based ingredients evaluated together
+    const meal = [
+      { name: 'Oats', servingSize: 40, unit: 'g', calories: 150, protein: 5, carbs: 27, fat: 3 },
+      { name: 'Whole Milk', servingSize: 240, unit: 'mL', density: 1.03, calories: 150, protein: 8, carbs: 12, fat: 8 },
+      { name: 'Vanilla Syrup', servingSize: 15, unit: 'mL', calories: 50, protein: 0, carbs: 13, fat: 0 }
+    ];
+    const ces = meal.map(item => appraiseIngredient(item).intrinsic.find(m => m.abbr === 'CE'));
+    assert.ok(Math.abs(ces[0].rawValue - (40 / 150) * 100) < 1e-9);
+    assert.ok(Math.abs(ces[1].rawValue - ((240 * 1.03) / 150) * 100) < 1e-9);
+    assert.strictEqual(ces[2].displayScore, 'N/A');
+    assert.strictEqual(ces[2].naStatus, 'inapplicable');
+  });
+
+  test('Persistence and validation handle optional ingredient density safely', () => {
+    const valid = {
+      ingredients: [
+        { name: 'Milk', servingSize: 240, unit: 'mL', density: 1.03, calories: 150, protein: 8, carbs: 12, fat: 8 }
+      ]
+    };
+    assert.strictEqual(ImportExport._validate(valid).length, 0);
+
+    const invalid = {
+      ingredients: [
+        { name: 'Milk', servingSize: 240, unit: 'mL', density: -0.5, calories: 150, protein: 8, carbs: 12, fat: 8 }
+      ]
+    };
+    assert.ok(ImportExport._validate(invalid).length > 0);
+
+    state.ingredients = [
+      { id: 'DENS1', name: 'Milk', servingSize: 240, unit: 'mL', density: 1.03, calories: 150, protein: 8, carbs: 12, fat: 8 },
+      { id: 'DENS2', name: 'Oats', servingSize: 40, unit: 'g', calories: 150, protein: 5, carbs: 27, fat: 3 }
+    ];
+    assert.strictEqual(Validation.validateIngredients().length, 0);
+    Persistence.save();
+    state.ingredients = [];
+    Persistence.load();
+    assert.strictEqual(state.ingredients[0].density, 1.03);
+    assert.strictEqual(state.ingredients[1].density, undefined);
   });
 
   // ── 3. Canonical Metrics, Directions & No Aggregate Score ──

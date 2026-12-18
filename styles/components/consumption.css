@@ -36,7 +36,7 @@
 }
 
 .consumption-title {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.96rem;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -56,7 +56,7 @@
 }
 
 .btn-clear-ate {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   font-weight: 500;
   letter-spacing: 0.05em;
@@ -85,7 +85,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
 }
 
 .remaining-hero-header {
@@ -104,7 +104,7 @@
 }
 
 .remaining-hero-title {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.9rem;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -183,7 +183,7 @@
 }
 
 .remaining-macro-label {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.74rem;
   font-weight: 600;
   letter-spacing: 0.03em;
@@ -192,7 +192,7 @@
 }
 
 .remaining-macro-val {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 1.04rem;
   font-weight: 600;
   color: var(--white);
@@ -277,7 +277,7 @@
 
 .consumption-table th {
   text-align: left;
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-weight: 600;
   font-size: 0.7rem;
   letter-spacing: 0.06em;
@@ -311,7 +311,7 @@
 }
 
 .consumption-food-name {
-  font-family: 'Barlow', sans-serif;
+  font-family: var(--font-sans);
   font-weight: 500;
   font-size: 0.88rem;
   color: var(--white);
@@ -328,14 +328,14 @@
 }
 
 .consumption-food-id {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.66rem;
   color: var(--muted);
   white-space: nowrap;
 }
 
 .unplanned-tag {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.60rem;
   color: var(--red-text);
   background: var(--red);
@@ -345,7 +345,7 @@
 }
 
 .col-planned {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.84rem;
   color: var(--silver);
   white-space: nowrap;
@@ -370,7 +370,7 @@ input[type="number"].ate-so-far-input {
   border: 1px solid var(--border);
   border-radius: 6px;
   color: var(--white);
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.85rem;
   font-variant-numeric: tabular-nums;
   outline: none;
@@ -394,14 +394,14 @@ input[type="number"].ate-so-far-input:focus {
 }
 
 .ate-input-unit {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.72rem;
   color: var(--muted);
   min-width: 22px;
 }
 
 .btn-apply-eaten {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.66rem;
   font-weight: 500;
   letter-spacing: 0.04em;
@@ -427,7 +427,7 @@ input[type="number"].ate-so-far-input:focus {
 }
 
 .col-remaining {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.88rem;
   font-weight: 600;
   color: var(--white);
@@ -441,7 +441,7 @@ input[type="number"].ate-so-far-input:focus {
 
 /* ── COPY MEAL BUTTON IN RESULT CARD HEADER ── */
 .btn-copy-meal {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   font-weight: 500;
   letter-spacing: 0.05em;

@@ -19,6 +19,7 @@
 //   - All thresholds are descriptive comparison heuristics, not clinical standards.
 
 import { mathFrac, mathSymbol } from './mathRender.js';
+import { convertQuantityToGrams } from './units.js';
 
 /**
  * Parses a nutritional value strictly without turning missing/blank values into 0.
@@ -382,12 +383,14 @@ export function resolveServingMultiplier(ingredient, options = {}) {
   return { valid: true, multiplier: 1 };
 }
 
-function convertToGrams(value, unit) {
-  const normalized = typeof unit === 'string' ? unit.trim().toLowerCase() : '';
-  if (normalized === 'g') return { ok: true, grams: value };
-  if (normalized === 'kg') return { ok: true, grams: value * 1000 };
-  if (normalized === 'mg') return { ok: true, grams: value * 0.001 };
-  return { ok: false, rawUnit: typeof unit === 'string' ? unit.trim() : '' };
+function resolveReferenceQuantity(ing) {
+  if (ing?.servingSize !== undefined && ing?.servingSize !== null) {
+    return parseNutrientValue(ing.servingSize, { requirePositive: true });
+  }
+  if (ing?.amount !== undefined && ing?.amount !== null) {
+    return parseNutrientValue(ing.amount, { requirePositive: true });
+  }
+  return null;
 }
 
 function evaluatePer100Kcal(ing, fieldKey, fieldLabel, unit, decimals) {
@@ -552,23 +555,41 @@ export const APPRAISAL_METRICS = Object.freeze([
     rawFormula: 'x = (mass_g ÷ calories) × 100',
     rawFormulaHtml: `<span class="math-expr"><var>x</var> = ${mathFrac('mass<sub>g</sub>', 'calories')} × 100</span>`,
     legendDescription: 'Grams of food per 100 kcal',
-    explanation: 'Measures physical food mass in grams per 100 kcal (higher score = more grams of food per 100 kcal). Requires mass units (g).',
+    explanation: 'Measures physical food mass in grams per 100 kcal (higher score = more grams of food per 100 kcal). Requires mass units (g, kg, mg), or volume units (mL, L) with known density (g/mL).',
     evaluate(ing) {
       const calories = parseNutrientValue(ing?.calories);
-      const servingSize = parseNutrientValue(ing?.servingSize, { requirePositive: true });
+      const servingQty = resolveReferenceQuantity(ing);
       const rawUnit = typeof ing?.unit === 'string' ? ing.unit.trim() : '';
 
-      if (servingSize === null) {
+      if (servingQty === null) {
         return { status: 'na', naStatus: 'missing', rawValue: null, rawDisplay: 'N/A', naReason: 'Missing or non-positive ingredient mass/serving size.' };
       }
-      const massConv = convertToGrams(servingSize, rawUnit);
+      const massConv = convertQuantityToGrams(servingQty, rawUnit, { density: ing?.density });
       if (!massConv.ok) {
+        if (massConv.reason === 'missing_density') {
+          return {
+            status: 'na',
+            naStatus: 'inapplicable',
+            rawValue: null,
+            rawDisplay: 'N/A',
+            naReason: `Inapplicable: volume unit ("${massConv.rawUnit}") requires ingredient density (g/mL) to compute mass-based Caloric Efficiency (g / 100 kcal).`
+          };
+        }
+        if (massConv.reason === 'invalid_density') {
+          return {
+            status: 'na',
+            naStatus: 'missing',
+            rawValue: null,
+            rawDisplay: 'N/A',
+            naReason: `Invalid ingredient density for volume unit ("${massConv.rawUnit}"); density must be a positive number (g/mL).`
+          };
+        }
         return {
           status: 'na',
           naStatus: 'inapplicable',
           rawValue: null,
           rawDisplay: 'N/A',
-          naReason: `Inapplicable: requires mass unit (g); found "${massConv.rawUnit || 'none'}".`
+          naReason: `Inapplicable: requires mass unit (g, kg, mg) or volume unit (mL, L) with density; found "${massConv.rawUnit || 'none'}".`
         };
       }
       if (calories === null) {
@@ -578,10 +599,13 @@ export const APPRAISAL_METRICS = Object.freeze([
         return { status: 'na', naStatus: 'inapplicable', rawValue: null, rawDisplay: 'N/A', naReason: 'Inapplicable for 0 kcal ingredients (per-100-kcal denominator is 0).' };
       }
       const x = (massConv.grams / calories) * 100;
+      const rawDisplay = massConv.usedDensity
+        ? `${formatNumber(x, 1)} g / 100 kcal (${formatNumber(massConv.grams, 1)} g from ${formatNumber(massConv.volumeMl, 1)} mL × ${massConv.density} g/mL ÷ ${formatNumber(calories, 0)} kcal)`
+        : `${formatNumber(x, 1)} g / 100 kcal (${formatNumber(massConv.grams, 1)} g ÷ ${formatNumber(calories, 0)} kcal)`;
       return {
         status: 'ok',
         rawValue: x,
-        rawDisplay: `${formatNumber(x, 1)} g / 100 kcal (${formatNumber(massConv.grams, 1)} g ÷ ${formatNumber(calories, 0)} kcal)`
+        rawDisplay
       };
     }
   },

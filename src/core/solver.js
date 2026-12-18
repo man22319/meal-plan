@@ -22,10 +22,13 @@ import {
 import { distributeConsolidatedEaten } from './consumption.js';
 import { resolveServingSize, syncPartialServings } from './units.js';
 import {
+  ALL_NUTRIENTS,
   ADDITIONAL_NUTRIENTS,
+  PRIMARY_MACROS,
   parseOptionalNutrient,
   scaleNutrientByServings,
-  aggregateNutrientFields
+  aggregateNutrientFields,
+  evaluateAllNutrientTargets
 } from './nutrients.js';
 import {
   findIngredientForLogItem,
@@ -185,6 +188,7 @@ function findResultItem(mealId, ingId, customResult = null) {
 
 export function extractResults(raw, customState = state) {
   const targets = customState?.targets || state.targets;
+  const targetModes = customState?.targetModes || state.targetModes || {};
   const meals = customState?.meals || state.meals;
   const actuals = customState?.actuals || state.actuals || {};
   const eatenItems = customState?.eatenItems || state.eatenItems || {};
@@ -417,15 +421,7 @@ export function extractResults(raw, customState = state) {
     totals.fat += m.optimizedTotals.fat;
   });
 
-  const deviations = {};
-  ['calories', 'protein', 'carbs', 'fat'].forEach(m => {
-    const absDev = totals[m] - targets[m];
-    const pctDev = targets[m] > 0 ? (absDev / targets[m]) * 100 : 0;
-    deviations[m] = {
-      absolute: absDev,
-      percentage: pctDev
-    };
-  });
+  const deviations = evaluateAllNutrientTargets(totals, targets, { targetModes });
 
   // Custom food totals — aggregate from state for combined display
   const customFoodTotals = summarizeCustomFoodTotals(cfFoods, { meals });
@@ -433,8 +429,8 @@ export function extractResults(raw, customState = state) {
   // Combined totals: optimizer ingredients + custom food contributions (canonical, no double-counting)
   const combinedTotals = combineNutrientTotals(totals, customFoodTotals, allMealItems.length, cfFoods.length);
 
-  // Deviations against ORIGINAL targets (full picture)
-  const { combinedDeviations, approximate } = computeCombinedDeviationsAndApprox(combinedTotals, targets);
+  // Deviations against ORIGINAL targets (full picture, all 7 nutrients)
+  const { combinedDeviations, approximate } = computeCombinedDeviationsAndApprox(combinedTotals, targets, targetModes);
 
   return {
     mealResults,
@@ -448,37 +444,22 @@ export function extractResults(raw, customState = state) {
   };
 }
 
-function computeCombinedDeviationsAndApprox(combinedTotals, targets) {
-  const combinedDeviations = {};
-  let allMacrosMatch = Boolean(targets && combinedTotals);
+function computeCombinedDeviationsAndApprox(combinedTotals, targets, targetModes = null) {
+  const combinedDeviations = evaluateAllNutrientTargets(combinedTotals, targets, { targetModes });
 
-  ['calories', 'protein', 'carbs', 'fat'].forEach(m => {
-    const val = combinedTotals?.[m];
-    const tgt = targets?.[m];
-    if (typeof val !== 'number' || !Number.isFinite(val) || typeof tgt !== 'number' || !Number.isFinite(tgt)) {
-      combinedDeviations[m] = { absolute: 0, percentage: 0 };
-      if (typeof val !== 'number' || !Number.isFinite(val)) {
-        allMacrosMatch = false;
-      }
-    } else {
-      const absDev = val - tgt;
-      const pctDev = tgt > 0 ? (absDev / tgt) * 100 : 0;
-      combinedDeviations[m] = {
-        absolute: absDev,
-        percentage: pctDev
-      };
-      const tol = m === 'calories' ? 1 : 0.05;
-      if (Math.abs(absDev) >= tol) {
-        allMacrosMatch = false;
-      }
-    }
-  });
+  const configuredPrimary = PRIMARY_MACROS.filter(m => combinedDeviations[m]?.configured);
+  const allMacrosMatch = configuredPrimary.length > 0 && configuredPrimary.every(m => combinedDeviations[m]?.met === true);
+
+  const calAbs = combinedDeviations.calories?.absolute;
+  const proPct = combinedDeviations.protein?.percentage;
+  const carbPct = combinedDeviations.carbs?.percentage;
+  const fatPct = combinedDeviations.fat?.percentage;
 
   const approximate = !allMacrosMatch && (
-    Math.abs(combinedDeviations.calories.absolute) > 50 ||
-    Math.abs(combinedDeviations.protein.percentage) > 5 ||
-    Math.abs(combinedDeviations.carbs.percentage) > 5 ||
-    Math.abs(combinedDeviations.fat.percentage) > 5
+    (typeof calAbs === 'number' && Math.abs(calAbs) > 50) ||
+    (typeof proPct === 'number' && Math.abs(proPct) > 5) ||
+    (typeof carbPct === 'number' && Math.abs(carbPct) > 5) ||
+    (typeof fatPct === 'number' && Math.abs(fatPct) > 5)
   );
 
   return { combinedDeviations, approximate };
@@ -1168,7 +1149,8 @@ export function solveModel(customState = state, {
   }
 
   const extractT0 = captureTelemetry ? nowMs() : 0;
-  const result = extractResults(raw, { targets, meals, ingredients, actuals, eatenItems, customFoods });
+  const targetModes = customState?.targetModes || state.targetModes || {};
+  const result = extractResults(raw, { targets, targetModes, meals, ingredients, actuals, eatenItems, customFoods });
   const extractMs = captureTelemetry ? (nowMs() - extractT0) : 0;
 
   if (captureTelemetry) {
@@ -1205,6 +1187,25 @@ function shallowEqualFields(a, b) {
   const keysB = Object.keys(b);
   if (keysA.length !== keysB.length) return false;
   return keysA.every(k => a[k] === b[k]);
+}
+
+function deviationsEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  return ALL_NUTRIENTS.every(k => {
+    const ea = a[k];
+    const eb = b[k];
+    if (!ea || !eb || typeof ea !== 'object' || typeof eb !== 'object') return ea === eb;
+    return (
+      ea.state === eb.state &&
+      ea.mode === eb.mode &&
+      ea.status === eb.status &&
+      ea.met === eb.met &&
+      ea.target === eb.target &&
+      ea.absolute === eb.absolute &&
+      ea.percentage === eb.percentage
+    );
+  });
 }
 
 /**
@@ -1337,13 +1338,18 @@ export function recalculateSolverResultMicros(
   const nextCustomFoodTotals = summarizeCustomFoodTotals(cfFoods, { meals });
   const nextCombinedTotals = combineNutrientTotals(nextTotals, nextCustomFoodTotals, allMealItems.length, cfFoods.length);
   const nextDevStats = (state && state.targets)
-    ? computeCombinedDeviationsAndApprox(nextCombinedTotals, state.targets)
+    ? computeCombinedDeviationsAndApprox(nextCombinedTotals, state.targets, state.targetModes)
+    : null;
+  const nextOptDeviations = (state && state.targets)
+    ? evaluateAllNutrientTargets(nextTotals, state.targets, { targetModes: state.targetModes })
     : null;
 
   if (
     !shallowEqualFields(origTotals, nextTotals) ||
     !shallowEqualFields(resultObj.customFoodTotals, nextCustomFoodTotals) ||
     !shallowEqualFields(resultObj.combinedTotals, nextCombinedTotals) ||
+    (nextOptDeviations && !deviationsEqual(resultObj.deviations, nextOptDeviations)) ||
+    (nextDevStats && !deviationsEqual(resultObj.combinedDeviations, nextDevStats.combinedDeviations)) ||
     (nextDevStats && Boolean(resultObj.approximate) !== nextDevStats.approximate)
   ) {
     changed = true;
@@ -1360,6 +1366,7 @@ export function recalculateSolverResultMicros(
       totals: nextTotals,
       customFoodTotals: nextCustomFoodTotals,
       combinedTotals: nextCombinedTotals,
+      ...(nextOptDeviations ? { deviations: nextOptDeviations } : {}),
       ...(nextDevStats ? {
         combinedDeviations: nextDevStats.combinedDeviations,
         approximate: nextDevStats.approximate

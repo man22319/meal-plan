@@ -22,9 +22,16 @@ import {
   CONSUMPTION_KEY,
   DEFAULT_INGREDIENTS,
   DEFAULT_TARGETS,
+  DEFAULT_TARGET_MODES,
   DEFAULT_MEALS,
   DEFAULT_MAX_TOTAL_ERROR
 } from '../core/state.js';
+import {
+  PRIMARY_MACROS,
+  ALL_NUTRIENTS,
+  SUPPORTED_TARGET_MODES,
+  normalizeTargetConfig
+} from '../core/nutrients.js';
 import { isValidCustomFoodEntry, normalizeCustomFood } from '../core/customFoods.js';
 import { resolveServingSize, syncPartialServings } from '../core/units.js';
 import { recalculateIntakeHistory } from '../core/history.js';
@@ -37,6 +44,7 @@ export const Persistence = {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify({
         mealConstraints: state.mealConstraints,
         weights: state.weights,
+        targetModes: state.targetModes || { ...DEFAULT_TARGET_MODES },
         maxTotalError: (typeof state.maxTotalError === 'number' && !isNaN(state.maxTotalError) && state.maxTotalError >= 0)
           ? state.maxTotalError
           : DEFAULT_MAX_TOTAL_ERROR,
@@ -80,7 +88,13 @@ export const Persistence = {
                 : (typeof val === 'number' && Number.isFinite(val) && val >= 0 ? val : '')
             );
 
-            return {
+            const parseOptDensity = (val) => (
+              val === '' || val === null || typeof val === 'undefined'
+                ? ''
+                : (typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : '')
+            );
+
+            const normalizedIng = {
               id: ensureIngredientId(ing, parsed),
               name: ing.name.trim(),
               servingSize: (ing.servingSize === '' || typeof ing.servingSize === 'undefined') ? '' : (typeof ing.servingSize === 'number' && ing.servingSize > 0 ? ing.servingSize : 100),
@@ -98,6 +112,13 @@ export const Persistence = {
               availability: resolveAvailability(ing.availability),
               preference: resolvePreference(ing.preference)
             };
+            if (Object.prototype.hasOwnProperty.call(ing, 'density')) {
+              const parsedDensity = parseOptDensity(ing.density);
+              if (parsedDensity !== '') {
+                normalizedIng.density = parsedDensity;
+              }
+            }
+            return normalizedIng;
           }).filter(Boolean);
 
           if (validated.length > 0) {
@@ -132,16 +153,44 @@ export const Persistence = {
           } else if (typeof parsedSettings.targetWeight === 'number' && Number.isFinite(parsedSettings.targetWeight) && parsedSettings.targetWeight > 0) {
             state.targetWeight = Math.round(parsedSettings.targetWeight * 10) / 10;
           }
+          if (parsedSettings.targetModes && typeof parsedSettings.targetModes === 'object' && !Array.isArray(parsedSettings.targetModes)) {
+            const nextModes = { ...DEFAULT_TARGET_MODES };
+            ALL_NUTRIENTS.forEach(k => {
+              const m = parsedSettings.targetModes[k];
+              if ((SUPPORTED_TARGET_MODES[k] || ['exact']).includes(m)) {
+                nextModes[k] = m;
+              }
+            });
+            state.targetModes = nextModes;
+          }
         }
       }
 
       const rawTargets = localStorage.getItem(TARGETS_KEY);
       if (rawTargets) {
         const parsedTargets = JSON.parse(rawTargets);
-        if (parsedTargets && typeof parsedTargets === 'object') {
-          ['calories', 'protein', 'carbs', 'fat'].forEach(k => {
-            if (typeof parsedTargets[k] === 'number' && !isNaN(parsedTargets[k]) && parsedTargets[k] >= 0) {
-              state.targets[k] = parsedTargets[k];
+        if (parsedTargets && typeof parsedTargets === 'object' && !Array.isArray(parsedTargets)) {
+          ALL_NUTRIENTS.forEach(k => {
+            if (!Object.prototype.hasOwnProperty.call(parsedTargets, k)) {
+              if (!PRIMARY_MACROS.includes(k)) {
+                delete state.targets[k];
+              }
+              return;
+            }
+            const rawVal = parsedTargets[k];
+            if (rawVal === null || rawVal === '') {
+              state.targets[k] = null;
+              return;
+            }
+            if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal >= 0) {
+              state.targets[k] = rawVal;
+              return;
+            }
+            if (rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)) {
+              const cfg = normalizeTargetConfig(k, rawVal, state.targetModes);
+              if (cfg.configured && cfg.valid) {
+                state.targets[k] = rawVal;
+              }
             }
           });
         }
@@ -305,6 +354,7 @@ export const Persistence = {
       localStorage.removeItem(RESULT_KEY);
     } catch { }
     state.targets = JSON.parse(JSON.stringify(DEFAULT_TARGETS));
+    state.targetModes = { ...DEFAULT_TARGET_MODES };
     state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
     state.ingredients = JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS));
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
@@ -325,24 +375,30 @@ export const Persistence = {
 export const ImportExport = {
   exportJSON() {
     const data = {
-      ingredients: state.ingredients.map(ing => ({
-        id: ensureIngredientId(ing, state.ingredients),
-        name: ing.name,
-        servingSize: (ing.servingSize === '' || typeof ing.servingSize === 'undefined') ? 100 : Number(ing.servingSize),
-        unit: ing.unit,
-        calories: (ing.calories === '' || typeof ing.calories === 'undefined') ? 0 : Number(ing.calories),
-        protein: (ing.protein === '' || typeof ing.protein === 'undefined') ? 0 : Number(ing.protein),
-        carbs: (ing.carbs === '' || typeof ing.carbs === 'undefined') ? 0 : Number(ing.carbs),
-        fiber: (typeof ing.fiber === 'number' && Number.isFinite(ing.fiber) && ing.fiber >= 0) ? ing.fiber : null,
-        fat: (ing.fat === '' || typeof ing.fat === 'undefined') ? 0 : Number(ing.fat),
-        sodium: (typeof ing.sodium === 'number' && Number.isFinite(ing.sodium) && ing.sodium >= 0) ? ing.sodium : null,
-        potassium: (typeof ing.potassium === 'number' && Number.isFinite(ing.potassium) && ing.potassium >= 0) ? ing.potassium : null,
-        minServings: (ing.minServings === '' || typeof ing.minServings === 'undefined') ? 0 : (typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0),
-        maxServings: (ing.maxServings === '' || typeof ing.maxServings === 'undefined') ? 5 : (typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5),
-        quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
-        availability: resolveAvailability(ing.availability),
-        preference: resolvePreference(ing.preference)
-      })),
+      ingredients: state.ingredients.map(ing => {
+        const exported = {
+          id: ensureIngredientId(ing, state.ingredients),
+          name: ing.name,
+          servingSize: (ing.servingSize === '' || typeof ing.servingSize === 'undefined') ? 100 : Number(ing.servingSize),
+          unit: ing.unit,
+          calories: (ing.calories === '' || typeof ing.calories === 'undefined') ? 0 : Number(ing.calories),
+          protein: (ing.protein === '' || typeof ing.protein === 'undefined') ? 0 : Number(ing.protein),
+          carbs: (ing.carbs === '' || typeof ing.carbs === 'undefined') ? 0 : Number(ing.carbs),
+          fiber: (typeof ing.fiber === 'number' && Number.isFinite(ing.fiber) && ing.fiber >= 0) ? ing.fiber : null,
+          fat: (ing.fat === '' || typeof ing.fat === 'undefined') ? 0 : Number(ing.fat),
+          sodium: (typeof ing.sodium === 'number' && Number.isFinite(ing.sodium) && ing.sodium >= 0) ? ing.sodium : null,
+          potassium: (typeof ing.potassium === 'number' && Number.isFinite(ing.potassium) && ing.potassium >= 0) ? ing.potassium : null,
+          minServings: (ing.minServings === '' || typeof ing.minServings === 'undefined') ? 0 : (typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0),
+          maxServings: (ing.maxServings === '' || typeof ing.maxServings === 'undefined') ? 5 : (typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5),
+          quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
+          availability: resolveAvailability(ing.availability),
+          preference: resolvePreference(ing.preference)
+        };
+        if (typeof ing.density === 'number' && Number.isFinite(ing.density) && ing.density > 0) {
+          exported.density = ing.density;
+        }
+        return exported;
+      }),
       mealConstraints: {
         minIngredients: state.mealConstraints?.minIngredients ?? 1,
         maxIngredients: state.mealConstraints?.maxIngredients ?? 4
@@ -388,24 +444,30 @@ export const ImportExport = {
           if (onError) onError(errors);
           return;
         }
-        state.ingredients = parsed.ingredients.map((ing) => ({
-          id: ensureIngredientId(ing, parsed.ingredients),
-          name: ing.name.trim(),
-          servingSize: ing.servingSize,
-          unit: ing.unit.trim(),
-          calories: ing.calories,
-          protein: ing.protein,
-          carbs: ing.carbs,
-          fiber: (typeof ing.fiber === 'number' && Number.isFinite(ing.fiber) && ing.fiber >= 0) ? ing.fiber : '',
-          fat: ing.fat,
-          sodium: (typeof ing.sodium === 'number' && Number.isFinite(ing.sodium) && ing.sodium >= 0) ? ing.sodium : '',
-          potassium: (typeof ing.potassium === 'number' && Number.isFinite(ing.potassium) && ing.potassium >= 0) ? ing.potassium : '',
-          minServings: typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0,
-          maxServings: typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5,
-          quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
-          availability: resolveAvailability(ing.availability),
-          preference: resolvePreference(ing.preference)
-        }));
+        state.ingredients = parsed.ingredients.map((ing) => {
+          const imported = {
+            id: ensureIngredientId(ing, parsed.ingredients),
+            name: ing.name.trim(),
+            servingSize: ing.servingSize,
+            unit: ing.unit.trim(),
+            calories: ing.calories,
+            protein: ing.protein,
+            carbs: ing.carbs,
+            fiber: (typeof ing.fiber === 'number' && Number.isFinite(ing.fiber) && ing.fiber >= 0) ? ing.fiber : '',
+            fat: ing.fat,
+            sodium: (typeof ing.sodium === 'number' && Number.isFinite(ing.sodium) && ing.sodium >= 0) ? ing.sodium : '',
+            potassium: (typeof ing.potassium === 'number' && Number.isFinite(ing.potassium) && ing.potassium >= 0) ? ing.potassium : '',
+            minServings: typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0,
+            maxServings: typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5,
+            quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
+            availability: resolveAvailability(ing.availability),
+            preference: resolvePreference(ing.preference)
+          };
+          if (typeof ing.density === 'number' && Number.isFinite(ing.density) && ing.density > 0) {
+            imported.density = ing.density;
+          }
+          return imported;
+        });
 
         if (parsed.mealConstraints && typeof parsed.mealConstraints === 'object') {
           if (!state.mealConstraints) state.mealConstraints = {};
@@ -543,6 +605,11 @@ export const ImportExport = {
           }
         }
       });
+      if (typeof ing.density !== 'undefined' && ing.density !== null) {
+        if (typeof ing.density !== 'number' || !Number.isFinite(ing.density) || ing.density <= 0) {
+          errors.push(`"${label}": "density" must be a positive number (g/mL) or null.`);
+        }
+      }
       if (typeof ing.minServings !== 'undefined') {
         if (typeof ing.minServings !== 'number' || ing.minServings < 0) {
           errors.push(`"${label}": minServings must be a non-negative number.`);

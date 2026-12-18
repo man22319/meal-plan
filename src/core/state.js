@@ -154,6 +154,15 @@ export function resolvePreference(value) {
 }
 
 export const DEFAULT_TARGETS = { calories: 2335, protein: 151, carbs: 291, fat: 62 };
+export const DEFAULT_TARGET_MODES = Object.freeze({
+  calories: 'exact',
+  protein: 'exact',
+  carbs: 'exact',
+  fat: 'exact',
+  fiber: 'min',
+  sodium: 'max',
+  potassium: 'min'
+});
 export const DEFAULT_MEALS = [
   { id: 'meal_breakfast', name: 'Breakfast', pct: 40 },
   { id: 'meal_lunch', name: 'Lunch', pct: 20 },
@@ -170,6 +179,7 @@ export const DEFAULT_MAX_TOTAL_ERROR = 3.0;
 
 export const state = {
   targets: JSON.parse(JSON.stringify(DEFAULT_TARGETS)),
+  targetModes: { ...DEFAULT_TARGET_MODES },
   meals: JSON.parse(JSON.stringify(DEFAULT_MEALS)),
   ingredients: JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS)),
   mealConstraints: {
@@ -301,6 +311,7 @@ export function generateStateFingerprint(customState = state) {
   const s = customState || state;
   const canonicalPayload = {
     targets: s.targets || {},
+    targetModes: s.targetModes || {},
     meals: (s.meals || []).map(m => ({ id: m.id, name: m.name, pct: m.pct })),
     ingredients: (s.ingredients || []).map(i => ({
       id: i.id,

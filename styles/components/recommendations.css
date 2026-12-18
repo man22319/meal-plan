@@ -25,7 +25,7 @@
 }
 
 .recommend-status-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.62rem;
   letter-spacing: 1px;
   text-transform: uppercase;
@@ -37,7 +37,7 @@
 }
 
 .recommend-count-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   color: var(--muted);
 }
@@ -81,7 +81,7 @@
 
 .recommend-rank-badge {
 
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.62rem;
   font-weight: 700;
   color: var(--white);
@@ -93,7 +93,7 @@
 }
 
 .recommend-type-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.62rem;
   font-weight: 600;
   letter-spacing: 0.8px;
@@ -106,7 +106,7 @@
 }
 
 .recommend-score-pill {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   font-weight: 600;
   color: var(--white);
@@ -119,7 +119,7 @@
 
 
 .recommend-card-title {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 1.04rem;
   font-weight: 600;
   letter-spacing: 0.01em;
@@ -131,7 +131,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.75rem;
   color: var(--muted);
   margin-bottom: 12px;
@@ -170,7 +170,7 @@
 }
 
 .recommend-metric-label {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.55rem;
   color: var(--dim);
   text-transform: uppercase;
@@ -179,7 +179,7 @@
 }
 
 .recommend-metric-val {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.72rem;
   font-weight: 600;
   color: var(--silver);
@@ -214,7 +214,7 @@
 }
 
 .recommend-hint-pill {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.66rem;
   color: var(--silver);
   background: rgba(255, 255, 255, 0.04);
@@ -225,7 +225,7 @@
 }
 
 .btn-apply-rec {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.82rem;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -263,7 +263,7 @@
   border-radius: 8px;
   padding: 10px 12px;
   font-size: 0.75rem;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   margin-bottom: 12px;
   display: flex;
   align-items: center;
@@ -291,7 +291,7 @@
 }
 
 .recommend-empty-title {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 1rem;
   font-weight: 600;
   color: var(--silver);
@@ -315,7 +315,7 @@
 }
 
 .recommend-debug-toggle-btn {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.6rem;
   font-weight: 600;
   letter-spacing: 1px;
@@ -338,7 +338,7 @@
   width: 100%;
   box-sizing: border-box;
   text-align: left;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.65rem;
   line-height: 1.5;
   color: var(--muted);
@@ -365,7 +365,7 @@
 }
 
 .recommend-section-heading {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.96rem;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -385,7 +385,7 @@
 
 /* ── Grocery Specific Role Badges (Monochrome) ── */
 .recommend-role-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.6rem;
   font-weight: 600;
   letter-spacing: 0.5px;
@@ -422,7 +422,7 @@
 }
 
 .recommend-urgency-badge {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.58rem;
   font-weight: 700;
   letter-spacing: 0.5px;

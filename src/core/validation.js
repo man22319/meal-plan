@@ -6,6 +6,13 @@ import { AVAILABILITY_STATES, PREFERENCE_STATES, state } from './state.js';
 import { PRECISION } from './precision.js';
 import { formatPercent } from './formatters.js';
 import { getPlanningValue } from './customFoods.js';
+import {
+  PRIMARY_MACROS,
+  ADDITIONAL_NUTRIENTS,
+  ALL_NUTRIENTS,
+  SUPPORTED_TARGET_MODES,
+  normalizeTargetConfig
+} from './nutrients.js';
 
 export const Validation = {
   validateAll(customState = state) {
@@ -19,14 +26,50 @@ export const Validation = {
 
   validateTargets(customState = state) {
     const errors = [];
-    const t = customState?.targets || state.targets;
-    ['calories', 'protein', 'carbs', 'fat'].forEach(k => {
-      if (typeof t[k] !== 'number' || isNaN(t[k])) {
+    const t = customState?.targets || state.targets || {};
+    const modes = customState?.targetModes || state.targetModes || {};
+
+    PRIMARY_MACROS.forEach(k => {
+      const raw = t[k];
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        const cfg = normalizeTargetConfig(k, raw, modes);
+        if (!cfg.valid) {
+          errors.push(`Target ${k}: invalid target range or value.`);
+        } else if (cfg.configured && cfg.mode !== 'range' && (cfg.value === null || cfg.value <= 0)) {
+          errors.push(`Target ${k}: must be positive.`);
+        }
+        return;
+      }
+      if (typeof raw !== 'number' || isNaN(raw)) {
         errors.push(`Target ${k}: must be a number.`);
-      } else if (t[k] <= 0) {
+      } else if (raw <= 0) {
         errors.push(`Target ${k}: must be positive.`);
       }
     });
+
+    ADDITIONAL_NUTRIENTS.forEach(k => {
+      const raw = t[k];
+      if (raw === undefined || raw === null || raw === '') return;
+      const cfg = normalizeTargetConfig(k, raw, modes);
+      if (!cfg.valid) {
+        if (typeof raw === 'number' && Number.isFinite(raw) && raw < 0) {
+          errors.push(`Target ${k}: cannot be negative.`);
+        } else {
+          errors.push(`Target ${k}: must be a non-negative number or valid range.`);
+        }
+      }
+    });
+
+    ALL_NUTRIENTS.forEach(k => {
+      const modeVal = modes?.[k];
+      if (modeVal !== undefined && modeVal !== null && modeVal !== '') {
+        const supported = SUPPORTED_TARGET_MODES[k] || ['exact'];
+        if (!supported.includes(modeVal)) {
+          errors.push(`Target mode for ${k}: unsupported mode "${modeVal}".`);
+        }
+      }
+    });
+
     return errors;
   },
 
@@ -109,6 +152,11 @@ export const Validation = {
           }
         }
       });
+      if (ing.density !== undefined && ing.density !== null && ing.density !== '') {
+        if (typeof ing.density !== 'number' || !Number.isFinite(ing.density) || ing.density <= 0) {
+          errors.push(`"${label}": density must be a positive number (g/mL).`);
+        }
+      }
       if (typeof minServings !== 'undefined' && (typeof minServings !== 'number' || isNaN(minServings) || minServings < 0)) {
         errors.push(`"${label}": min servings cannot be negative.`);
       }

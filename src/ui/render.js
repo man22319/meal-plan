@@ -66,15 +66,23 @@ import {
   formatDateMMDDYYYY,
   formatTime12h,
   formatDateTime12h,
-  formatQuantity
+  formatQuantity,
+  formatNutrientTarget,
+  formatNutrientEvaluation
 } from '../core/formatters.js';
 import { APPRAISAL_METRICS, appraiseIngredient } from '../core/appraiser.js';
 import {
+  ALL_NUTRIENTS,
   ADDITIONAL_NUTRIENTS,
+  NUTRIENT_META,
+  TARGET_MODES,
   parseOptionalNutrient,
   scaleNutrientByServings,
   aggregateNutrientFields,
-  formatCleanNutrient
+  formatCleanNutrient,
+  resolveTargetMode,
+  normalizeTargetConfig,
+  evaluateAllNutrientTargets
 } from '../core/nutrients.js';
 
 
@@ -148,33 +156,149 @@ export const UI = {
   renderTargets() {
     const container = document.getElementById('target-fields');
     if (!container) return;
-    const fields = [
-      { key: 'calories', label: 'Calories', unit: 'kcal' },
-      { key: 'protein', label: 'Protein', unit: 'g' },
-      { key: 'carbs', label: 'Carbs', unit: 'g' },
-      { key: 'fat', label: 'Fat', unit: 'g' }
+    if (!state.targetModes || typeof state.targetModes !== 'object') {
+      state.targetModes = {
+        calories: TARGET_MODES.EXACT,
+        protein: TARGET_MODES.EXACT,
+        carbs: TARGET_MODES.EXACT,
+        fat: TARGET_MODES.EXACT,
+        fiber: TARGET_MODES.MIN,
+        sodium: TARGET_MODES.MAX,
+        potassium: TARGET_MODES.MIN
+      };
+    }
+
+    const primaryFields = [
+      { key: 'calories', label: 'Calories', unit: 'kcal', step: '1' },
+      { key: 'protein', label: 'Protein', unit: 'g', step: '1', allowModeToggle: true },
+      { key: 'carbs', label: 'Carbs', unit: 'g', step: '1' },
+      { key: 'fat', label: 'Fat', unit: 'g', step: '1' }
+    ];
+    const optionalFields = [
+      { key: 'fiber', label: 'Dietary Fiber', unit: 'g', modeLabel: 'min', step: 'any' },
+      { key: 'sodium', label: 'Sodium', unit: 'mg', modeLabel: 'max', step: 'any' },
+      { key: 'potassium', label: 'Potassium', unit: 'mg', modeLabel: 'min', step: 'any' }
     ];
 
-    container.innerHTML = fields.map(f => `
-      <div class="target-field">
-        <label for="target-${f.key}">${f.label} <span class="target-unit">(${f.unit})</span></label>
-        <input type="number" id="target-${f.key}"
-               value="${state.targets[f.key]}"
-               min="0" step="1" inputmode="numeric" />
-      </div>
-    `).join('');
+    const getInputVal = (key) => {
+      const raw = state.targets[key];
+      if (raw === null || raw === undefined || raw === '') return '';
+      if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw);
+      return '';
+    };
 
-    fields.forEach(f => {
+    const getRangeHint = (key) => {
+      const raw = state.targets[key];
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '';
+      const cfg = normalizeTargetConfig(key, raw, state.targetModes);
+      if (!cfg.configured || cfg.mode !== TARGET_MODES.RANGE) return '';
+      const minStr = cfg.min !== null ? String(cfg.min) : '0';
+      const maxStr = cfg.max !== null ? String(cfg.max) : '∞';
+      return `<span class="target-range-hint">Range: ${esc(minStr)}–${esc(maxStr)}</span>`;
+    };
+
+    const primaryHtml = primaryFields.map(f => {
+      const mode = resolveTargetMode(f.key, state.targetModes);
+      const modeControlHtml = f.allowModeToggle
+        ? `<select id="target-mode-${f.key}" class="target-mode-select" data-key="${f.key}" aria-label="${f.label} target type">
+             <option value="exact" ${mode === 'exact' ? 'selected' : ''}>Exact</option>
+             <option value="min" ${mode === 'min' ? 'selected' : ''}>Min</option>
+           </select>`
+        : '';
+      const valStr = getInputVal(f.key);
+      const rangeHint = getRangeHint(f.key);
+      return `
+      <div class="target-field">
+        <div class="target-label-row">
+          <label for="target-${f.key}">${f.label} <span class="target-unit">(${f.unit})</span></label>
+          ${modeControlHtml}
+        </div>
+        ${rangeHint || `<input type="number" id="target-${f.key}"
+               value="${escAttr(valStr)}"
+               placeholder="—"
+               min="0" step="${f.step}" inputmode="decimal" />`}
+      </div>
+    `;
+    }).join('');
+
+    const optionalHtml = optionalFields.map(f => {
+      const valStr = getInputVal(f.key);
+      const isSet = valStr !== '' || Boolean(state.targets[f.key] && typeof state.targets[f.key] === 'object');
+      const rangeHint = getRangeHint(f.key);
+      return `
+      <div class="target-field target-field-optional">
+        <div class="target-label-row">
+          <label for="target-${f.key}">${f.label} <span class="target-mode-tag">${f.modeLabel}</span> <span class="target-unit">(${f.unit})</span></label>
+        </div>
+        ${rangeHint ? `<div class="target-optional-input-wrap">${rangeHint}<button type="button" class="target-clear-btn" data-clear-target="${f.key}" aria-label="Clear ${f.label} target" title="Clear">×</button></div>` : `<div class="target-optional-input-wrap">
+          <input type="number" id="target-${f.key}"
+                 value="${escAttr(valStr)}"
+                 placeholder="—"
+                 min="0" step="${f.step}" inputmode="decimal" />
+          <button type="button" class="target-clear-btn${isSet ? '' : ' hidden'}" data-clear-target="${f.key}" aria-label="Clear ${f.label} target" title="Clear">×</button>
+        </div>`}
+      </div>
+    `;
+    }).join('');
+
+    container.innerHTML = `${primaryHtml}
+      <div class="target-optional-section">
+        <div class="target-optional-heading">Optional Nutrient Targets</div>
+        <div class="target-optional-grid">${optionalHtml}</div>
+      </div>`;
+
+    const syncTargetChange = (key) => {
+      if (key === 'calories') {
+        UI.updateMealKcals();
+      }
+      Persistence.save();
+      if (state.result) {
+        UI.renderResults({ scroll: false });
+      }
+    };
+
+    [...primaryFields, ...optionalFields].forEach(f => {
       const input = document.getElementById(`target-${f.key}`);
+      const clearBtn = container.querySelector?.(`[data-clear-target="${f.key}"]`) || null;
       if (input) {
         input.addEventListener('input', function () {
-          const val = parseFloat(this.value);
-          state.targets[f.key] = isNaN(val) ? 0 : val;
-          if (f.key === 'calories') {
-            UI.updateMealKcals();
+          const rawStr = String(this.value ?? '').trim();
+          if (rawStr === '') {
+            state.targets[f.key] = null;
+            this.classList?.remove?.('input-error');
+            clearBtn?.classList?.add?.('hidden');
+          } else {
+            const val = parseFloat(rawStr);
+            if (!Number.isFinite(val) || val < 0) {
+              this.classList?.add?.('input-error');
+              return;
+            }
+            this.classList?.remove?.('input-error');
+            state.targets[f.key] = val;
+            clearBtn?.classList?.remove?.('hidden');
           }
-          Persistence.save();
+          syncTargetChange(f.key);
         });
+      }
+      if (clearBtn) {
+        clearBtn.addEventListener('click', () => {
+          state.targets[f.key] = null;
+          if (input) {
+            input.value = '';
+            input.classList?.remove?.('input-error');
+          }
+          clearBtn.classList?.add?.('hidden');
+          syncTargetChange(f.key);
+        });
+      }
+      if (f.allowModeToggle) {
+        const modeSelect = document.getElementById(`target-mode-${f.key}`);
+        if (modeSelect) {
+          modeSelect.addEventListener('change', function () {
+            state.targetModes[f.key] = resolveTargetMode(f.key, this.value);
+            syncTargetChange(f.key);
+          });
+        }
       }
     });
   },
@@ -2365,28 +2489,20 @@ export const UI = {
     // Consolidated Consumption Card ("Ate So Far")
     UI.renderConsumptionCard();
 
-    // Consolidated Daily Summary + Deviation
+    // Consolidated Daily Summary + Complete 7-Nutrient Target Evaluation
     const hasCanonicalMeals = Boolean(r.mealResults?.some(m => m.optimizedTotals));
     let effectiveTotals = r.combinedTotals || r.totals;
-    let effectiveDeviations = r.combinedDeviations || r.deviations;
     let effectiveCfTotals = r.customFoodTotals;
 
     if (hasCanonicalMeals && Array.isArray(state.customFoods) && r.totals) {
       const optItemsCount = r.mealResults.reduce((sum, m) => sum + (m.items?.length || 0), 0);
       effectiveCfTotals = summarizeCustomFoodTotals(state.customFoods, { meals: state.meals });
       effectiveTotals = combineNutrientTotals(r.totals, effectiveCfTotals, optItemsCount, state.customFoods.length);
-      effectiveDeviations = {};
-      ['calories', 'protein', 'carbs', 'fat'].forEach(k => {
-        const val = effectiveTotals[k];
-        if (typeof val !== 'number' || !Number.isFinite(val)) {
-          effectiveDeviations[k] = { absolute: 0, percentage: 0 };
-        } else {
-          const absDev = val - (state.targets[k] || 0);
-          const pctDev = state.targets[k] > 0 ? (absDev / state.targets[k]) * 100 : 0;
-          effectiveDeviations[k] = { absolute: absDev, percentage: pctDev };
-        }
-      });
     }
+
+    const effectiveDeviations = evaluateAllNutrientTargets(effectiveTotals, state.targets, {
+      targetModes: state.targetModes
+    });
 
     const macroLabels = [
       { key: 'calories', label: 'Calories', unit: 'kcal', round: true },
@@ -2405,9 +2521,9 @@ export const UI = {
     const hasCustomFoods = Boolean(state.customFoods && state.customFoods.length > 0 && effectiveCfTotals);
 
     const summaryTableRows = macroLabels.map(m => {
-      const targetVal = state.targets[m.key];
-      const targetStr = (typeof targetVal === 'number' && Number.isFinite(targetVal))
-        ? `${m.round ? Math.round(targetVal) : formatCleanNutrient(targetVal, { decimals: 1 })}`
+      const ev = effectiveDeviations[m.key];
+      const targetStr = ev.configured
+        ? esc(formatNutrientTarget(ev, { includeUnit: false }))
         : '—';
 
       const cfRaw = hasCustomFoods ? effectiveCfTotals[m.key] : 0;
@@ -2442,33 +2558,50 @@ export const UI = {
       `;
     }).join('');
 
-    const calRaw = effectiveTotals.calories;
-    const calHasNumeric = typeof calRaw === 'number' && Number.isFinite(calRaw);
-    const calDev = effectiveDeviations.calories || { absolute: 0, percentage: 0 };
-    const calDiffAbs = Math.abs(Math.round(calDev.absolute));
-    const calDiffSign = calDev.absolute > 0.001 ? '+' : calDev.absolute < -0.001 ? '-' : '';
-    const calDiffIsZero = Math.abs(calDev.absolute) < 1;
-    const calDiffCls = calDiffIsZero ? 'deviation-zero' : 'deviation-error';
-    const calPctFormatted = calDiffIsZero ? '0.0%' : formatPercent(calDev.percentage, 1, true);
-    const calDiffText = !calHasNumeric
+    const calEval = effectiveDeviations.calories;
+    const calFmt = formatNutrientEvaluation(calEval);
+    const calDiffCls = calEval.state === 'evaluable'
+      ? calFmt.cssClass
+      : (calEval.state === 'unevaluable' ? 'deviation-unavailable' : 'deviation-zero');
+    const calDiffText = calEval.state === 'unconfigured'
       ? '—'
-      : (calDiffIsZero ? '0 kcal (0.0%)' : `${calDiffSign}${calDiffAbs} kcal (${calPctFormatted})`);
+      : (calEval.state === 'unevaluable' ? calFmt.statusText : calFmt.deviationText);
 
-    const allMacrosMatch = macroLabels.every(m => {
-      const val = effectiveTotals[m.key];
-      const tgt = state.targets[m.key];
-      if (typeof val !== 'number' || !Number.isFinite(val) || typeof tgt !== 'number' || !Number.isFinite(tgt)) {
-        return false;
-      }
-      const tol = m.round ? 1 : 0.05;
-      return Math.abs(val - tgt) < tol;
-    });
+    const macroDiffRowsHtml = ['protein', 'carbs', 'fat']
+      .map(key => effectiveDeviations[key])
+      .filter(ev => ev && ev.configured)
+      .map(ev => {
+        const meta = NUTRIENT_META[ev.nutrient];
+        const fmt = formatNutrientEvaluation(ev);
+        const modeQualifier = ev.mode === TARGET_MODES.MIN
+          ? ' (min)'
+          : (ev.mode === TARGET_MODES.MAX ? ' (max)' : (ev.mode === TARGET_MODES.RANGE ? ' (range)' : ''));
+        const rightText = ev.state === 'unevaluable'
+          ? fmt.statusText
+          : (ev.deviationType === 'signed'
+            ? fmt.deviationText
+            : `${fmt.statusText} (${fmt.deviationText})`);
+        return `
+          <div class="summary-dev-row">
+            <span class="summary-dev-lbl">${meta.label}${modeQualifier}</span>
+            <span class="summary-dev-val ${fmt.cssClass}">${esc(rightText)}</span>
+          </div>
+        `;
+      }).join('');
+
+    const configuredPrimary = macroLabels.filter(m => effectiveDeviations[m.key]?.configured);
+    const allMacrosMatch = configuredPrimary.length > 0 && configuredPrimary.every(m => effectiveDeviations[m.key]?.met === true);
+
+    const calAbs = effectiveDeviations.calories?.absolute;
+    const proPct = effectiveDeviations.protein?.percentage;
+    const carbPct = effectiveDeviations.carbs?.percentage;
+    const fatPct = effectiveDeviations.fat?.percentage;
 
     const effectiveApproximate = !allMacrosMatch && (
-      Math.abs((effectiveDeviations.calories?.absolute ?? 0)) > 50 ||
-      Math.abs((effectiveDeviations.protein?.percentage ?? 0)) > 5 ||
-      Math.abs((effectiveDeviations.carbs?.percentage ?? 0)) > 5 ||
-      Math.abs((effectiveDeviations.fat?.percentage ?? 0)) > 5
+      (typeof calAbs === 'number' && Math.abs(calAbs) > 50) ||
+      (typeof proPct === 'number' && Math.abs(proPct) > 5) ||
+      (typeof carbPct === 'number' && Math.abs(carbPct) > 5) ||
+      (typeof fatPct === 'number' && Math.abs(fatPct) > 5)
     );
 
     const microSummaryDefs = [
@@ -2478,6 +2611,7 @@ export const UI = {
     ];
 
     const microSummaryRows = microSummaryDefs.map(m => {
+      const ev = effectiveDeviations[m.key];
       const rawVal = effectiveTotals[m.key];
       const isUnknown = Boolean(effectiveTotals[`${m.key}Unknown`]);
       const hasNumeric = typeof rawVal === 'number' && Number.isFinite(rawVal);
@@ -2490,13 +2624,35 @@ export const UI = {
           ? '<span class="summary-micro-tag is-partial" title="Some ingredients are missing data for this nutrient">partial data</span>'
           : '');
 
-      return `
-        <div class="summary-micro-row">
-          <span class="summary-micro-name">${m.label}</span>
-          <div class="summary-micro-right">
-            <span class="summary-micro-val">${valHtml}</span>
-            ${incompleteTagHtml}
+      if (!ev.configured) {
+        return `
+          <div class="summary-micro-row">
+            <span class="summary-micro-name">${m.label}</span>
+            <div class="summary-micro-right">
+              <span class="summary-micro-val">${valHtml}</span>
+              ${incompleteTagHtml}
+            </div>
           </div>
+        `;
+      }
+
+      const fmt = formatNutrientEvaluation(ev);
+      const targetTagHtml = `<span class="summary-micro-target">/ ${esc(fmt.targetText)}</span>`;
+      const evalDetailHtml = ev.state === 'unevaluable'
+        ? `<div class="summary-micro-eval deviation-unavailable">${esc(fmt.statusText)}</div>`
+        : `<div class="summary-micro-eval ${fmt.cssClass}">${esc(fmt.statusText)} (${esc(fmt.deviationText)})</div>`;
+
+      return `
+        <div class="summary-micro-row summary-micro-row-targeted">
+          <div class="summary-micro-top">
+            <span class="summary-micro-name">${m.label}</span>
+            <div class="summary-micro-right">
+              <span class="summary-micro-val">${valHtml}</span>
+              ${targetTagHtml}
+              ${incompleteTagHtml}
+            </div>
+          </div>
+          ${evalDetailHtml}
         </div>
       `;
     }).join('');
@@ -2550,10 +2706,11 @@ export const UI = {
             </table>
           </div>
 
-          <div class="summary-cal-diff-row">
+          ${calEval.configured ? `<div class="summary-cal-diff-row">
             <span class="summary-cal-diff-lbl">Calorie difference</span>
             <span class="summary-cal-diff-val ${calDiffCls}">${calDiffText}</span>
-          </div>
+          </div>` : ''}
+          ${macroDiffRowsHtml ? `<div class="summary-macro-diffs">${macroDiffRowsHtml}</div>` : ''}
 
           <div class="summary-micros-section">
             <div class="summary-micros-title">Micronutrients</div>
@@ -3117,26 +3274,24 @@ export const UI = {
     lines.push(`Active Locks: ${lockedCount} actual portions locked, ${eatenCount} items marked eaten`);
     lines.push(`Meal Constraints: [${state.mealConstraints?.minIngredients ?? 1}, ${state.mealConstraints?.maxIngredients ?? 4}] ingredients per meal`);
 
-    // Target Deviations
+    // Target Deviations (all 7 nutrients)
     const dispTotals = r.combinedTotals || r.totals;
-    const dispDevs = r.combinedDeviations || r.deviations;
-    if (dispTotals && dispDevs) {
+    if (dispTotals) {
       lines.push(`---`);
       lines.push(`Target Deviations:`);
-      const macros = ['calories', 'protein', 'carbs', 'fat'];
-      macros.forEach(m => {
-        const tot = dispTotals[m];
-        const tgt = state.targets[m];
-        const dev = dispDevs[m];
-        const unit = m === 'calories' ? 'kcal' : 'g';
-        const valStr = typeof tot === 'number'
-          ? (m === 'calories' ? Math.round(tot) : tot.toFixed(1))
-          : '—';
-        const devAbs = dev?.absolute ?? 0;
-        const devStr = m === 'calories' ? Math.round(devAbs) : devAbs.toFixed(1);
-        const sign = devAbs > 0 ? '+' : '';
-        const pctStr = dev?.percentage != null ? formatPercent(dev.percentage, 1, false) : '0.0%';
-        lines.push(`  ${m.toUpperCase()}: ${valStr} / ${tgt}${unit} (Δ: ${sign}${devStr}${unit}, ${pctStr})`);
+      const allEvals = evaluateAllNutrientTargets(dispTotals, state.targets, { targetModes: state.targetModes });
+      ALL_NUTRIENTS.forEach(m => {
+        const ev = allEvals[m];
+        const fmt = formatNutrientEvaluation(ev);
+        if (!ev.configured) {
+          lines.push(`  ${m.toUpperCase()}: ${fmt.actualText} (unconfigured)`);
+          return;
+        }
+        if (ev.state === 'unevaluable') {
+          lines.push(`  ${m.toUpperCase()}: ${fmt.actualText} / ${fmt.targetText} (${fmt.statusText})`);
+          return;
+        }
+        lines.push(`  ${m.toUpperCase()}: ${fmt.actualText} / ${fmt.targetText} [${fmt.statusText}] (Δ: ${fmt.deviationText})`);
       });
     }
 

@@ -47,6 +47,7 @@ import { runAppraiserTestSuite } from './appraiser.test.js';
 import { runSodiumFiberPotassiumTestSuite } from './sodium_fiber_potassium.test.js';
 import { runStatsForNerdsTestSuite } from './stats_for_nerds.test.js';
 import { runCanonicalRedesignTestSuite } from './canonical_redesign.test.js';
+import { runNutrientTargetsTestSuite } from './nutrient_targets.test.js';
 
 runSolverTestSuite();
 runCustomFoodsTestSuite();
@@ -62,6 +63,7 @@ runAppraiserTestSuite();
 runSodiumFiberPotassiumTestSuite();
 runStatsForNerdsTestSuite();
 runCanonicalRedesignTestSuite();
+runNutrientTargetsTestSuite();
 
 // Base nutritional target
 export const DAILY_TARGET = {

@@ -8,6 +8,147 @@ export const QUANTITY_MODES = Object.freeze({
   CONTINUOUS: 'continuous',
 });
 
+export const MASS_UNIT_FACTORS_TO_G = Object.freeze({
+  g: 1,
+  kg: 1000,
+  mg: 0.001,
+});
+
+export const VOLUME_UNIT_FACTORS_TO_ML = Object.freeze({
+  ml: 1,
+  l: 1000,
+});
+
+/**
+ * Normalize a physical mass or volume unit string case-insensitively.
+ * Returns null for missing or unsupported units.
+ *
+ * @param {*} unit
+ * @returns {{ canonical: string, dimension: 'mass'|'volume', factorToBase: number, baseUnit: 'g'|'mL', rawUnit: string } | null}
+ */
+export function normalizePhysicalUnit(unit) {
+  if (typeof unit !== 'string') return null;
+  const rawUnit = unit.trim();
+  if (!rawUnit) return null;
+  const lower = rawUnit.toLowerCase();
+
+  if (Object.prototype.hasOwnProperty.call(MASS_UNIT_FACTORS_TO_G, lower)) {
+    return {
+      canonical: lower,
+      dimension: 'mass',
+      factorToBase: MASS_UNIT_FACTORS_TO_G[lower],
+      baseUnit: 'g',
+      rawUnit,
+    };
+  }
+
+  if (Object.prototype.hasOwnProperty.call(VOLUME_UNIT_FACTORS_TO_ML, lower)) {
+    return {
+      canonical: lower === 'l' ? 'L' : 'mL',
+      dimension: 'volume',
+      factorToBase: VOLUME_UNIT_FACTORS_TO_ML[lower],
+      baseUnit: 'mL',
+      rawUnit,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Strictly parse an ingredient density value in g/mL without coercing missing
+ * or invalid values to zero or one.
+ *
+ * @param {*} rawDensity
+ * @returns {{ status: 'ok', value: number } | { status: 'missing', value: null } | { status: 'invalid', value: null }}
+ */
+export function parseDensityGPerMl(rawDensity) {
+  if (rawDensity === undefined || rawDensity === null || rawDensity === '') {
+    return { status: 'missing', value: null };
+  }
+  if (typeof rawDensity === 'boolean') {
+    return { status: 'invalid', value: null };
+  }
+  const num = typeof rawDensity === 'number' ? rawDensity : Number(String(rawDensity).trim());
+  if (!Number.isFinite(num) || num <= 0) {
+    return { status: 'invalid', value: null };
+  }
+  return { status: 'ok', value: num };
+}
+
+/**
+ * Convert a physical quantity to grams using dimensionally valid conversions:
+ * - Mass units (g, kg, mg) convert directly via exact metric factors.
+ * - Volume units (mL, L) convert to mL first and require an explicit positive
+ *   density (g/mL) to convert to grams. Never assumes 1 mL = 1 g.
+ *
+ * @param {number} value
+ * @param {*} unit
+ * @param {object} [options={}]
+ * @param {*} [options.density] - Ingredient density in g/mL (required for volume units)
+ * @returns {object} Conversion outcome with ok flag, grams (when ok), and structured reason (when not ok)
+ */
+export function convertQuantityToGrams(value, unit, { density = undefined } = {}) {
+  const rawUnit = typeof unit === 'string' ? unit.trim() : '';
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return { ok: false, reason: 'invalid_value', dimension: null, rawUnit };
+  }
+  if (!rawUnit) {
+    return { ok: false, reason: 'missing_unit', dimension: null, rawUnit: '' };
+  }
+
+  const info = normalizePhysicalUnit(rawUnit);
+  if (!info) {
+    return { ok: false, reason: 'unsupported_unit', dimension: null, rawUnit };
+  }
+
+  if (info.dimension === 'mass') {
+    return {
+      ok: true,
+      grams: value * info.factorToBase,
+      dimension: 'mass',
+      canonicalUnit: info.canonical,
+      rawUnit: info.rawUnit,
+      usedDensity: false,
+    };
+  }
+
+  // Volume unit: convert strictly to mL, then require explicit positive density (g/mL)
+  const volumeMl = value * info.factorToBase;
+  const densityInfo = parseDensityGPerMl(density);
+  if (densityInfo.status === 'missing') {
+    return {
+      ok: false,
+      reason: 'missing_density',
+      dimension: 'volume',
+      volumeMl,
+      canonicalUnit: info.canonical,
+      rawUnit: info.rawUnit,
+    };
+  }
+  if (densityInfo.status === 'invalid') {
+    return {
+      ok: false,
+      reason: 'invalid_density',
+      dimension: 'volume',
+      volumeMl,
+      canonicalUnit: info.canonical,
+      rawUnit: info.rawUnit,
+    };
+  }
+
+  return {
+    ok: true,
+    grams: volumeMl * densityInfo.value,
+    volumeMl,
+    density: densityInfo.value,
+    dimension: 'volume',
+    canonicalUnit: info.canonical,
+    rawUnit: info.rawUnit,
+    usedDensity: true,
+  };
+}
+
 /**
  * Look up an ingredient entry from a list or map by id or name.
  * @param {object} food

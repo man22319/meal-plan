@@ -13,7 +13,13 @@ import {
   getCombinedHistoryRows
 } from './stats.js';
 import { PRECISION } from './precision.js';
-import { ADDITIONAL_NUTRIENTS, NUTRIENT_META, formatCleanNutrient } from './nutrients.js';
+import {
+  ADDITIONAL_NUTRIENTS,
+  NUTRIENT_META,
+  TARGET_MODES,
+  formatCleanNutrient,
+  evaluateAllNutrientTargets
+} from './nutrients.js';
 import {
   getUnassignedCustomFoods,
   resolveMealTotals,
@@ -203,24 +209,198 @@ export function formatDeltaJ(deltaJ, scorePct = null) {
 }
 
 /**
+ * Formats a single nutrient target value with constraint qualifier (e.g., "min 30 g", "max 2300 mg", "151 g", "140–160 g").
+ * Returns '—' when unconfigured.
+ *
+ * @param {Object} evaluation - Result from evaluateNutrientTarget()
+ * @param {Object} [options={}]
+ * @returns {string}
+ */
+export function formatNutrientTarget(evaluation, { includeUnit = true } = {}) {
+  if (!evaluation || !evaluation.configured) return '—';
+  const meta = NUTRIENT_META[evaluation.nutrient] || { unit: '', decimals: 1 };
+  const unitSuffix = includeUnit && meta.unit ? ` ${meta.unit}` : '';
+  const fmtVal = (v) => (meta.decimals === 0 ? String(Math.round(v)) : formatCleanNutrient(v, { decimals: meta.decimals }));
+
+  if (evaluation.mode === TARGET_MODES.RANGE && evaluation.targetRange) {
+    const { min, max } = evaluation.targetRange;
+    const minStr = min !== null ? fmtVal(min) : '0';
+    const maxStr = max !== null ? fmtVal(max) : '∞';
+    return `${minStr}–${maxStr}${unitSuffix}`;
+  }
+
+  if (typeof evaluation.target !== 'number' || !Number.isFinite(evaluation.target)) {
+    return '—';
+  }
+  const valStr = fmtVal(evaluation.target);
+  if (evaluation.mode === TARGET_MODES.MIN) return `min ${valStr}${unitSuffix}`;
+  if (evaluation.mode === TARGET_MODES.MAX) return `max ${valStr}${unitSuffix}`;
+  return `${valStr}${unitSuffix}`;
+}
+
+/**
+ * Centralized formatter for a nutrient target evaluation object.
+ * Produces consistent display text and semantic CSS class across UI and text exports
+ * without inventing adherence indicators for unconfigured or unevaluable nutrients.
+ *
+ * @param {Object} evaluation - Result from evaluateNutrientTarget()
+ * @returns {{ actualText: string, targetText: string, deviationText: string, statusText: string, cssClass: string }}
+ */
+export function formatNutrientEvaluation(evaluation) {
+  if (!evaluation || typeof evaluation !== 'object') {
+    return { actualText: '—', targetText: '—', deviationText: '', statusText: '', cssClass: '' };
+  }
+
+  const meta = NUTRIENT_META[evaluation.nutrient] || { unit: '', decimals: 1 };
+  const isKcal = evaluation.nutrient === 'calories';
+  const fmtNum = (v) => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return '—';
+    return isKcal ? String(Math.round(v)) : formatCleanNutrient(v, { decimals: meta.decimals });
+  };
+  const fmtExactNum = (v) => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return '—';
+    if (isKcal) return String(Math.round(Math.abs(v)));
+    return (Math.round(Math.abs(v) * 10) / 10).toFixed(1);
+  };
+
+  const actualText = evaluation.actual !== null && typeof evaluation.actual === 'number'
+    ? `${evaluation.isPartial ? '≥' : ''}${fmtNum(evaluation.actual)} ${meta.unit}`
+    : '—';
+  const targetText = formatNutrientTarget(evaluation, { includeUnit: true });
+
+  if (evaluation.state === 'unconfigured') {
+    return { actualText, targetText: '—', deviationText: '', statusText: '', cssClass: '' };
+  }
+
+  if (evaluation.state === 'unevaluable') {
+    return {
+      actualText,
+      targetText,
+      deviationText: evaluation.statusLabel || 'Data unavailable',
+      statusText: evaluation.statusLabel || 'Data unavailable',
+      cssClass: 'deviation-unavailable'
+    };
+  }
+
+  // Evaluable
+  const pctPart = evaluation.percentage !== null && Number.isFinite(evaluation.percentage)
+    ? ` (${formatPercent(evaluation.percentage, 1, evaluation.deviationType === 'signed')})`
+    : '';
+
+  if (evaluation.deviationType === 'signed') {
+    if (isKcal) {
+      const calDiffIsZero = Math.abs(evaluation.absolute) < 1;
+      if (calDiffIsZero) {
+        return {
+          actualText,
+          targetText,
+          deviationText: evaluation.percentage !== null ? '0 kcal (0.0%)' : '0 kcal',
+          statusText: 'Met',
+          cssClass: 'deviation-zero'
+        };
+      }
+      const sign = evaluation.absolute > 0 ? '+' : '-';
+      const absStr = `${sign}${Math.abs(Math.round(evaluation.absolute))} kcal`;
+      return {
+        actualText,
+        targetText,
+        deviationText: `${absStr}${pctPart}`,
+        statusText: evaluation.statusLabel,
+        cssClass: 'deviation-error'
+      };
+    }
+
+    const roundedAbs = Math.round(evaluation.absolute * 10) / 10;
+    const isZero = evaluation.met || Math.abs(roundedAbs) <= 0.001;
+    if (isZero && evaluation.met) {
+      const zeroStr = Math.abs(roundedAbs) <= 0.001 ? `0.0 ${meta.unit}` : `${evaluation.absolute > 0 ? '+' : '-'}${fmtExactNum(evaluation.absolute)} ${meta.unit}`;
+      return {
+        actualText,
+        targetText,
+        deviationText: evaluation.percentage !== null ? `${zeroStr} (${Math.abs(roundedAbs) <= 0.001 ? '0.0%' : formatPercent(evaluation.percentage, 1, true)})` : zeroStr,
+        statusText: 'Met',
+        cssClass: 'deviation-zero'
+      };
+    }
+    const sign = evaluation.absolute > 0 ? '+' : '-';
+    return {
+      actualText,
+      targetText,
+      deviationText: `${sign}${fmtExactNum(evaluation.absolute)} ${meta.unit}${pctPart}`,
+      statusText: evaluation.statusLabel,
+      cssClass: 'deviation-error'
+    };
+  }
+
+  if (evaluation.deviationType === 'shortfall') {
+    if (evaluation.met) {
+      return {
+        actualText,
+        targetText,
+        deviationText: `0 ${meta.unit} shortfall`,
+        statusText: evaluation.statusLabel || 'Met',
+        cssClass: 'deviation-zero'
+      };
+    }
+    const pctShort = evaluation.percentage !== null && Number.isFinite(evaluation.percentage)
+      ? ` (${formatPercent(evaluation.percentage, 1, false)})`
+      : '';
+    return {
+      actualText,
+      targetText,
+      deviationText: `${fmtNum(evaluation.absolute)} ${meta.unit} shortfall${pctShort}`,
+      statusText: evaluation.statusLabel || 'Shortfall',
+      cssClass: 'deviation-error'
+    };
+  }
+
+  if (evaluation.deviationType === 'excess') {
+    if (evaluation.met) {
+      return {
+        actualText,
+        targetText,
+        deviationText: `0 ${meta.unit} excess`,
+        statusText: evaluation.statusLabel || 'Met',
+        cssClass: 'deviation-zero'
+      };
+    }
+    const pctExc = evaluation.percentage !== null && Number.isFinite(evaluation.percentage)
+      ? ` (${formatPercent(evaluation.percentage, 1, false)})`
+      : '';
+    return {
+      actualText,
+      targetText,
+      deviationText: `${fmtNum(evaluation.absolute)} ${meta.unit} excess${pctExc}`,
+      statusText: evaluation.statusLabel || 'Excess',
+      cssClass: 'deviation-error'
+    };
+  }
+
+  // Range met
+  return {
+    actualText,
+    targetText,
+    deviationText: 'Within range',
+    statusText: evaluation.statusLabel || 'Within range',
+    cssClass: 'deviation-zero'
+  };
+}
+
+/**
  * Pure plain-text formatter for daily solver results.
  * 
  * @param {Object} result - Solver result containing totals, mealResults, and optional deviations
- * @param {Object} [targets] - Target calories and macros (calories, protein, carbs, fat)
+ * @param {Object} [targets] - Target configuration map (all 7 nutrients supported)
  * @param {Array} [customFoods] - Optional custom food entries to include in meal listings
+ * @param {Object} [targetModes] - Optional target mode map (e.g. { protein: 'min' })
  * @returns {string} Plain-text formatted daily summary
  */
-export function formatDailySummary(result, targets = null, customFoods = []) {
+export function formatDailySummary(result, targets = null, customFoods = [], targetModes = null) {
   if (!result || typeof result !== 'object') {
     return '';
   }
 
-  const resolvedTargets = targets || result.targets || {
-    calories: 0,
-    protein: 0,
-    carbs: 0,
-    fat: 0
-  };
+  const resolvedTargets = targets || result.targets || {};
 
   const totals = result.totals || {
     calories: 0,
@@ -247,35 +427,55 @@ export function formatDailySummary(result, targets = null, customFoods = []) {
     effectiveDeviations = null;
   }
 
-  const getDev = (key) => {
-    if (effectiveDeviations && effectiveDeviations[key]) {
-      return effectiveDeviations[key];
+  const evaluatedAll = evaluateAllNutrientTargets(effectiveTotals, resolvedTargets, { targetModes });
+  const getEval = (key) => {
+    const existing = effectiveDeviations?.[key];
+    const computed = evaluatedAll[key];
+    if (existing && typeof existing === 'object') {
+      if ('state' in existing && targets === null && targetModes === null) {
+        return existing;
+      }
+      if (
+        !('state' in existing) &&
+        computed.state === 'evaluable' &&
+        computed.deviationType === 'signed' &&
+        typeof existing.absolute === 'number' &&
+        Number.isFinite(existing.absolute)
+      ) {
+        return {
+          ...computed,
+          absolute: existing.absolute,
+          signedDifference: existing.absolute,
+          percentage: typeof existing.percentage === 'number' && Number.isFinite(existing.percentage)
+            ? existing.percentage
+            : computed.percentage
+        };
+      }
     }
-    const val = effectiveTotals[key];
-    if (typeof val !== 'number' || !Number.isFinite(val)) {
-      return { absolute: 0, percentage: 0 };
-    }
-    const absDev = val - (resolvedTargets[key] || 0);
-    const tgt = resolvedTargets[key] || 0;
-    const pctDev = tgt > 0 ? (absDev / tgt) * 100 : 0;
-    return { absolute: absDev, percentage: pctDev };
+    return computed;
   };
 
-  const calDev = getDev('calories');
-  const proDev = getDev('protein');
-  const carbDev = getDev('carbs');
-  const fatDev = getDev('fat');
+  const calEval = getEval('calories');
+  const proEval = getEval('protein');
+  const carbEval = getEval('carbs');
+  const fatEval = getEval('fat');
 
-  const calTarget = Math.round(resolvedTargets.calories || 0);
-  const proTarget = resolvedTargets.protein !== undefined && resolvedTargets.protein !== null
-    ? (Number.isInteger(resolvedTargets.protein) ? String(resolvedTargets.protein) : Number(resolvedTargets.protein).toString())
-    : '0';
-  const carbTarget = resolvedTargets.carbs !== undefined && resolvedTargets.carbs !== null
-    ? (Number.isInteger(resolvedTargets.carbs) ? String(resolvedTargets.carbs) : Number(resolvedTargets.carbs).toString())
-    : '0';
-  const fatTarget = resolvedTargets.fat !== undefined && resolvedTargets.fat !== null
-    ? (Number.isInteger(resolvedTargets.fat) ? String(resolvedTargets.fat) : Number(resolvedTargets.fat).toString())
-    : '0';
+  const fmtTargetNum = (ev, fallback = '—') => {
+    if (!ev || !ev.configured) return fallback;
+    if (ev.mode === TARGET_MODES.RANGE && ev.targetRange) {
+      const minStr = ev.targetRange.min !== null ? String(ev.targetRange.min) : '0';
+      const maxStr = ev.targetRange.max !== null ? String(ev.targetRange.max) : '∞';
+      return `${minStr}–${maxStr}`;
+    }
+    if (typeof ev.target !== 'number' || !Number.isFinite(ev.target)) return fallback;
+    if (ev.nutrient === 'calories') return String(Math.round(ev.target));
+    return Number.isInteger(ev.target) ? String(ev.target) : Number(ev.target).toString();
+  };
+
+  const calTarget = fmtTargetNum(calEval, '0');
+  const proTarget = fmtTargetNum(proEval, '0');
+  const carbTarget = fmtTargetNum(carbEval, '0');
+  const fatTarget = fmtTargetNum(fatEval, '0');
 
   const lines = [
     'DAILY SUMMARY',
@@ -325,26 +525,59 @@ export function formatDailySummary(result, targets = null, customFoods = []) {
     return `${prefix}${isKcal ? Math.round(val) : val.toFixed(1)}`;
   };
 
-  lines.push(`Calories: ${fmtSummaryMacroVal('calories', true)} / ${calTarget} kcal ${formatCalorieDeviation(calDev.absolute, calDev.percentage)}`);
-  lines.push(`Protein: ${fmtSummaryMacroVal('protein', false)} / ${proTarget} g ${formatMacroDeviation(proDev.absolute, proDev.percentage)}`);
-  lines.push(`Carbs: ${fmtSummaryMacroVal('carbs', false)} / ${carbTarget} g ${formatMacroDeviation(carbDev.absolute, carbDev.percentage)}`);
-  lines.push(`Fat: ${fmtSummaryMacroVal('fat', false)} / ${fatTarget} g ${formatMacroDeviation(fatDev.absolute, fatDev.percentage)}`);
+  const formatPrimarySummaryLine = (label, ev, key, isKcal, unit) => {
+    const valStr = fmtSummaryMacroVal(key, isKcal);
+    if (!ev.configured) {
+      return `${label}: ${valStr} ${unit}`;
+    }
+    const targetDisplay = formatNutrientTarget(ev, { includeUnit: false });
+    if (ev.state === 'unevaluable') {
+      return `${label}: ${valStr} / ${targetDisplay} ${unit} (${ev.statusLabel.toLowerCase()})`;
+    }
+    if (ev.deviationType === 'signed' && ev.percentage !== null) {
+      const devFormatted = isKcal
+        ? formatCalorieDeviation(ev.absolute, ev.percentage)
+        : formatMacroDeviation(ev.absolute, ev.percentage);
+      return `${label}: ${valStr} / ${targetDisplay} ${unit} ${devFormatted}`;
+    }
+    const fmtEv = formatNutrientEvaluation(ev);
+    return `${label}: ${valStr} / ${targetDisplay} ${unit} — ${fmtEv.statusText} (${fmtEv.deviationText})`;
+  };
 
-  const hasSecondaryTotals = ADDITIONAL_NUTRIENTS.some(
-    k => effectiveTotals[k] !== undefined || effectiveTotals[`${k}Unknown`] !== undefined
+  lines.push(formatPrimarySummaryLine('Calories', calEval, 'calories', true, 'kcal'));
+  lines.push(formatPrimarySummaryLine('Protein', proEval, 'protein', false, 'g'));
+  lines.push(formatPrimarySummaryLine('Carbs', carbEval, 'carbs', false, 'g'));
+  lines.push(formatPrimarySummaryLine('Fat', fatEval, 'fat', false, 'g'));
+
+  const hasSecondaryInfo = ADDITIONAL_NUTRIENTS.some(
+    k => effectiveTotals[k] !== undefined || effectiveTotals[`${k}Unknown`] !== undefined || getEval(k).configured
   );
-  if (hasSecondaryTotals) {
+  if (hasSecondaryInfo) {
     ADDITIONAL_NUTRIENTS.forEach(k => {
       const meta = NUTRIENT_META[k];
+      const ev = getEval(k);
       const val = effectiveTotals[k];
       const isUnknown = Boolean(effectiveTotals[`${k}Unknown`]);
-      if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
-        lines.push(`${meta.label}: —`);
-      } else {
-        const prefix = isUnknown ? '≥' : '';
-        const note = isUnknown ? ' (partial)' : '';
-        lines.push(`${meta.label}: ${prefix}${formatCleanNutrient(val, { decimals: 1 })} ${meta.unit}${note}`);
+      const hasVal = val !== null && val !== undefined && typeof val === 'number' && Number.isFinite(val);
+      const valStr = hasVal ? `${isUnknown ? '≥' : ''}${formatCleanNutrient(val, { decimals: 1 })}` : '—';
+
+      if (!ev.configured) {
+        if (!hasVal) {
+          lines.push(`${meta.label}: —`);
+        } else {
+          const note = isUnknown ? ' (partial)' : '';
+          lines.push(`${meta.label}: ${valStr} ${meta.unit}${note}`);
+        }
+        return;
       }
+
+      const tgtStr = formatNutrientTarget(ev, { includeUnit: true });
+      if (ev.state === 'unevaluable') {
+        lines.push(`${meta.label}: ${hasVal ? `${valStr} ${meta.unit}` : '—'} / ${tgtStr} (${ev.statusLabel.toLowerCase()})`);
+        return;
+      }
+      const fmtEv = formatNutrientEvaluation(ev);
+      lines.push(`${meta.label}: ${valStr} ${meta.unit} / ${tgtStr} — ${fmtEv.statusText} (${fmtEv.deviationText})`);
     });
   }
 

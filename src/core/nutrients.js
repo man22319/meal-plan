@@ -161,3 +161,417 @@ export function formatCleanNutrient(value, { decimals = 1 } = {}) {
   }
   return rounded.toFixed(decimals);
 }
+
+// ── Target Semantics & Centralized Evaluation ──
+
+export const TARGET_MODES = Object.freeze({
+  EXACT: 'exact',
+  MIN: 'min',
+  MAX: 'max',
+  RANGE: 'range'
+});
+
+export const DEFAULT_TARGET_MODES = Object.freeze({
+  calories: TARGET_MODES.EXACT,
+  protein: TARGET_MODES.EXACT,
+  carbs: TARGET_MODES.EXACT,
+  fat: TARGET_MODES.EXACT,
+  fiber: TARGET_MODES.MIN,
+  sodium: TARGET_MODES.MAX,
+  potassium: TARGET_MODES.MIN
+});
+
+export const SUPPORTED_TARGET_MODES = Object.freeze({
+  calories: Object.freeze([TARGET_MODES.EXACT]),
+  protein: Object.freeze([TARGET_MODES.EXACT, TARGET_MODES.MIN]),
+  carbs: Object.freeze([TARGET_MODES.EXACT]),
+  fat: Object.freeze([TARGET_MODES.EXACT]),
+  fiber: Object.freeze([TARGET_MODES.MIN]),
+  sodium: Object.freeze([TARGET_MODES.MAX]),
+  potassium: Object.freeze([TARGET_MODES.MIN])
+});
+
+const DEFAULT_EXACT_TOLERANCE = Object.freeze({
+  calories: 1,
+  protein: 0.05,
+  carbs: 0.05,
+  fat: 0.05,
+  fiber: 0.05,
+  sodium: 0.05,
+  potassium: 0.05
+});
+
+const CONSTRAINT_ZERO_EPS = 1e-9;
+
+/**
+ * Resolves the effective target constraint mode for a nutrient.
+ * Falls back to the nutrient's canonical default mode if the supplied mode
+ * is missing or unsupported for that nutrient.
+ *
+ * @param {string} nutrient
+ * @param {object|string|null} [targetModesOrMode=null]
+ * @returns {'exact'|'min'|'max'}
+ */
+export function resolveTargetMode(nutrient, targetModesOrMode = null) {
+  const fallback = DEFAULT_TARGET_MODES[nutrient] || TARGET_MODES.EXACT;
+  const supported = SUPPORTED_TARGET_MODES[nutrient] || [TARGET_MODES.EXACT];
+  const candidate = typeof targetModesOrMode === 'string'
+    ? targetModesOrMode
+    : targetModesOrMode?.[nutrient];
+  return supported.includes(candidate) ? candidate : fallback;
+}
+
+/**
+ * Normalizes a raw target entry (number, range object { min, max }, or config object)
+ * without coercing unconfigured/missing targets to 0.
+ *
+ * @param {string} nutrient
+ * @param {*} rawTarget
+ * @param {object|string|null} [targetModesOrMode=null]
+ * @returns {{ configured: boolean, value: number|null, min: number|null, max: number|null, mode: string, valid: boolean }}
+ */
+export function normalizeTargetConfig(nutrient, rawTarget, targetModesOrMode = null) {
+  const baseMode = resolveTargetMode(nutrient, targetModesOrMode);
+
+  if (rawTarget === null || rawTarget === undefined || rawTarget === '' || typeof rawTarget === 'boolean') {
+    return { configured: false, value: null, min: null, max: null, mode: baseMode, valid: true };
+  }
+
+  if (typeof rawTarget === 'number') {
+    if (!Number.isFinite(rawTarget) || rawTarget < 0) {
+      return { configured: true, value: null, min: null, max: null, mode: baseMode, valid: false };
+    }
+    return { configured: true, value: rawTarget, min: null, max: null, mode: baseMode, valid: true };
+  }
+
+  if (typeof rawTarget === 'object' && !Array.isArray(rawTarget)) {
+    const rawMin = rawTarget.min !== undefined ? rawTarget.min : rawTarget.lower;
+    const rawMax = rawTarget.max !== undefined ? rawTarget.max : rawTarget.upper;
+    const hasMinKey = rawMin !== undefined && rawMin !== null && rawMin !== '';
+    const hasMaxKey = rawMax !== undefined && rawMax !== null && rawMax !== '';
+
+    const explicitMode = rawTarget.mode || rawTarget.type || null;
+    const effectiveMode = explicitMode ? resolveTargetMode(nutrient, explicitMode) : baseMode;
+
+    if (hasMinKey || hasMaxKey) {
+      const min = hasMinKey ? parseOptionalNutrient(rawMin) : null;
+      const max = hasMaxKey ? parseOptionalNutrient(rawMax) : null;
+      if ((hasMinKey && min === null) || (hasMaxKey && max === null)) {
+        return { configured: true, value: null, min, max, mode: TARGET_MODES.RANGE, valid: false };
+      }
+      if (min !== null && max !== null && min > max) {
+        return { configured: true, value: null, min, max, mode: TARGET_MODES.RANGE, valid: false };
+      }
+      if (min !== null && max !== null) {
+        return { configured: true, value: null, min, max, mode: TARGET_MODES.RANGE, valid: true };
+      }
+      if (min !== null) {
+        return { configured: true, value: min, min, max: null, mode: TARGET_MODES.MIN, valid: true };
+      }
+      return { configured: true, value: max, min: null, max, mode: TARGET_MODES.MAX, valid: true };
+    }
+
+    if ('value' in rawTarget) {
+      if (rawTarget.value === null || rawTarget.value === undefined || rawTarget.value === '') {
+        return { configured: false, value: null, min: null, max: null, mode: effectiveMode, valid: true };
+      }
+      const parsedVal = parseOptionalNutrient(rawTarget.value);
+      if (parsedVal === null) {
+        return { configured: true, value: null, min: null, max: null, mode: effectiveMode, valid: false };
+      }
+      return { configured: true, value: parsedVal, min: null, max: null, mode: effectiveMode, valid: true };
+    }
+  }
+
+  return { configured: true, value: null, min: null, max: null, mode: baseMode, valid: false };
+}
+
+/**
+ * Returns true if a nutrient has an explicitly configured target (including 0 or a range).
+ *
+ * @param {string} nutrient
+ * @param {object|null|undefined} targets
+ * @returns {boolean}
+ */
+export function isTargetConfigured(nutrient, targets) {
+  if (!targets || typeof targets !== 'object') return false;
+  return normalizeTargetConfig(nutrient, targets[nutrient]).configured;
+}
+
+/**
+ * Evaluates a single nutrient's actual intake against its optional target configuration.
+ *
+ * Distinct states:
+ * - 'unconfigured': No target set. Does not fabricate deviation, percentage, or compliance.
+ * - 'unevaluable': Target exists, but intake is missing (null) or incomplete (isUnknown = true).
+ *                  Preserves the configured target; never substitutes 0 or reports false compliance.
+ * - 'evaluable': Target exists and intake is complete and numeric. Computes exact signed deviation,
+ *                minimum shortfall S = max(0, T - A), maximum excess E = max(0, A - T), or range check.
+ *
+ * @param {string} nutrient
+ * @param {number|null|undefined} actual
+ * @param {*} rawTarget
+ * @param {object} [options={}]
+ * @returns {object}
+ */
+export function evaluateNutrientTarget(nutrient, actual, rawTarget, options = {}) {
+  const {
+    isUnknown = false,
+    mode = null,
+    targetModes = null,
+    tolerance = null
+  } = options;
+
+  const cfg = normalizeTargetConfig(nutrient, rawTarget, mode ?? targetModes);
+  const hasNumericActual = typeof actual === 'number' && Number.isFinite(actual);
+  const cleanActual = hasNumericActual ? actual : null;
+  const isPartial = Boolean(isUnknown && hasNumericActual);
+  const targetRange = cfg.mode === TARGET_MODES.RANGE ? { min: cfg.min, max: cfg.max } : null;
+
+  // State A: Unconfigured
+  if (!cfg.configured) {
+    return {
+      nutrient,
+      state: 'unconfigured',
+      mode: cfg.mode,
+      configured: false,
+      evaluable: false,
+      actual: cleanActual,
+      isPartial,
+      target: null,
+      targetRange: null,
+      deviationType: null,
+      absolute: null,
+      signedDifference: null,
+      percentage: null,
+      met: null,
+      status: 'unconfigured',
+      statusLabel: '',
+      reason: null
+    };
+  }
+
+  // Invalid target configuration
+  if (!cfg.valid) {
+    return {
+      nutrient,
+      state: 'unevaluable',
+      mode: cfg.mode,
+      configured: true,
+      evaluable: false,
+      actual: cleanActual,
+      isPartial,
+      target: cfg.value,
+      targetRange,
+      deviationType: null,
+      absolute: null,
+      signedDifference: null,
+      percentage: null,
+      met: null,
+      status: 'unevaluable',
+      statusLabel: 'Invalid target',
+      reason: 'invalid_target'
+    };
+  }
+
+  // State C: Configured but unevaluable (missing or incomplete intake)
+  if (!hasNumericActual || isUnknown) {
+    return {
+      nutrient,
+      state: 'unevaluable',
+      mode: cfg.mode,
+      configured: true,
+      evaluable: false,
+      actual: cleanActual,
+      isPartial,
+      target: cfg.value,
+      targetRange,
+      deviationType: null,
+      absolute: null,
+      signedDifference: null,
+      percentage: null,
+      met: null,
+      status: 'unevaluable',
+      statusLabel: hasNumericActual ? 'Insufficient data' : 'Data unavailable',
+      reason: hasNumericActual ? 'incomplete_intake' : 'missing_intake'
+    };
+  }
+
+  // State B: Configured and evaluable
+  if (cfg.mode === TARGET_MODES.RANGE) {
+    const { min, max } = targetRange;
+    if (min !== null && cleanActual < min - CONSTRAINT_ZERO_EPS) {
+      const shortfall = min - cleanActual;
+      return {
+        nutrient,
+        state: 'evaluable',
+        mode: cfg.mode,
+        configured: true,
+        evaluable: true,
+        actual: cleanActual,
+        isPartial: false,
+        target: null,
+        targetRange,
+        deviationType: 'shortfall',
+        absolute: shortfall,
+        signedDifference: cleanActual - min,
+        percentage: min > 0 ? (shortfall / min) * 100 : null,
+        met: false,
+        status: 'shortfall',
+        statusLabel: 'Below range',
+        reason: null
+      };
+    }
+    if (max !== null && cleanActual > max + CONSTRAINT_ZERO_EPS) {
+      const excess = cleanActual - max;
+      return {
+        nutrient,
+        state: 'evaluable',
+        mode: cfg.mode,
+        configured: true,
+        evaluable: true,
+        actual: cleanActual,
+        isPartial: false,
+        target: null,
+        targetRange,
+        deviationType: 'excess',
+        absolute: excess,
+        signedDifference: cleanActual - max,
+        percentage: max > 0 ? (excess / max) * 100 : null,
+        met: false,
+        status: 'excess',
+        statusLabel: 'Above range',
+        reason: null
+      };
+    }
+    return {
+      nutrient,
+      state: 'evaluable',
+      mode: cfg.mode,
+      configured: true,
+      evaluable: true,
+      actual: cleanActual,
+      isPartial: false,
+      target: null,
+      targetRange,
+      deviationType: 'range',
+      absolute: 0,
+      signedDifference: 0,
+      percentage: 0,
+      met: true,
+      status: 'met',
+      statusLabel: 'Within range',
+      reason: null
+    };
+  }
+
+  const target = cfg.value;
+  const signedDifference = cleanActual - target;
+
+  if (cfg.mode === TARGET_MODES.MIN) {
+    const rawShortfall = Math.max(0, target - cleanActual);
+    const shortfall = rawShortfall <= CONSTRAINT_ZERO_EPS ? 0 : rawShortfall;
+    const met = shortfall === 0;
+    return {
+      nutrient,
+      state: 'evaluable',
+      mode: cfg.mode,
+      configured: true,
+      evaluable: true,
+      actual: cleanActual,
+      isPartial: false,
+      target,
+      targetRange: null,
+      deviationType: 'shortfall',
+      absolute: shortfall,
+      signedDifference,
+      percentage: target > 0 ? (shortfall / target) * 100 : null,
+      met,
+      status: met ? 'met' : 'shortfall',
+      statusLabel: met ? 'Met' : 'Shortfall',
+      reason: null
+    };
+  }
+
+  if (cfg.mode === TARGET_MODES.MAX) {
+    const rawExcess = Math.max(0, cleanActual - target);
+    const excess = rawExcess <= CONSTRAINT_ZERO_EPS ? 0 : rawExcess;
+    const met = excess === 0;
+    return {
+      nutrient,
+      state: 'evaluable',
+      mode: cfg.mode,
+      configured: true,
+      evaluable: true,
+      actual: cleanActual,
+      isPartial: false,
+      target,
+      targetRange: null,
+      deviationType: 'excess',
+      absolute: excess,
+      signedDifference,
+      percentage: target > 0 ? (excess / target) * 100 : null,
+      met,
+      status: met ? 'met' : 'excess',
+      statusLabel: met ? 'Met' : 'Excess',
+      reason: null
+    };
+  }
+
+  // Exact target: D = A - T, D% = ((A - T) / T) * 100 (null when T = 0)
+  const tol = typeof tolerance === 'number' && Number.isFinite(tolerance) && tolerance >= 0
+    ? tolerance
+    : (DEFAULT_EXACT_TOLERANCE[nutrient] ?? 0.05);
+  const absDiff = Math.abs(signedDifference);
+  const met = absDiff < tol;
+  const status = met ? 'met' : (signedDifference > 0 ? 'above' : 'below');
+  const statusLabel = met ? 'Met' : (signedDifference > 0 ? 'Above target' : 'Below target');
+
+  return {
+    nutrient,
+    state: 'evaluable',
+    mode: TARGET_MODES.EXACT,
+    configured: true,
+    evaluable: true,
+    actual: cleanActual,
+    isPartial: false,
+    target,
+    targetRange: null,
+    deviationType: 'signed',
+    absolute: signedDifference,
+    signedDifference,
+    percentage: target > 0 ? (signedDifference / target) * 100 : null,
+    met,
+    status,
+    statusLabel,
+    reason: null
+  };
+}
+
+/**
+ * Evaluates all seven canonical nutrients against the supplied target map.
+ * Never omits a nutrient from the returned evaluation object.
+ *
+ * @param {object|null|undefined} totals - Nutrient totals object (with optional <key>Unknown flags)
+ * @param {object|null|undefined} targets - Target configuration map
+ * @param {object} [options={}]
+ * @returns {Record<string, object>}
+ */
+export function evaluateAllNutrientTargets(totals, targets, options = {}) {
+  const { targetModes = null, tolerances = null } = options;
+  const evaluations = {};
+
+  ALL_NUTRIENTS.forEach(k => {
+    const actual = totals?.[k];
+    const isUnknown = Boolean(totals?.[`${k}Unknown`]);
+    const rawTarget = targets?.[k];
+    const tol = tolerances && typeof tolerances[k] === 'number' ? tolerances[k] : null;
+    evaluations[k] = evaluateNutrientTarget(k, actual, rawTarget, {
+      isUnknown,
+      targetModes,
+      tolerance: tol
+    });
+  });
+
+  return evaluations;
+}

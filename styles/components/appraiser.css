@@ -65,7 +65,7 @@
 }
 
 .appraisal-key-title {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.78rem;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -77,7 +77,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px 12px;
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.72rem;
   font-variant-numeric: tabular-nums;
   color: var(--silver);
@@ -88,7 +88,7 @@
 }
 
 .appraisal-key-note {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.74rem;
   line-height: 1.4;
   color: var(--muted);
@@ -107,7 +107,7 @@
 }
 
 .appraisal-key-group-label {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.68rem;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -135,7 +135,7 @@
 }
 
 .appraisal-key-abbr {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.68rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -150,7 +150,7 @@
 }
 
 .appraisal-key-text {
-  font-family: 'Barlow', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.76rem;
   line-height: 1.35;
   color: var(--silver);
@@ -193,7 +193,7 @@
 }
 
 .ing-appraisal-group-lbl {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.50rem;
   letter-spacing: 0.8px;
   text-transform: uppercase;
@@ -219,13 +219,13 @@
 }
 
 .appraisal-servings-suffix {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.52rem;
   color: var(--dim);
 }
 
 .appraisal-servings-qty {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.50rem;
   color: var(--dim);
   line-height: 1.15;
@@ -248,7 +248,7 @@
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 2px 6px;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.59rem;
   line-height: 1.25;
   color: var(--silver);
@@ -347,7 +347,7 @@
 }
 
 .appraisal-detail-abbr {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.58rem;
   font-weight: 600;
   color: var(--white);
@@ -358,7 +358,7 @@
 }
 
 .appraisal-detail-name {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.84rem;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -367,7 +367,7 @@
 }
 
 .appraisal-detail-cat {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.52rem;
   color: var(--muted);
   border: 1px solid var(--border);
@@ -381,7 +381,7 @@
   background: none;
   border: 1px solid transparent;
   color: var(--muted);
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.9rem;
   width: 22px;
   height: 22px;
@@ -421,7 +421,7 @@
 }
 
 .appraisal-detail-lbl {
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 0.52rem;
   letter-spacing: 0.7px;
   text-transform: uppercase;
@@ -429,20 +429,20 @@
 }
 
 .appraisal-detail-val {
-  font-family: 'Barlow', sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.69rem;
   color: var(--silver);
   word-break: break-word;
 }
 
 .appraisal-detail-val.appraisal-mono {
-  font-family: var(--font-mono, 'IBM Plex Mono', monospace);
+  font-family: var(--font-mono);
   font-size: 0.62rem;
   color: var(--silver);
 }
 
 .appraisal-detail-val.appraisal-math {
-  font-family: var(--font-sans, 'Barlow', sans-serif);
+  font-family: var(--font-sans);
   font-size: 0.76rem;
   color: var(--white);
   overflow-x: auto;
