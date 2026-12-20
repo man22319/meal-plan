@@ -623,7 +623,6 @@ function identifyLimitingConstraints({
   macroCheck,
   meta,
   bounds,
-  verifiedQty,
   verifiedServings,
   verifiedResult,
   threshold,

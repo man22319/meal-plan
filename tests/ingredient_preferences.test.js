@@ -34,12 +34,9 @@ import {
   PREFERENCE_STATES,
   DEFAULT_PREFERENCE_WEIGHT,
   DEFAULT_INGREDIENTS,
-  DEFAULT_TARGETS,
-  DEFAULT_MEALS,
   resolvePreference
 } from '../src/core/state.js';
 import { solveModel, Optimization } from '../src/core/solver.js';
-import { Validation } from '../src/core/validation.js';
 import { Persistence, ImportExport } from '../src/io/persistence.js';
 import { recordIntakeSnapshot, createIntakeSnapshot } from '../src/core/history.js';
 import { UI } from '../src/ui/render.js';

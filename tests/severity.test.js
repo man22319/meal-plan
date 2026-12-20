@@ -24,7 +24,6 @@ import {
 import { getWeekContext, shiftWeekDateKey } from '../src/core/weekContext.js';
 import {
   violation,
-  classifySeverity,
   readSnapshotNutrientValue,
   computeAdaptiveTolerance,
   evaluateDailySeverity,

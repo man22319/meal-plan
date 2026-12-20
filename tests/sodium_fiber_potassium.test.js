@@ -40,9 +40,7 @@ import { Validation } from '../src/core/validation.js';
 import { Persistence, ImportExport } from '../src/io/persistence.js';
 import {
   addCustomFood,
-  updateCustomFood,
-  createCustomFoodFromIngredient,
-  aggregateCustomFoods
+  createCustomFoodFromIngredient
 } from '../src/core/customFoods.js';
 import { solveModel, extractResults, Optimization } from '../src/core/solver.js';
 import { aggregateIngredients, calculateConsumption } from '../src/core/consumption.js';
@@ -999,9 +997,9 @@ export function runSodiumFiberPotassiumTestSuite() {
       deviations: { calories: { absolute: 0, percentage: 0 }, protein: { absolute: 0, percentage: 0 }, carbs: { absolute: 0, percentage: 0 }, fat: { absolute: 0, percentage: 0 } }
     };
 
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(seededIngredients));
-    localStorage.setItem(INTAKE_KEY, JSON.stringify(seededHistory));
-    localStorage.setItem(RESULT_KEY, JSON.stringify(seededResult));
+    global.localStorage.setItem(STORAGE_KEY, JSON.stringify(seededIngredients));
+    global.localStorage.setItem(INTAKE_KEY, JSON.stringify(seededHistory));
+    global.localStorage.setItem(RESULT_KEY, JSON.stringify(seededResult));
 
     assert.strictEqual(Persistence.load(), true);
 
@@ -1016,7 +1014,7 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.strictEqual(loadedSnap.mealTotals.meal_lunch.sodium, 74);
 
     // Verify persisted back into localStorage
-    const storedHistory = JSON.parse(localStorage.getItem(INTAKE_KEY));
+    const storedHistory = JSON.parse(global.localStorage.getItem(INTAKE_KEY));
     assert.strictEqual(storedHistory['2026-11-01'].totals.fiber, 8);
     assert.strictEqual(storedHistory['2026-11-01'].totals.sodium, 74);
     assert.strictEqual(storedHistory['2026-11-01'].totals.potassium, 584);
@@ -1028,7 +1026,7 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.strictEqual(state.result.combinedTotals.fiber, 8);
     assert.strictEqual(state.result.combinedTotals.potassium, 328);
 
-    const storedResult = JSON.parse(localStorage.getItem(RESULT_KEY));
+    const storedResult = JSON.parse(global.localStorage.getItem(RESULT_KEY));
     assert.strictEqual(storedResult.combinedTotals.potassium, 328);
 
     // Subsequent Optimization.recalculateHistoricalNutrients() is idempotent
@@ -1146,7 +1144,7 @@ export function runSodiumFiberPotassiumTestSuite() {
       assert.strictEqual(importedSnap.totals.potassium, 246);
       assert.strictEqual(importedSnap.mealTotals.meal_breakfast.potassium, 246);
 
-      const saved = JSON.parse(localStorage.getItem(INTAKE_KEY));
+      const saved = JSON.parse(global.localStorage.getItem(INTAKE_KEY));
       assert.strictEqual(saved['2026-10-15'].totals.fiber, 6);
       assert.strictEqual(saved['2026-10-15'].totals.sodium, 3);
       assert.strictEqual(saved['2026-10-15'].totals.potassium, 246);

@@ -44,6 +44,7 @@ import {
   recordSolveStarted,
   getStatsForNerdsSnapshot,
   collectSolveTelemetry,
+  computeRelativeGapFraction,
   recordSolveCompleted
 } from '../src/core/solverStats.js';
 import { calculateTotalError } from '../src/core/maxConsumption.js';
@@ -449,6 +450,468 @@ export function runStatsForNerdsTestSuite() {
     }
 
     console.log('[PASS] [SFN-6] Grouped UI Rendering, Expandable Debug Drawer & Safety Checks');
+  }
+
+  // ── [SFN-7] MILP Dual Bound, Termination Reason, Relative Gap & Regression Tests ──
+  {
+    // Helper to build telemetry from a real vendor solver model run
+    const runVendorMilpTelemetry = (model) => {
+      const raw = global.solver.Solve(model);
+      const built = { model, prefCostByVar: {} };
+      return {
+        raw,
+        tab: global.solver.lastSolvedModel.tableau,
+        telem: collectSolveTelemetry({
+          phase: 'solve',
+          built,
+          solverInstance: global.solver,
+          raw,
+          result: raw?.feasible ? { combinedTotals: {}, combinedDeviations: {} } : null,
+          timings: { modelBuildMs: 0, solveMs: 1, extractMs: 0, totalMs: 1 },
+          customState: state
+        })
+      };
+    };
+
+    // 7A. Exact reproduction: root LP gap 0.0285% (1.529353 vs 1.528917), tree exhausted -> proven OPTIMAL with 0% final gap
+    {
+      const { raw, tab, telem } = runVendorMilpTelemetry({
+        optimize: 'cost',
+        opType: 'min',
+        options: { tolerance: 0.0001, timeout: 5000 },
+        constraints: { c1: { min: 1 }, c2: { min: 0.5 } },
+        variables: {
+          a: { cost: 1.528481, c1: 1 },
+          b: { cost: 0.000872, c2: 1 }
+        },
+        binaries: { b: 1 }
+      });
+      assert.strictEqual(raw.feasible, true);
+      assert.strictEqual(raw.result, 1.529353);
+      assert.strictEqual(tab.terminationReason, 'TREE_EXHAUSTED');
+      assert.strictEqual(tab.remainingOpenNodes, 0);
+      assert.strictEqual(telem.performance.finalStatus, 'OPTIMAL');
+      assert.strictEqual(telem.performance.solverTerminationReason, 'TREE_EXHAUSTED');
+      assert.strictEqual(telem.performance.bestObjective, 1.529353);
+      assert.strictEqual(telem.performance.bestBound, 1.529353);
+      assert.strictEqual(telem.performance.absoluteGap, 0);
+      assert.strictEqual(telem.performance.relativeGap, 0);
+      assert.strictEqual(telem.performance.rootLpBound, 1.528917);
+      assert.strictEqual(telem.performance.rootRelativeGap.toFixed(4), '0.0285');
+      assert.ok(telem.debug.terminationReason.includes('exhausted search tree'));
+    }
+
+    // 7B. Early termination within MIP gap tolerance (nonzero remaining gap <= tolerance, open nodes > 0)
+    {
+      // Construct a multi-variable knapsack/set-cover MILP where root LP gives an integer incumbent
+      // only after branching, leaving open nodes within a generous tolerance (e.g. 20%).
+      // min 10*x + 2*y1 + 2*y2 + 2*y3 + 2*y4
+      // s.t. x >= 1, y1+y2+y3+y4 >= 1.5 (all binary, so root LP = 10 + 3 = 13, IP = 10 + 4 = 14, gap = 1/14 = 7.14% <= 20%)
+      const { tab, telem } = runVendorMilpTelemetry({
+        optimize: 'cost',
+        opType: 'min',
+        options: { tolerance: 0.20, timeout: 5000 },
+        constraints: { c1: { min: 1 }, c2: { min: 1.5 } },
+        variables: {
+          x: { cost: 10, c1: 1 },
+          y1: { cost: 2, c2: 1 },
+          y2: { cost: 2, c2: 1 },
+          y3: { cost: 2, c2: 1 },
+          y4: { cost: 2, c2: 1 }
+        },
+        binaries: { y1: 1, y2: 1, y3: 1, y4: 1 }
+      });
+      assert.strictEqual(tab.terminationReason, 'GAP_TOLERANCE_SATISFIED');
+      assert.ok(tab.remainingOpenNodes > 0, 'Early gap termination should leave open nodes');
+      assert.strictEqual(telem.performance.finalStatus, 'OPTIMAL');
+      assert.strictEqual(telem.performance.solverTerminationReason, 'GAP_TOLERANCE_SATISFIED');
+      assert.strictEqual(telem.performance.bestObjective, 14);
+      assert.strictEqual(telem.performance.bestBound, 13);
+      assert.ok(telem.performance.relativeGap > 0 && telem.performance.relativeGap <= 20.0);
+      assert.ok(telem.debug.terminationReason.includes('within MIP gap tolerance'));
+    }
+
+    // 7C. Timeout with an unresolved gap (even when isIntegral === true and solveMs < timeoutMs)
+    {
+      const fakeBuilt = {
+        model: {
+          optimize: 'cost',
+          opType: 'min',
+          options: { tolerance: 0.0001, timeout: 300 },
+          constraints: { a: { equal: 1 } },
+          variables: { x: { cost: 1, a: 1 } },
+          binaries: { x: 1 }
+        },
+        prefCostByVar: {}
+      };
+      const fakeTimeoutSolver = {
+        lastSolvedModel: {
+          isMinimization: true,
+          tolerance: 0.0001,
+          timeout: 300,
+          messages: [],
+          tableau: {
+            precision: 1e-8,
+            height: 2,
+            width: 3,
+            nVars: 1,
+            density: () => 0.5,
+            simplexIters: 40,
+            branchAndCutIterations: 40,
+            remainingOpenNodes: 12,
+            hasIncumbent: true,
+            incumbentValue: 1.529353,
+            rootLpBound: 1.528917,
+            bestBound: 1.529000,
+            terminationReason: 'TIMEOUT',
+            isIntegral: () => true
+          }
+        }
+      };
+      const timeoutTelem = collectSolveTelemetry({
+        phase: 'solve',
+        built: fakeBuilt,
+        solverInstance: fakeTimeoutSolver,
+        raw: { feasible: true, bounded: true, isIntegral: true, result: 1.529353 },
+        result: { combinedTotals: {}, combinedDeviations: {} },
+        // Deliberately below 300 ms to prove telemetry trusts explicit TIMEOUT rather than clock heuristic
+        timings: { modelBuildMs: 1, solveMs: 299.4, extractMs: 0, totalMs: 300.4 },
+        customState: state
+      });
+      assert.strictEqual(timeoutTelem.performance.finalStatus, 'FEASIBLE (TIMEOUT / NON-OPTIMAL)');
+      assert.strictEqual(timeoutTelem.performance.solverTerminationReason, 'TIMEOUT');
+      assert.strictEqual(timeoutTelem.performance.remainingOpenNodes, 12);
+      assert.strictEqual(timeoutTelem.performance.bestBound, 1.529000);
+      assert.strictEqual(timeoutTelem.performance.rootLpBound, 1.528917);
+      assert.ok(timeoutTelem.performance.relativeGap > 0.01);
+      assert.ok(timeoutTelem.performance.rootRelativeGap > timeoutTelem.performance.relativeGap);
+    }
+
+    // 7C-bis. Real vendor timeout via huge branching model with tiny timeout (1 ms)
+    {
+      const vars = {};
+      const bins = {};
+      for (let k = 0; k < 18; k++) {
+        vars[`y_${k}`] = { cost: 1 + (k % 3) * 0.01, cap: 1 };
+        bins[`y_${k}`] = 1;
+      }
+      const { tab, telem } = runVendorMilpTelemetry({
+        optimize: 'cost',
+        opType: 'min',
+        options: { tolerance: 0.0001, timeout: 1 },
+        constraints: { cap: { min: 9.5 } },
+        variables: vars,
+        binaries: bins
+      });
+      assert.ok(tab.terminationReason === 'TIMEOUT' || tab.terminationReason === 'TIMEOUT_NO_INCUMBENT', `Expected real timeout, got ${tab.terminationReason}`);
+      assert.notStrictEqual(telem.performance.finalStatus, 'OPTIMAL');
+      assert.ok(tab.remainingOpenNodes > 0, 'Timed-out solve must report remaining open nodes');
+    }
+
+    // 7D. Negative & zero objectives (min & max)
+    {
+      // Negative minimization: min -10*a - 3*b, s.t. a <= 1, b <= 0.5 (b binary)
+      // LP = -11.5, IP = -10, tree exhausted -> final bound = -10, gap = 0, root gap = 15%
+      const negMin = runVendorMilpTelemetry({
+        optimize: 'cost',
+        opType: 'min',
+        options: { tolerance: 0.0001, timeout: 5000 },
+        constraints: { c1: { max: 1 }, c2: { max: 0.5 } },
+        variables: { a: { cost: -10, c1: 1 }, b: { cost: -3, c2: 1 } },
+        binaries: { b: 1 }
+      });
+      assert.strictEqual(negMin.raw.result, -10);
+      assert.strictEqual(negMin.tab.terminationReason, 'TREE_EXHAUSTED');
+      assert.strictEqual(negMin.telem.performance.bestBound, -10);
+      assert.strictEqual(negMin.telem.performance.rootLpBound, -11.5);
+      assert.strictEqual(negMin.telem.performance.relativeGap, 0);
+      assert.ok(Math.abs(negMin.telem.performance.rootRelativeGap - 15) < 1e-6);
+
+      // Negative minimization early stop (fixed sign bug): root LP = -11.5, IP = -10, gap = 15% <= 20%
+      const negEarly = runVendorMilpTelemetry({
+        optimize: 'cost',
+        opType: 'min',
+        options: { tolerance: 0.20, timeout: 5000 },
+        constraints: { c1: { max: 1 }, c2: { max: 1.5 } },
+        variables: {
+          a: { cost: -10, c1: 1 },
+          b1: { cost: -2, c2: 1 },
+          b2: { cost: -2, c2: 1 },
+          b3: { cost: -2, c2: 1 },
+          b4: { cost: -2, c2: 1 }
+        },
+        binaries: { b1: 1, b2: 1, b3: 1, b4: 1 }
+      });
+      assert.strictEqual(negEarly.tab.terminationReason, 'GAP_TOLERANCE_SATISFIED');
+      assert.strictEqual(negEarly.telem.performance.finalStatus, 'OPTIMAL');
+      assert.ok(negEarly.telem.performance.relativeGap <= 20.0);
+      assert.ok(negEarly.tab.remainingOpenNodes > 0);
+
+      // Maximization with positive objective: max 1.528481*a + 0.000872*b, a <= 1, b <= 1.5, b int
+      const maxPos = runVendorMilpTelemetry({
+        optimize: 'profit',
+        opType: 'max',
+        options: { tolerance: 0.0001, timeout: 5000 },
+        constraints: { c1: { max: 1 }, c2: { max: 1.5 } },
+        variables: { a: { profit: 1.528481, c1: 1 }, b: { profit: 0.000872, c2: 1 } },
+        ints: { b: 1 }
+      });
+      assert.strictEqual(maxPos.raw.result, 1.529353);
+      assert.strictEqual(maxPos.tab.terminationReason, 'TREE_EXHAUSTED');
+      assert.strictEqual(maxPos.telem.performance.bestBound, 1.529353);
+      assert.strictEqual(maxPos.telem.performance.rootLpBound, 1.529789);
+      assert.strictEqual(maxPos.telem.performance.relativeGap, 0);
+      assert.strictEqual(maxPos.telem.performance.rootRelativeGap.toFixed(4), '0.0285');
+
+      // Zero objective MILP
+      const zeroObj = runVendorMilpTelemetry({
+        optimize: 'cost',
+        opType: 'min',
+        options: { tolerance: 0.0001, timeout: 5000 },
+        constraints: { c1: { equal: 1 } },
+        variables: { a: { cost: 0, c1: 1 }, b: { cost: 0, c1: 2 } },
+        binaries: { a: 1, b: 1 }
+      });
+      assert.strictEqual(zeroObj.raw.result, 0);
+      assert.strictEqual(zeroObj.tab.terminationReason, 'ROOT_INTEGRAL');
+      assert.strictEqual(zeroObj.telem.performance.finalStatus, 'OPTIMAL');
+      assert.strictEqual(zeroObj.telem.performance.bestBound, 0);
+      assert.strictEqual(zeroObj.telem.performance.relativeGap, 0);
+
+      // Zero incumbent with nonzero bound uses bound denominator (no NaN/null)
+      assert.strictEqual(computeRelativeGapFraction(0, -0.5, 0.5), 1.0);
+      assert.strictEqual(computeRelativeGapFraction(0, 0, 0), 0);
+    }
+
+    // 7E. Infeasible MILP & never claim OPTIMAL solely from integrality when gap > tolerance
+    {
+      const infeas = runVendorMilpTelemetry({
+        optimize: 'cost',
+        opType: 'min',
+        options: { tolerance: 0.0001, timeout: 5000 },
+        constraints: { c1: { equal: 0.5 } },
+        variables: { a: { cost: 1, c1: 1 } },
+        binaries: { a: 1 }
+      });
+      assert.strictEqual(infeas.raw.feasible, false);
+      assert.strictEqual(infeas.tab.terminationReason, 'INFEASIBLE');
+      assert.strictEqual(infeas.telem.performance.finalStatus, 'INFEASIBLE');
+
+      // Defensive check: if GAP_TOLERANCE_SATISFIED reports gap > tolerance, do NOT claim OPTIMAL
+      const badGapSolver = {
+        lastSolvedModel: {
+          isMinimization: true,
+          tolerance: 0.0001,
+          timeout: 300,
+          messages: [],
+          tableau: {
+            precision: 1e-8, height: 2, width: 3, nVars: 1, density: () => 0.5,
+            simplexIters: 5, branchAndCutIterations: 5, remainingOpenNodes: 2,
+            hasIncumbent: true, incumbentValue: 1.529353, rootLpBound: 1.528917, bestBound: 1.528917,
+            terminationReason: 'GAP_TOLERANCE_SATISFIED', isIntegral: () => true
+          }
+        }
+      };
+      const badGapTelem = collectSolveTelemetry({
+        phase: 'solve',
+        built: { model: { optimize: 'cost', opType: 'min', constraints: { a: { equal: 1 } }, variables: { x: { cost: 1, a: 1 } }, binaries: { x: 1 } }, prefCostByVar: {} },
+        solverInstance: badGapSolver,
+        raw: { feasible: true, bounded: true, isIntegral: true, result: 1.529353 },
+        result: { combinedTotals: {}, combinedDeviations: {} },
+        timings: { modelBuildMs: 0, solveMs: 5, extractMs: 0, totalMs: 5 },
+        customState: state
+      });
+      assert.strictEqual(badGapTelem.performance.finalStatus, 'FEASIBLE (SUBOPTIMAL)');
+
+      // Unknown termination reason with integral solution & gap > tolerance -> UNPROVEN OPTIMALITY
+      const noReasonSolver = {
+        lastSolvedModel: {
+          ...badGapSolver.lastSolvedModel,
+          tableau: { ...badGapSolver.lastSolvedModel.tableau, terminationReason: null }
+        }
+      };
+      const noReasonTelem = collectSolveTelemetry({
+        phase: 'solve',
+        built: { model: { optimize: 'cost', opType: 'min', constraints: { a: { equal: 1 } }, variables: { x: { cost: 1, a: 1 } }, binaries: { x: 1 } }, prefCostByVar: {} },
+        solverInstance: noReasonSolver,
+        raw: { feasible: true, bounded: true, isIntegral: true, result: 1.529353 },
+        result: { combinedTotals: {}, combinedDeviations: {} },
+        timings: { modelBuildMs: 0, solveMs: 5, extractMs: 0, totalMs: 5 },
+        customState: state
+      });
+      assert.strictEqual(noReasonTelem.performance.finalStatus, 'FEASIBLE (UNPROVEN OPTIMALITY)');
+    }
+
+    // 7F. UI distinguishes Root LP Relaxation Gap vs Final MIP Optimality Gap
+    {
+      const dom = {
+        'stats-for-nerds-section': makeMockElement(['section']),
+        'sfn-header-status': makeMockElement(['sfn-header-status']),
+        'stats-for-nerds-body': makeMockElement(['card', 'sfn-card'])
+      };
+      dom['stats-for-nerds-section'].querySelector = (sel) => (sel === '.section-header' ? makeMockElement() : null);
+      const prevDoc = global.document;
+      global.document = {
+        getElementById: (id) => dom[id] || null,
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      try {
+        const { telem } = runVendorMilpTelemetry({
+          optimize: 'cost',
+          opType: 'min',
+          options: { tolerance: 0.0001, timeout: 5000 },
+          constraints: { c1: { min: 1 }, c2: { min: 0.5 } },
+          variables: { a: { cost: 1.528481, c1: 1 }, b: { cost: 0.000872, c2: 1 } },
+          binaries: { b: 1 }
+        });
+        recordSolveCompleted(telem);
+        UI.renderStatsForNerds();
+        const htmlOut = dom['stats-for-nerds-body'].innerHTML;
+        assert.ok(htmlOut.includes('Root LP Relaxation Bound'), 'UI must display Root LP Relaxation Bound');
+        assert.ok(htmlOut.includes('Root LP Relaxation Gap'), 'UI must display Root LP Relaxation Gap');
+        assert.ok(htmlOut.includes('Final Dual Bound'), 'UI must display Final Dual Bound');
+        assert.ok(htmlOut.includes('Final MIP Optimality Gap'), 'UI must display Final MIP Optimality Gap');
+        assert.ok(htmlOut.includes('Solver Exit Reason'), 'UI must display Solver Exit Reason');
+        assert.ok(htmlOut.includes('0.0285%'), 'UI must show root LP gap 0.0285%');
+        assert.ok(htmlOut.includes('0.0000%'), 'UI must show final proven gap 0.0000%');
+        assert.ok(htmlOut.includes('TREE_EXHAUSTED'), 'UI must display TREE_EXHAUSTED exit reason');
+      } finally {
+        global.document = prevDoc;
+      }
+    }
+
+    console.log('[PASS] [SFN-7] MILP Dual Bound, Termination Reason & Gap Regression Tests');
+  }
+
+  // ── [SFN-8] Hybrid Diving -> Best-Bound Search, Non-Integral Timeout Rejection & Timeout Config ──
+  {
+    const ingredientsPath = path.resolve(__dirname, '../ingredients.json');
+    const realData = JSON.parse(fs.readFileSync(ingredientsPath, 'utf8'));
+    const realState = {
+      ingredients: realData.ingredients,
+      meals: structuredClone(DEFAULT_MEALS),
+      targets: structuredClone(DEFAULT_TARGETS),
+      targetModes: {},
+      weights: realData.weights,
+      penalties: { simplicity: 0.0005, quantity: 0.00001, boundaryExcess: 0.002 },
+      mealConstraints: realData.mealConstraints,
+      customFoods: realData.customFoods || [],
+      actuals: {},
+      eatenItems: {}
+    };
+
+    // 8A. Hybrid search finds an integer incumbent early & continues best-bound dual improvement on the 561-var model
+    const realOutcome = solveModel(realState, { timeout: 1000, captureTelemetry: true });
+    assert.strictEqual(realOutcome.feasible, true, 'Hybrid search must find a valid integer incumbent within 1000 ms');
+    assert.ok(realOutcome.result !== null, 'Valid integer incumbent must be extracted');
+    assert.strictEqual(realOutcome.terminationReason, 'TIMEOUT');
+
+    const realTab = global.solver.lastSolvedModel.tableau;
+    const realSnap = getStatsForNerdsSnapshot(realState).displaySolve;
+    const realPerf = realSnap.performance;
+    assert.strictEqual(realTab.isIntegral(), true, 'Returned incumbent on timeout must be strictly integral');
+    assert.strictEqual(realPerf.searchStrategy, 'HYBRID_DIVING_BEST_BOUND');
+    assert.strictEqual(realPerf.finalStatus, 'FEASIBLE (TIMEOUT / NON-OPTIMAL)');
+    assert.strictEqual(realPerf.solverTerminationReason, 'TIMEOUT');
+    assert.ok(realPerf.firstIncumbentNode !== null && realPerf.firstIncumbentNode <= 50, `Expected early incumbent, got node ${realPerf.firstIncumbentNode}`);
+    assert.ok(realPerf.branchAndBoundNodes > realPerf.firstIncumbentNode, 'Best-bound phase must continue exploring after first incumbent');
+    assert.ok(realPerf.bestBound > realPerf.rootLpBound, `Expected dual bound to tighten past root LP (${realPerf.bestBound} vs ${realPerf.rootLpBound})`);
+    assert.ok(realPerf.bestBound <= realPerf.bestObjective + 1e-8, 'Global dual bound must remain valid (<= incumbent for minimization)');
+    assert.ok(realPerf.relativeGap > 0 && realPerf.relativeGap < realPerf.rootRelativeGap, 'Tightened dual bound must shrink gap below root LP gap');
+    // Verify all discrete planned items are strictly integral
+    (realOutcome.result.mealResults || []).forEach(meal => {
+      (meal.items || []).forEach(item => {
+        if (item.quantityMode === 'discrete') {
+          assert.ok(Math.abs(item.servings - Math.round(item.servings)) <= 1e-5, `Discrete item ${item.name} must have integer servings`);
+        }
+      });
+    });
+
+    // 8B. Timeout WITHOUT incumbent (TIMEOUT_NO_INCUMBENT) is strictly rejected & preserves previous valid meal plan
+    resetTestState();
+    const goodOutcome = Optimization.solve({ preserveActuals: false });
+    assert.ok(!goodOutcome.errors && goodOutcome.result);
+    const savedGoodObj = goodOutcome.result.objective;
+    const savedGoodSeq = getStatsForNerdsSnapshot(state).displaySolve.solveSeq;
+
+    const origSolve = global.solver.Solve;
+    const origLastSolved = global.solver.lastSolvedModel;
+    try {
+      global.solver.Solve = () => {
+        global.solver.lastSolvedModel = {
+          isMinimization: true,
+          tolerance: 0.0001,
+          timeout: 50,
+          messages: [],
+          tableau: {
+            precision: 1e-8,
+            height: 2,
+            width: 3,
+            nVars: 1,
+            density: () => 0.5,
+            simplexIters: 20,
+            branchAndCutIterations: 20,
+            remainingOpenNodes: 15,
+            firstIncumbentNode: null,
+            firstIncumbentMs: null,
+            searchStrategy: 'HYBRID_DIVING_BEST_BOUND',
+            hasIncumbent: false,
+            incumbentValue: null,
+            rootLpBound: -0.33772,
+            bestBound: -0.33188,
+            terminationReason: 'TIMEOUT_NO_INCUMBENT',
+            isIntegral: () => false
+          }
+        };
+        // Simulate legacy raw response with feasible=true on a fractional LP node
+        return { feasible: true, bounded: true, result: -0.33188 };
+      };
+      // Trigger on a model that contains discrete/binary variables
+      state.ingredients.push({
+        id: 'EGG_TO', name: 'Egg Timeout Test', servingSize: 50, unit: 'g',
+        calories: 72, protein: 6.3, carbs: 0.4, fat: 4.8,
+        minServings: 0, maxServings: 4, quantityMode: 'discrete',
+        availability: 'normal', preference: 'neutral'
+      });
+      const toOutcome = Optimization.solve({ preserveActuals: false, timeout: 50 });
+      assert.ok(toOutcome.errors && toOutcome.errors.length > 0, 'TIMEOUT_NO_INCUMBENT must return an error');
+      assert.strictEqual(toOutcome.result, undefined, 'TIMEOUT_NO_INCUMBENT must not return a meal plan');
+      assert.strictEqual(state.result.objective, savedGoodObj, 'Previous valid state.result must be preserved');
+
+      const toSnap = getStatsForNerdsSnapshot(state);
+      assert.strictEqual(toSnap.latestFailed, true);
+      assert.strictEqual(toSnap.latestAttempt.performance.finalStatus, 'INCOMPLETE (NON-INTEGRAL TIMEOUT)');
+      assert.strictEqual(toSnap.latestAttempt.performance.solverTerminationReason, 'TIMEOUT_NO_INCUMBENT');
+      assert.strictEqual(toSnap.latestAttempt.performance.bestObjective, null, 'Fractional LP objective must not be reported as incumbent');
+      assert.strictEqual(toSnap.latestAttempt.performance.relativeGap, null);
+      assert.strictEqual(toSnap.preservedPreviousSolve.solveSeq, savedGoodSeq, 'Previous successful telemetry must be preserved');
+
+      // Direct solveModel check
+      const directRes = solveModel(state, { timeout: 50, captureTelemetry: false });
+      assert.strictEqual(directRes.feasible, false);
+      assert.strictEqual(directRes.result, null);
+      assert.strictEqual(directRes.raw, null);
+      assert.strictEqual(directRes.terminationReason, 'TIMEOUT_NO_INCUMBENT');
+    } finally {
+      global.solver.Solve = origSolve;
+      global.solver.lastSolvedModel = origLastSolved;
+    }
+
+    // 8C. Configurable timeout defaults to 1000 ms and stays independent of MIP gap tolerance
+    resetTestState();
+    const defaultBuilt = buildDietMilpModel(state);
+    assert.strictEqual(defaultBuilt.model.options.timeout, 1000, 'Default solver timeout must be 1000 ms');
+    assert.strictEqual(defaultBuilt.model.options.tolerance, 0.0001, 'MIP gap tolerance must remain 0.0001 independent of timeout');
+    const customBuilt = buildDietMilpModel(state, { timeout: 2500, tolerance: 0.002 });
+    assert.strictEqual(customBuilt.model.options.timeout, 2500);
+    assert.strictEqual(customBuilt.model.options.tolerance, 0.002);
+
+    const stateOverrideOutcome = solveModel({ ...state, solverTimeoutMs: 750 }, { captureTelemetry: true });
+    assert.strictEqual(stateOverrideOutcome.feasible, true);
+    assert.strictEqual(getStatsForNerdsSnapshot(state).displaySolve.specs.configuredTimeoutMs, 750);
+
+    console.log('[PASS] [SFN-8] Hybrid Diving->Best-Bound, Timeout Rejection & Config Tests');
   }
 
   resetTestState();

@@ -54,6 +54,33 @@ export const PRECISION = Object.freeze({
   SOLVER_MIP_GAP_TOLERANCE: 1e-4, // 0.0001
 
   /**
+   * Absolute optimality MIP gap tolerance (objective units) for branch-and-cut.
+   * Tunable constant used together with SOLVER_MIP_GAP_TOLERANCE:
+   * stop when absGap <= max(absTol, relTol * max(|incumbent|, |bound|)).
+   */
+  SOLVER_MIP_ABS_GAP_TOLERANCE: 1e-3, // 0.001
+
+  /**
+   * UI status-line threshold (objective units) separating "Near-optimal, not proven"
+   * from "Best plan found in the time limit; it may be well below optimal".
+   * Tunable display constant; does not affect solver termination.
+   */
+  SOLVER_NEAR_OPTIMAL_ABS_GAP: 0.05,
+
+  /**
+   * Default wall-clock timeout limit (ms) for main MILP solves.
+   * Independent of SOLVER_MIP_GAP_TOLERANCE.
+   */
+  SOLVER_TIMEOUT_MS: 1000,
+
+  /**
+   * Configuration-specific wall-clock timeout limit (ms) for the optional F1
+   * multi-nutrient optimization preset (sodium, potassium, fiber).
+   * Preserves the 1,000 ms baseline timeout when disabled.
+   */
+  F1_SOLVER_TIMEOUT_MS: 3000,
+
+  /**
    * Validation tolerance for meal percentage sum (e.g. 33.33 + 33.33 + 33.34 = 100).
    */
   MEAL_PCT_SUM_TOLERANCE: 1e-2, // 0.01%

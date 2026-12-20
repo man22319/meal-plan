@@ -254,7 +254,7 @@
         }
         var y = Object.keys(e),
           I = y.length;
-        this.tolerance = t.tolerance || 0, t.timeout && (this.timeout = t.timeout), t.options && (t.options.timeout && (this.timeout = t.options.timeout), 0 === this.tolerance && (this.tolerance = t.options.tolerance || 0), t.options.useMIRCuts && (this.useMIRCuts = t.options.useMIRCuts), void 0 === t.options.exitOnCycles ? this.checkForCycles = !0 : this.checkForCycles = t.options.exitOnCycles);
+        this.tolerance = t.tolerance || 0, this.absTolerance = t.absTolerance || 0, t.timeout && (this.timeout = t.timeout), t.options && (t.options.timeout && (this.timeout = t.options.timeout), 0 === this.tolerance && (this.tolerance = t.options.tolerance || 0), 0 === this.absTolerance && (this.absTolerance = t.options.absTolerance || 0), t.options.useMIRCuts && (this.useMIRCuts = t.options.useMIRCuts), void 0 === t.options.exitOnCycles ? this.checkForCycles = !0 : this.checkForCycles = t.options.exitOnCycles);
         for (var g = t.ints || {}, w = t.binaries || {}, C = t.unrestricted || {}, B = t.optimize, V = 0; V < I; V += 1) {
           var j = y[V],
             O = e[j],
@@ -366,14 +366,34 @@
         s = t("./MilpSolution.js");
 
       function a(t) {
-        this.model = null, this.matrix = null, this.width = 0, this.height = 0, this.costRowIndex = 0, this.rhsColumn = 0, this.variablesPerIndex = [], this.unrestrictedVars = null, this.feasible = !0, this.evaluation = 0, this.simplexIters = 0, this.varIndexByRow = null, this.varIndexByCol = null, this.rowByVarIndex = null, this.colByVarIndex = null, this.precision = t || 1e-8, this.optionalObjectives = [], this.objectivesByPriority = {}, this.savedState = null, this.availableIndexes = [], this.lastElementIndex = 0, this.variables = null, this.nVars = 0, this.bounded = !0, this.unboundedVarIndex = null, this.branchAndCutIterations = 0
+        this.model = null, this.matrix = null, this.width = 0, this.height = 0, this.costRowIndex = 0, this.rhsColumn = 0, this.variablesPerIndex = [], this.unrestrictedVars = null, this.feasible = !0, this.evaluation = 0, this.simplexIters = 0, this.varIndexByRow = null, this.varIndexByCol = null, this.rowByVarIndex = null, this.colByVarIndex = null, this.precision = t || 1e-8, this.optionalObjectives = [], this.objectivesByPriority = {}, this.savedState = null, this.availableIndexes = [], this.lastElementIndex = 0, this.variables = null, this.nVars = 0, this.bounded = !0, this.unboundedVarIndex = null, this.branchAndCutIterations = 0, this.bestPossibleEval = void 0, this.rootLpBound = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.incumbentValue = null, this.hasIncumbent = !1, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1, this.terminationReason = null, this.remainingOpenNodes = 0, this.firstIncumbentNode = null, this.firstIncumbentMs = null, this.searchStrategy = null, this._lastLpCycled = !1
       }
 
       function n(t, e) {
         this.priority = t, this.reducedCosts = new Array(e);
         for (var i = 0; i < e; i += 1) this.reducedCosts[i] = 0
       }(e.exports = a).prototype.solve = function() {
-        return 0 < this.model.getNumberOfIntegerVariables() ? this.branchAndCut() : this.simplex(), this.updateVariableValues(), this.getSolution()
+        if (0 < this.model.getNumberOfIntegerVariables()) {
+          this.branchAndCut();
+        } else {
+          this.simplex();
+          var msgs = this.model.messages || [];
+          var hasCycle = msgs.some(function(m) {
+            return "string" == typeof m && 0 === m.indexOf("Cycle")
+          });
+          if (!1 === this.bounded) {
+            this.terminationReason = "UNBOUNDED", this.hasIncumbent = !1, this.incumbentValue = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.rootLpBound = null, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1
+          } else if (hasCycle) {
+            this.terminationReason = "CYCLE_DETECTED", this.hasIncumbent = !1, this.incumbentValue = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.rootLpBound = null, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1
+          } else if (!1 === this.feasible) {
+            this.terminationReason = "INFEASIBLE", this.hasIncumbent = !1, this.incumbentValue = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.rootLpBound = null, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1
+          } else {
+            var extVal = !0 === this.model.isMinimization ? this.evaluation : -this.evaluation;
+            this.terminationReason = "LP_OPTIMAL", this.hasIncumbent = !0, this.incumbentValue = extVal, this.bestBound = extVal, this.bestBoundUnclamped = extVal, this.lostBound = null, this.rootLpBound = extVal, this.absoluteGap = 0, this.relativeGap = 0, this.relativeGapSym = 0, this.rootAbsoluteGap = 0, this.rootRelativeGap = 0, this.rootRelativeGapSym = 0, this.gapNoise = !1, this.gapInverted = !1
+          }
+          this.remainingOpenNodes = 0
+        }
+        return this.updateVariableValues(), this.getSolution()
       }, n.prototype.copy = function() {
         var t = new n(this.priority, this.reducedCosts.length);
         return t.reducedCosts = this.reducedCosts.slice(), t
@@ -495,6 +515,95 @@
       function M(t, e) {
         return e.relaxedEvaluation - t.relaxedEvaluation
       }
+      function computeMipGap(incumbent, bound, isMin, absTol, relTol) {
+        if ("number" != typeof incumbent || !isFinite(incumbent) || "number" != typeof bound || !isFinite(bound)) return null;
+        var minSense = !1 !== isMin;
+        var signedAbs = minSense ? (incumbent - bound) : (bound - incumbent);
+        var scale = Math.max(1, Math.abs(incumbent), Math.abs(bound));
+        var noiseTol = 1e-7 * scale;
+        var inverted = signedAbs < -noiseTol;
+        var noise = !inverted && signedAbs < 0;
+        var absGap = inverted ? signedAbs : (noise ? 0 : signedAbs);
+        var denomSym = Math.max(Math.abs(incumbent), Math.abs(bound));
+        var relativeGapSym = denomSym <= 1e-12 ? 0 : (noise ? 0 : Math.abs(incumbent - bound) / denomSym);
+        var incDenom = Math.abs(incumbent);
+        var relativeGap = Math.abs(absGap) <= 1e-12 ? 0 : (incDenom > 1e-12 ? absGap / incDenom : (Math.abs(bound) > 1e-12 ? absGap / Math.abs(bound) : null));
+        var aTol = ("number" == typeof absTol && isFinite(absTol) && absTol > 0) ? absTol : 0;
+        var rTol = ("number" == typeof relTol && isFinite(relTol) && relTol > 0) ? relTol : 0;
+        var gapThreshold = Math.max(aTol, rTol * denomSym);
+        var certified = !inverted && absGap <= gapThreshold;
+        return {
+          signedAbs: signedAbs,
+          absGap: absGap,
+          relativeGap: relativeGap,
+          relativeGapSym: relativeGapSym,
+          noise: noise,
+          inverted: inverted,
+          noiseTol: noiseTol,
+          gapThreshold: gapThreshold,
+          certified: certified
+        }
+      }
+      r.computeMipGap = computeMipGap;
+
+      function hasCycleMessageFrom(model, startIdx) {
+        var msgs = model && model.messages;
+        if (!Array.isArray(msgs)) return !1;
+        for (var k = startIdx || 0; k < msgs.length; k += 1)
+          if ("string" == typeof msgs[k] && 0 === msgs[k].indexOf("Cycle")) return !0;
+        return !1
+      }
+
+      function hasCycleMessage(model) {
+        return hasCycleMessageFrom(model, 0)
+      }
+
+      function nowHighRes() {
+        return "undefined" != typeof performance && "function" == typeof performance.now ? performance.now() : Date.now()
+      }
+
+      function minHeapPush(heap, node) {
+        heap.push(node);
+        for (var idx = heap.length - 1; idx > 0;) {
+          var parent = idx - 1 >> 1;
+          if (heap[parent].relaxedEvaluation <= heap[idx].relaxedEvaluation) break;
+          var tmp = heap[parent];
+          heap[parent] = heap[idx];
+          heap[idx] = tmp;
+          idx = parent
+        }
+      }
+
+      function minHeapPop(heap) {
+        if (0 === heap.length) return void 0;
+        var top = heap[0],
+          last = heap.pop();
+        if (0 < heap.length) {
+          heap[0] = last;
+          for (var len = heap.length, idx = 0;;) {
+            var left = 2 * idx + 1,
+              right = left + 1,
+              smallest = idx;
+            left < len && heap[left].relaxedEvaluation < heap[smallest].relaxedEvaluation && (smallest = left);
+            right < len && heap[right].relaxedEvaluation < heap[smallest].relaxedEvaluation && (smallest = right);
+            if (smallest === idx) break;
+            var tmp = heap[idx];
+            heap[idx] = heap[smallest];
+            heap[smallest] = tmp;
+            idx = smallest
+          }
+        }
+        return top
+      }
+
+      function scanMinBound(arr, curMin) {
+        for (var k = 0; k < arr.length; k += 1) {
+          var val = arr[k].relaxedEvaluation;
+          if (val < curMin) curMin = val
+        }
+        return curMin
+      }
+
       r.prototype.applyCuts = function(t) {
         if (this.restore(), this.addCutConstraints(t), this.simplex(), this.model.useMIRCuts)
           for (var e = !0; e;) {
@@ -502,47 +611,266 @@
             this.applyMIRCuts(), this.simplex(), .9 * i <= this.computeFractionalVolume(!0) && (e = !1)
           }
       }, r.prototype.branchAndCut = function() {
-        var t = [],
+        // Hybrid search: depth-first diving (ceil/up branch first) until first
+        // integer-feasible incumbent is found, then transition to best-bound min-heap.
+        var diveStack = [],
+          bestHeap = [],
           e = 0,
-          i = this.model.tolerance,
-          r = !0,
-          s = 1e99;
+          i = this.model.tolerance || 0,
+          absTol = ("number" == typeof this.model.absTolerance && isFinite(this.model.absTolerance)) ? this.model.absTolerance : 0,
+          s = 1e99,
+          startMs = nowHighRes();
         this.model.timeout && (s = Date.now() + this.model.timeout);
-        for (var a = 1 / 0, n = null, o = [], h = 0; h < this.optionalObjectives.length; h += 1) o.push(1 / 0);
-        var l, u = new R(-1 / 0, []);
-        for (t.push(u); 0 < t.length && !0 === r && Date.now() < s;)
-          if (l = this.model.isMinimization ? this.bestPossibleEval * (1 + i) : this.bestPossibleEval * (1 - i), 0 < i && a < l && (r = !1), !((u = t.pop()).relaxedEvaluation > a)) {
-            var d = u.cuts;
-            if (this.applyCuts(d), e++, !1 !== this.feasible) {
-              var c = this.evaluation;
-              if (!(a < c)) {
-                if (c === a) {
-                  for (var v = !0, p = 0; p < this.optionalObjectives.length && !(this.optionalObjectives[p].reducedCosts[0] > o[p]); p += 1)
-                    if (this.optionalObjectives[p].reducedCosts[0] < o[p]) {
-                      v = !1;
-                      break
-                    } if (v) continue
+        var sign = !0 === this.model.isMinimization ? 1 : -1;
+        var a = 1 / 0,
+          n = null,
+          o = [],
+          h = 0;
+        for (; h < this.optionalObjectives.length; h += 1) o.push(1 / 0);
+        var termReason = null,
+          rootEval = null,
+          dualBoundInternal = null,
+          lastPublishedBound = null,
+          lostBound = 1 / 0,
+          integrityViolated = !1,
+          firstIncNode = null,
+          firstIncMs = null,
+          usingBestBound = !1,
+          u = new R(-1 / 0, []);
+        for (diveStack.push(u); 0 < diveStack.length || 0 < bestHeap.length;) {
+          if (usingBestBound && 0 < bestHeap.length) {
+            var minOpenBound = bestHeap[0].relaxedEvaluation;
+            if (null !== rootEval) {
+              var candidateDual = a < 1 / 0 ? Math.min(a, minOpenBound) : minOpenBound;
+              if (lostBound < 1 / 0) candidateDual = Math.min(candidateDual, lostBound);
+              if (null !== lastPublishedBound && isFinite(lastPublishedBound) && isFinite(candidateDual)) {
+                var bTol = 1e-7 * Math.max(1, Math.abs(lastPublishedBound));
+                if (candidateDual < lastPublishedBound - bTol) {
+                  dualBoundInternal = candidateDual;
+                  integrityViolated = !0;
+                  termReason = "NUMERICAL_INCONSISTENCY";
+                  break
                 }
-                if (!0 === this.isIntegral()) {
-                  if (this.__isIntegral = !0, 1 === e) return void(this.branchAndCutIterations = e);
-                  n = u, a = c;
-                  for (var f = 0; f < this.optionalObjectives.length; f += 1) o[f] = this.optionalObjectives[f].reducedCosts[0]
+              }
+              dualBoundInternal = candidateDual;
+              if (isFinite(dualBoundInternal)) lastPublishedBound = dualBoundInternal
+            }
+            if (lostBound === 1 / 0 && (0 < i || 0 < absTol) && a < 1 / 0 && null !== dualBoundInternal && isFinite(dualBoundInternal)) {
+              var curGap = computeMipGap(a, dualBoundInternal, !0, absTol, i);
+              if (null !== curGap && curGap.inverted) {
+                integrityViolated = !0;
+                termReason = "NUMERICAL_INCONSISTENCY";
+                break
+              }
+              if (null !== curGap && curGap.certified) {
+                termReason = "GAP_TOLERANCE_SATISFIED";
+                break
+              }
+            }
+          }
+          if (Date.now() >= s) {
+            termReason = a < 1 / 0 ? "TIMEOUT" : "TIMEOUT_NO_INCUMBENT";
+            break
+          }
+          if (usingBestBound) {
+            u = minHeapPop(bestHeap);
+            if (u.relaxedEvaluation > a) {
+              bestHeap.length = 0;
+              termReason = lostBound < 1 / 0 ? "NUMERICAL_INCOMPLETE" : "TREE_EXHAUSTED";
+              break
+            }
+          } else {
+            u = diveStack.pop();
+            if (u.relaxedEvaluation > a) continue
+          }
+          var d = u.cuts;
+          var msgsBefore = this.model && Array.isArray(this.model.messages) ? this.model.messages.length : 0;
+          this._lastLpCycled = !1;
+          this.applyCuts(d), e++;
+          var nodeCycled = !0 === this._lastLpCycled || hasCycleMessageFrom(this.model, msgsBefore);
+          if (!1 === this.bounded) {
+            diveStack.length = 0;
+            bestHeap.length = 0;
+            termReason = "UNBOUNDED";
+            break
+          }
+          if (!1 === this.feasible) {
+            if (nodeCycled) {
+              if (1 === e) {
+                diveStack.length = 0;
+                bestHeap.length = 0;
+                termReason = "CYCLE_DETECTED";
+                break
+              }
+              if (u.relaxedEvaluation < lostBound) lostBound = u.relaxedEvaluation
+            }
+            continue
+          }
+          var c = this.evaluation;
+          if (1 === e) {
+            rootEval = c
+          } else if (isFinite(u.relaxedEvaluation) && isFinite(c)) {
+            var pTol = 1e-7 * Math.max(1, Math.abs(u.relaxedEvaluation));
+            if (c < u.relaxedEvaluation - pTol) {
+              integrityViolated = !0;
+              termReason = "NUMERICAL_INCONSISTENCY";
+              break
+            }
+          }
+          if (!(a < c)) {
+            if (c === a) {
+              for (var v = !0, p = 0; p < this.optionalObjectives.length && !(this.optionalObjectives[p].reducedCosts[0] > o[p]); p += 1)
+                if (this.optionalObjectives[p].reducedCosts[0] < o[p]) {
+                  v = !1;
+                  break
+                } if (v) continue
+            }
+            if (!0 === this.isIntegral()) {
+              if (null !== rootEval && isFinite(rootEval) && isFinite(c)) {
+                var rTolCheck = 1e-7 * Math.max(1, Math.abs(rootEval));
+                if (c < rootEval - rTolCheck) {
+                  integrityViolated = !0;
+                  termReason = "NUMERICAL_INCONSISTENCY";
+                  break
+                }
+              }
+              var isFirstIncumbent = a === 1 / 0;
+              this.__isIntegral = !0, n = u, a = c;
+              if (isFirstIncumbent) {
+                firstIncNode = e;
+                firstIncMs = nowHighRes() - startMs
+              }
+              for (var f = 0; f < this.optionalObjectives.length; f += 1) o[f] = this.optionalObjectives[f].reducedCosts[0];
+              if (1 === e) {
+                diveStack.length = 0;
+                bestHeap.length = 0;
+                dualBoundInternal = c;
+                termReason = "ROOT_INTEGRAL";
+                break
+              }
+              if (!usingBestBound) {
+                // Transition remaining unexplored nodes from dive stack into best-bound min-heap.
+                for (var dk = 0; dk < diveStack.length; dk += 1) {
+                  var dn = diveStack[dk];
+                  if (!(dn.relaxedEvaluation > a)) minHeapPush(bestHeap, dn)
+                }
+                diveStack.length = 0;
+                usingBestBound = !0
+              }
+            } else {
+              1 === e && this.save();
+              for (var x = this.getMostFractionalVar(), b = x.index, m = [], y = [], I = d.length, g = 0; g < I; g += 1) {
+                var w = d[g];
+                w.varIndex === b ? "min" === w.type ? y.push(w) : m.push(w) : (m.push(w), y.push(w))
+              }
+              var C = Math.ceil(x.value),
+                B = Math.floor(x.value),
+                V = new O("min", b, C);
+              m.push(V);
+              var j = new O("max", b, B);
+              y.push(j);
+              var upNode = new R(c, m),
+                dnNode = new R(c, y);
+              if (usingBestBound) {
+                minHeapPush(bestHeap, upNode);
+                minHeapPush(bestHeap, dnNode)
+              } else {
+                // Ceil-first diving: push down branch first so up (ceil) pops next.
+                var frac = x.value - B;
+                if (frac >= 0) {
+                  diveStack.push(dnNode);
+                  diveStack.push(upNode)
                 } else {
-                  1 === e && this.save();
-                  for (var x = this.getMostFractionalVar(), b = x.index, m = [], y = [], I = d.length, g = 0; g < I; g += 1) {
-                    var w = d[g];
-                    w.varIndex === b ? "min" === w.type ? y.push(w) : m.push(w) : (m.push(w), y.push(w))
-                  }
-                  var C = Math.ceil(x.value),
-                    B = Math.floor(x.value),
-                    V = new O("min", b, C);
-                  m.push(V);
-                  var j = new O("max", b, B);
-                  y.push(j), t.push(new R(c, m)), t.push(new R(c, y)), t.sort(M)
+                  diveStack.push(upNode);
+                  diveStack.push(dnNode)
                 }
               }
             }
-          } null !== n && this.applyCuts(n.cuts), this.branchAndCutIterations = e
+          }
+        }
+        var openCount = diveStack.length + bestHeap.length;
+        var hasLostBound = lostBound < 1 / 0;
+        if (null === termReason) {
+          if (0 === openCount) {
+            if (a < 1 / 0) {
+              termReason = hasLostBound ? "NUMERICAL_INCOMPLETE" : "TREE_EXHAUSTED";
+              dualBoundInternal = hasLostBound ? Math.min(a, lostBound) : a
+            } else {
+              termReason = hasLostBound ? "NUMERICAL_INCOMPLETE" : (hasCycleMessage(this.model) ? "CYCLE_DETECTED" : "INFEASIBLE")
+            }
+          } else {
+            termReason = a < 1 / 0 ? "TIMEOUT" : "TIMEOUT_NO_INCUMBENT"
+          }
+        }
+        if (hasLostBound && ("TREE_EXHAUSTED" === termReason || "GAP_TOLERANCE_SATISFIED" === termReason)) {
+          termReason = "NUMERICAL_INCOMPLETE"
+        }
+        if (!integrityViolated) {
+          if (("TREE_EXHAUSTED" === termReason || "ROOT_INTEGRAL" === termReason) && a < 1 / 0) {
+            dualBoundInternal = a
+          } else if (0 < openCount && null !== rootEval) {
+            var openMin = 1 / 0;
+            0 < bestHeap.length && (openMin = bestHeap[0].relaxedEvaluation);
+            0 < diveStack.length && (openMin = scanMinBound(diveStack, openMin));
+            dualBoundInternal = a < 1 / 0 ? Math.min(a, openMin) : openMin
+          } else if (null !== rootEval && a === 1 / 0 && "INFEASIBLE" !== termReason && "UNBOUNDED" !== termReason && "CYCLE_DETECTED" !== termReason) {
+            dualBoundInternal = rootEval
+          }
+          if (hasLostBound) {
+            dualBoundInternal = (null !== dualBoundInternal && isFinite(dualBoundInternal)) ? Math.min(dualBoundInternal, lostBound) : lostBound
+          }
+          if (null !== lastPublishedBound && isFinite(lastPublishedBound) && null !== dualBoundInternal && isFinite(dualBoundInternal)) {
+            var finalBTol = 1e-7 * Math.max(1, Math.abs(lastPublishedBound));
+            if (dualBoundInternal < lastPublishedBound - finalBTol) {
+              integrityViolated = !0;
+              termReason = "NUMERICAL_INCONSISTENCY"
+            }
+          }
+        }
+        if (null !== n && "ROOT_INTEGRAL" !== termReason && "UNBOUNDED" !== termReason && "CYCLE_DETECTED" !== termReason) {
+          this.applyCuts(n.cuts);
+          this.feasible = !0;
+          this.bounded = !0;
+          this.__isIntegral = !0
+        } else if ("INFEASIBLE" === termReason || "CYCLE_DETECTED" === termReason || ("NUMERICAL_INCOMPLETE" === termReason && null === n) || ("NUMERICAL_INCONSISTENCY" === termReason && null === n)) {
+          this.feasible = !1
+        }
+        this.branchAndCutIterations = e;
+        this.remainingOpenNodes = openCount;
+        this.terminationReason = termReason;
+        this.firstIncumbentNode = firstIncNode;
+        this.firstIncumbentMs = firstIncMs;
+        this.searchStrategy = "ROOT_INTEGRAL" === termReason ? "ROOT_INTEGRAL" : "HYBRID_DIVING_BEST_BOUND";
+        this.hasIncumbent = a < 1 / 0;
+        this.incumbentValue = this.hasIncumbent ? sign * a : null;
+        this.rootLpBound = null !== rootEval && isFinite(rootEval) ? sign * rootEval : null;
+        this.lostBound = (hasLostBound && isFinite(lostBound)) ? sign * lostBound : null;
+        this.bestBound = null !== dualBoundInternal && isFinite(dualBoundInternal) ? sign * dualBoundInternal : null;
+        this.bestBoundUnclamped = this.bestBound;
+        if (this.hasIncumbent && null !== dualBoundInternal && isFinite(dualBoundInternal)) {
+          var fGap = computeMipGap(a, dualBoundInternal, !0, absTol, i);
+          this.absoluteGap = fGap.signedAbs;
+          this.relativeGap = fGap.relativeGap;
+          this.relativeGapSym = fGap.relativeGapSym;
+          this.gapNoise = fGap.noise;
+          this.gapInverted = fGap.inverted
+        } else {
+          this.absoluteGap = null;
+          this.relativeGap = null;
+          this.relativeGapSym = null;
+          this.gapNoise = !1;
+          this.gapInverted = !1
+        }
+        if (this.hasIncumbent && null !== rootEval && isFinite(rootEval)) {
+          var rGap = computeMipGap(a, rootEval, !0, absTol, i);
+          this.rootAbsoluteGap = rGap.signedAbs;
+          this.rootRelativeGap = rGap.relativeGap;
+          this.rootRelativeGapSym = rGap.relativeGapSym
+        } else {
+          this.rootAbsoluteGap = null;
+          this.rootRelativeGap = null;
+          this.rootRelativeGapSym = null
+        }
       }
     }, {
       "./Tableau.js": 9
@@ -862,7 +1190,7 @@
     18: [function(t, e, i) {
       var r = t("./Tableau.js");
       r.prototype.simplex = function() {
-        return this.bounded = !0, this.phase1(), !0 === this.feasible && this.phase2(), this
+        return this.bounded = !0, this._lastLpCycled = !1, this.phase1(), !0 === this.feasible && this.phase2(), this
       }, r.prototype.phase1 = function() {
         for (var t = this.model.checkForCycles, e = [], i = this.matrix, r = this.rhsColumn, s = this.width - 1, a = this.height - 1, n = 0;;) {
           for (var o = 0, h = -this.precision, l = 1; l <= a; l++) {
@@ -882,7 +1210,7 @@
           if (t) {
             e.push([this.varIndexByRow[o], this.varIndexByCol[d]]);
             var m = this.checkForCycles(e);
-            if (0 < m.length) return this.model.messages.push("Cycle in phase 1"), this.model.messages.push("Start :" + m[0]), this.model.messages.push("Length :" + m[1]), this.feasible = !1, n
+            if (0 < m.length) return this.model.messages.push("Cycle in phase 1"), this.model.messages.push("Start :" + m[0]), this.model.messages.push("Length :" + m[1]), this._lastLpCycled = !0, this.feasible = !1, n
           }
           this.pivot(o, d), n += 1
         }
@@ -917,7 +1245,7 @@
           if (i) {
             r.push([this.varIndexByRow[g], this.varIndexByCol[v]]);
             var R = this.checkForCycles(r);
-            if (0 < R.length) return this.model.messages.push("Cycle in phase 2"), this.model.messages.push("Start :" + R[0]), this.model.messages.push("Length :" + R[1]), this.feasible = !1, d
+            if (0 < R.length) return this.model.messages.push("Cycle in phase 2"), this.model.messages.push("Start :" + R[0]), this.model.messages.push("Length :" + R[1]), this._lastLpCycled = !0, this.feasible = !1, d
           }
           this.pivot(g, v, !0), d += 1
         }
@@ -1074,7 +1402,7 @@
     21: [function(h, t, e) {
       function i() {
         "use strict";
-        this.Model = l, this.branchAndCut = s, this.Constraint = n, this.Variable = o, this.Numeral = d, this.Term = c, this.Tableau = r, this.lastSolvedModel = null, this.External = v, this.Solve = function(t, e, i, r) {
+        this.Model = l, this.branchAndCut = s, this.Constraint = n, this.Variable = o, this.Numeral = d, this.Term = c, this.Tableau = r, this.computeMipGap = r.computeMipGap, this.lastSolvedModel = null, this.External = v, this.Solve = function(t, e, i, r) {
           if (r)
             for (var s in u) t = u[s](t);
           if (!t) throw new Error("Solver requires a model to operate on");
@@ -1085,6 +1413,7 @@
             if (!v[t.external.solver]) throw new Error("No support (yet) for " + t.external.solver + ". Please use one of these instead:" + a);
             return v[t.external.solver].solve(t)
           }
+          this.lastSolvedModel = null;
           t instanceof l == !1 && (t = new l(e).loadJson(t));
           var n = t.solve();
           if (this.lastSolvedModel = t, n.solutionSet = n.generateSolutionSet(), i) return n;

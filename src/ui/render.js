@@ -37,12 +37,10 @@ import {
   combineNutrientTotals,
   resolveMealTotals,
   UNIT_OPTIONS,
-  validateCustomFood,
   buildCustomFoodPayloadFromForm,
   resolveIngredientMeasurement,
   validateIngredientMacros,
-  validateMeasuredQuantityInput,
-  recordPartialConsumption
+  validateMeasuredQuantityInput
 } from '../core/customFoods.js';
 import {
   aggregateIngredients,
@@ -85,12 +83,10 @@ import {
 } from '../core/ingredientSort.js';
 import {
   ALL_NUTRIENTS,
-  ADDITIONAL_NUTRIENTS,
   NUTRIENT_META,
   TARGET_MODES,
   parseOptionalNutrient,
   scaleNutrientByServings,
-  aggregateNutrientFields,
   formatCleanNutrient,
   resolveTargetMode,
   normalizeTargetConfig,
@@ -110,6 +106,7 @@ import {
   getDeviationColor,
   formatSignedDeviationPercent
 } from '../core/deviationColor.js';
+import { PRECISION } from '../core/precision.js';
 
 
 
@@ -122,6 +119,23 @@ const selectedAppraisalByIngId = {};
 const appraisalServingsByIngId = {};
 let activeIngredientSort = { ...DEFAULT_SORT_STATE };
 const ingredientRecencyTracker = createRecencyTracker();
+
+export function formatSolveStatusLine(solveInfo) {
+  if (!solveInfo || typeof solveInfo !== 'object') return '';
+  const absGap = (typeof solveInfo.absoluteGap === 'number' && Number.isFinite(solveInfo.absoluteGap))
+    ? solveInfo.absoluteGap
+    : null;
+  const gapText = absGap !== null
+    ? (Math.abs(absGap) < 1e-4 && absGap !== 0 ? absGap.toExponential(2) : absGap.toFixed(4))
+    : 'unknown';
+  if (solveInfo.isOptimal === true) {
+    return `Optimal within ${PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE} (gap ${gapText})`;
+  }
+  if (absGap !== null && absGap <= PRECISION.SOLVER_NEAR_OPTIMAL_ABS_GAP) {
+    return `Near-optimal, not proven (gap ${gapText})`;
+  }
+  return `Best plan found in the time limit; it may be well below optimal (gap ${gapText})`;
+}
 
 export function esc(str) {
   if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
@@ -3196,6 +3210,19 @@ export const UI = {
       });
     }
 
+    // Solve optimality status line (backward compatible: hidden if solveInfo is missing)
+    const solveStatusLine = document.getElementById('solve-status-line');
+    if (solveStatusLine) {
+      const text = formatSolveStatusLine(r.solveInfo);
+      if (!text) {
+        solveStatusLine.classList.add('hidden');
+        solveStatusLine.textContent = '';
+      } else {
+        solveStatusLine.textContent = text;
+        solveStatusLine.classList.remove('hidden');
+      }
+    }
+
     // Approximate notice
     const notice = document.getElementById('approx-notice');
     if (notice) {
@@ -5022,6 +5049,11 @@ export const UI = {
     if (dailySummaryEl) dailySummaryEl.innerHTML = '';
     const approxNotice = document.getElementById('approx-notice');
     if (approxNotice) approxNotice.classList.add('hidden');
+    const solveStatusLine = document.getElementById('solve-status-line');
+    if (solveStatusLine) {
+      solveStatusLine.classList.add('hidden');
+      solveStatusLine.textContent = '';
+    }
     const debugContainer = document.getElementById('solver-debug-container');
     if (debugContainer) debugContainer.innerHTML = '';
     const consumptionContainer = document.getElementById('consumption-container');
@@ -6132,30 +6164,43 @@ export const UI = {
 
     // 4. Solver Performance
     const p = shown.performance || {};
-    const statusCls = p.finalStatus && (p.finalStatus.includes('FAIL') || p.finalStatus.includes('INFEASIBLE') || p.finalStatus.includes('ERROR') || p.finalStatus.includes('UNBOUNDED') || p.finalStatus.includes('INCOMPLETE')) ? 'is-err' : '';
+    const statusCls = p.finalStatus && (p.finalStatus.includes('FAIL') || p.finalStatus.includes('INFEASIBLE') || p.finalStatus.includes('ERROR') || p.finalStatus.includes('UNBOUNDED') || p.finalStatus.includes('INCOMPLETE') || p.finalStatus.includes('CYCLE')) ? 'is-err' : '';
     const bestBoundText = fmtNum(p.bestBound, 6)
       ? `${fmtNum(p.bestBound, 6)}${p.bestBoundNote ? ` (${p.bestBoundNote})` : ''}`
+      : null;
+    const rootRelGapText = typeof p.rootRelativeGap === 'number' && Number.isFinite(p.rootRelativeGap)
+      ? `${p.rootRelativeGap.toFixed(4)}%`
+      : null;
+    const finalRelGapText = typeof p.relativeGap === 'number' && Number.isFinite(p.relativeGap)
+      ? `${p.relativeGap.toFixed(4)}%`
       : null;
     parts.push(`
       <div class="sfn-group" data-sfn-group="performance">
         <div class="sfn-group-title">Solver Performance</div>
         <div class="sfn-grid">
           ${kv('Final Status', p.finalStatus, { cls: statusCls })}
+          ${kv('Solver Exit Reason', p.solverTerminationReason)}
+          ${kv('Search Strategy', p.searchStrategy)}
           ${kv('Integrality Satisfied', p.isIntegral === null || p.isIntegral === undefined ? null : (p.isIntegral ? 'Yes' : 'No'))}
           ${kv('Model Build Time', fmtMs(p.modelBuildMs))}
           ${kv('Presolve Time', fmtMs(p.presolveMs))}
           ${kv('Optimization Time', fmtMs(p.optimizationMs))}
+          ${kv('Time to First Incumbent', fmtMs(p.firstIncumbentMs))}
           ${kv('Extraction Time', fmtMs(p.extractionMs))}
           ${kv('Total Solve Time', fmtMs(p.totalSolveMs))}
           ${kv('Simplex LP Solves', fmtInt(p.simplexLPSolves))}
           ${kv('Simplex Pivots', fmtInt(p.simplexPivots))}
           ${kv('B&B Nodes Explored', fmtInt(p.branchAndBoundNodes))}
+          ${kv('First Incumbent Node', fmtInt(p.firstIncumbentNode))}
+          ${kv('Remaining Open Nodes', fmtInt(p.remainingOpenNodes))}
           ${kv('Cuts Generated', fmtInt(p.cutsGenerated))}
           ${kv('Incumbent Solutions', fmtInt(p.incumbentSolutions))}
           ${kv('Best Objective Value', fmtNum(p.bestObjective, 6))}
-          ${kv('Best Bound', bestBoundText)}
-          ${kv('Absolute Gap', typeof p.absoluteGap === 'number' && Number.isFinite(p.absoluteGap) ? p.absoluteGap.toExponential(3) : null)}
-          ${kv('Relative Gap', typeof p.relativeGap === 'number' && Number.isFinite(p.relativeGap) ? `${p.relativeGap.toFixed(4)}%` : null)}
+          ${kv('Root LP Relaxation Bound', fmtNum(p.rootLpBound, 6))}
+          ${kv('Root LP Relaxation Gap', rootRelGapText)}
+          ${kv('Final Dual Bound', bestBoundText)}
+          ${kv('Final Absolute Gap', typeof p.absoluteGap === 'number' && Number.isFinite(p.absoluteGap) ? p.absoluteGap.toExponential(3) : null)}
+          ${kv('Final MIP Optimality Gap', finalRelGapText)}
         </div>
       </div>
     `);

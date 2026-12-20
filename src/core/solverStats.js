@@ -168,11 +168,15 @@ export function extractModelSpecsAndDimensions(built, solverInstance, raw, custo
       },
       numericalPrecision: typeof tab?.precision === 'number' ? tab.precision : 1e-8,
       precisionSource: typeof tab?.precision === 'number' ? 'runtime_tableau' : 'vendor_default',
-      feasibilityTolerance: typeof tab?.precision === 'number' ? tab.precision : 1e-8,
-      integralityTolerance: typeof tab?.precision === 'number' ? tab.precision : 1e-8,
+      feasibilityTolerance: 1e-5, // App constraint residual check tolerance (inspectModelConstraintViolations)
+      integralityTolerance: 1e-6, // App value-level integrality check tolerance (solveModel)
+      vendorIsIntegralTolerance: typeof tab?.precision === 'number' ? tab.precision : 1e-8,
       optimalityMipGapTolerance: typeof lm?.tolerance === 'number'
         ? lm.tolerance
         : (model.options?.tolerance ?? PRECISION.SOLVER_MIP_GAP_TOLERANCE),
+      optimalityMipAbsGapTolerance: typeof lm?.absTolerance === 'number'
+        ? lm.absTolerance
+        : (typeof model.options?.absTolerance === 'number' ? model.options.absTolerance : 0),
       configuredTimeoutMs: typeof lm?.timeout === 'number'
         ? lm.timeout
         : (model.options?.timeout ?? null),
@@ -186,10 +190,12 @@ export function extractModelSpecsAndDimensions(built, solverInstance, raw, custo
       milpDetails: null,
       numericalPrecision: 1e-8,
       precisionSource: 'vendor_default',
-      feasibilityTolerance: 1e-8,
-      integralityTolerance: 1e-8,
+      feasibilityTolerance: 1e-5,
+      integralityTolerance: 1e-6,
+      vendorIsIntegralTolerance: 1e-8,
       optimalityMipGapTolerance: PRECISION.SOLVER_MIP_GAP_TOLERANCE,
-      configuredTimeoutMs: 300,
+      optimalityMipAbsGapTolerance: 0,
+      configuredTimeoutMs: PRECISION.SOLVER_TIMEOUT_MS,
       threadConfig: 'Single-threaded (JavaScript main thread)'
     };
   }
@@ -514,6 +520,35 @@ export function computeNutritionalSolutionDiagnostics(result, built, raw, custom
   };
 }
 
+export function getVendorComputeMipGap(solverInstance = null) {
+  const fn = solverInstance?.computeMipGap
+    || (typeof globalThis !== 'undefined' && globalThis.solver?.computeMipGap)
+    || (typeof window !== 'undefined' && window.solver?.computeMipGap)
+    || null;
+  if (typeof fn !== 'function') {
+    throw new Error('Vendor solver computeMipGap helper is not loaded.');
+  }
+  return fn;
+}
+
+export function computeMipGap(incumbent, bound, {
+  isMin = true,
+  absTol = 0,
+  relTol = 0,
+  solverInstance = null
+} = {}) {
+  const fn = getVendorComputeMipGap(solverInstance);
+  return fn(incumbent, bound, isMin, absTol, relTol);
+}
+
+export function computeRelativeGapFraction(incumbent, bound, absGap, solverInstance = null) {
+  if (!Number.isFinite(incumbent) || !Number.isFinite(bound) || !Number.isFinite(absGap)) {
+    return null;
+  }
+  const gap = computeMipGap(incumbent, bound, { isMin: incumbent >= bound, absTol: 0, relTol: 0, solverInstance });
+  return gap ? gap.relativeGap : null;
+}
+
 /**
  * Collects full solver telemetry for a completed solve attempt (success or failure).
  */
@@ -538,9 +573,195 @@ export function collectSolveTelemetry({
   const timeoutMs = specs?.configuredTimeoutMs;
   const solveMs = typeof timings.solveMs === 'number' ? timings.solveMs : null;
   const bcIters = typeof tab?.branchAndCutIterations === 'number' ? tab.branchAndCutIterations : null;
+  const rawTermReason = typeof tab?.terminationReason === 'string' ? tab.terminationReason : null;
+  const remainingOpenNodes = typeof tab?.remainingOpenNodes === 'number' ? tab.remainingOpenNodes : null;
+  const firstIncumbentNode = typeof tab?.firstIncumbentNode === 'number' ? tab.firstIncumbentNode : null;
+  const firstIncumbentMs = typeof tab?.firstIncumbentMs === 'number' && Number.isFinite(tab.firstIncumbentMs)
+    ? tab.firstIncumbentMs
+    : null;
+  const searchStrategy = typeof tab?.searchStrategy === 'string'
+    ? tab.searchStrategy
+    : (hasDiscreteOrBinary ? null : '2-PHASE_SIMPLEX');
+  const isMin = lm ? Boolean(lm.isMinimization) : true;
+  const gapTol = typeof specs?.optimalityMipGapTolerance === 'number'
+    ? specs.optimalityMipGapTolerance
+    : PRECISION.SOLVER_MIP_GAP_TOLERANCE;
+  const absGapTol = typeof specs?.optimalityMipAbsGapTolerance === 'number'
+    ? specs.optimalityMipAbsGapTolerance
+    : 0;
   const isIntegral = (tab && typeof tab.isIntegral === 'function')
     ? Boolean(tab.isIntegral())
-    : (raw?.isIntegral !== undefined ? Boolean(raw.isIntegral) : true);
+    : (raw?.isIntegral !== undefined ? Boolean(raw.isIntegral) : !hasDiscreteOrBinary);
+  const hasIncumbent = typeof tab?.hasIncumbent === 'boolean'
+    ? tab.hasIncumbent
+    : Boolean(raw?.feasible && (!hasDiscreteOrBinary || isIntegral));
+
+  const bestObjective = (hasIncumbent && typeof tab?.incumbentValue === 'number' && Number.isFinite(tab.incumbentValue))
+    ? tab.incumbentValue
+    : ((hasIncumbent && raw?.feasible && typeof raw.result === 'number' && Number.isFinite(raw.result))
+      ? raw.result
+      : null);
+
+  const rootLpBound = (typeof tab?.rootLpBound === 'number' && Number.isFinite(tab.rootLpBound))
+    ? tab.rootLpBound
+    : ((typeof tab?.bestPossibleEval === 'number' && Number.isFinite(tab.bestPossibleEval))
+      ? (isMin ? tab.bestPossibleEval : -tab.bestPossibleEval)
+      : null);
+
+  const hasExplicitBestBound = typeof tab?.bestBound === 'number' && Number.isFinite(tab.bestBound);
+  const bestBound = hasExplicitBestBound
+    ? tab.bestBound
+    : ((!hasDiscreteOrBinary && bestObjective !== null)
+      ? bestObjective
+      : ((rawTermReason === null && raw?.feasible && typeof tab?.bestPossibleEval === 'number' && Number.isFinite(tab.bestPossibleEval))
+        ? (isMin ? tab.bestPossibleEval : -tab.bestPossibleEval)
+        : null));
+
+  const lostBound = (typeof tab?.lostBound === 'number' && Number.isFinite(tab.lostBound))
+    ? tab.lostBound
+    : null;
+
+  let absGap = null;
+  let relGapFrac = null;
+  let relGap = null;
+  let relGapSymFrac = null;
+  let relGapSym = null;
+  let gapNoise = Boolean(tab?.gapNoise);
+  let gapInverted = Boolean(tab?.gapInverted);
+  let gapCertified = false;
+  if (bestObjective !== null && bestBound !== null) {
+    const gapInfo = computeMipGap(bestObjective, bestBound, {
+      isMin,
+      absTol: absGapTol,
+      relTol: gapTol,
+      solverInstance
+    });
+    if (!hasDiscreteOrBinary && raw?.feasible) {
+      absGap = gapInfo ? gapInfo.signedAbs : 0;
+      gapNoise = Boolean(gapInfo?.noise);
+      gapInverted = Boolean(gapInfo?.inverted);
+      if (gapNoise) {
+        absGap = 0;
+        relGapFrac = 0;
+        relGap = 0;
+        relGapSymFrac = 0;
+        relGapSym = 0;
+        gapCertified = true;
+      } else if (gapInverted) {
+        relGapFrac = gapInfo.relativeGap;
+        relGap = relGapFrac !== null ? relGapFrac * 100 : null;
+        relGapSymFrac = gapInfo.relativeGapSym;
+        relGapSym = relGapSymFrac !== null ? relGapSymFrac * 100 : null;
+        gapCertified = false;
+      } else {
+        absGap = 0;
+        relGapFrac = 0;
+        relGap = 0;
+        relGapSymFrac = 0;
+        relGapSym = 0;
+        gapCertified = true;
+      }
+    } else if (gapInfo) {
+      gapNoise = gapInfo.noise;
+      gapInverted = gapInfo.inverted;
+      gapCertified = gapInfo.certified;
+      if (gapInverted) {
+        // Never clamp a bound inversion to zero.
+        absGap = (typeof tab?.absoluteGap === 'number' && Number.isFinite(tab.absoluteGap) && tab.absoluteGap < 0)
+          ? tab.absoluteGap
+          : gapInfo.signedAbs;
+        relGapFrac = (typeof tab?.relativeGap === 'number' && Number.isFinite(tab.relativeGap) && tab.relativeGap < 0)
+          ? tab.relativeGap
+          : gapInfo.relativeGap;
+        relGapSymFrac = (typeof tab?.relativeGapSym === 'number' && Number.isFinite(tab.relativeGapSym))
+          ? tab.relativeGapSym
+          : gapInfo.relativeGapSym;
+      } else if (gapNoise) {
+        absGap = 0;
+        relGapFrac = 0;
+        relGapSymFrac = 0;
+      } else {
+        // Prefer tableau's own gap fields when present.
+        absGap = (typeof tab?.absoluteGap === 'number' && Number.isFinite(tab.absoluteGap))
+          ? tab.absoluteGap
+          : gapInfo.absGap;
+        relGapFrac = (typeof tab?.relativeGap === 'number' && Number.isFinite(tab.relativeGap))
+          ? tab.relativeGap
+          : gapInfo.relativeGap;
+        relGapSymFrac = (typeof tab?.relativeGapSym === 'number' && Number.isFinite(tab.relativeGapSym))
+          ? tab.relativeGapSym
+          : gapInfo.relativeGapSym;
+      }
+      relGap = relGapFrac !== null ? relGapFrac * 100 : null;
+      relGapSym = relGapSymFrac !== null ? relGapSymFrac * 100 : null;
+    }
+  }
+
+  let rootAbsGap = null;
+  let rootRelGap = null;
+  let rootRelGapSym = null;
+  if (bestObjective !== null && rootLpBound !== null) {
+    if (!hasDiscreteOrBinary && raw?.feasible) {
+      rootAbsGap = 0;
+      rootRelGap = 0;
+      rootRelGapSym = 0;
+    } else {
+      const rootGapInfo = computeMipGap(bestObjective, rootLpBound, {
+        isMin,
+        absTol: absGapTol,
+        relTol: gapTol,
+        solverInstance
+      });
+      if (rootGapInfo) {
+        if (rootGapInfo.inverted) {
+          rootAbsGap = (typeof tab?.rootAbsoluteGap === 'number' && Number.isFinite(tab.rootAbsoluteGap) && tab.rootAbsoluteGap < 0)
+            ? tab.rootAbsoluteGap
+            : rootGapInfo.signedAbs;
+          const rrFrac = (typeof tab?.rootRelativeGap === 'number' && Number.isFinite(tab.rootRelativeGap) && tab.rootRelativeGap < 0)
+            ? tab.rootRelativeGap
+            : rootGapInfo.relativeGap;
+          rootRelGap = rrFrac !== null ? rrFrac * 100 : null;
+          const rrsFrac = (typeof tab?.rootRelativeGapSym === 'number' && Number.isFinite(tab.rootRelativeGapSym))
+            ? tab.rootRelativeGapSym
+            : rootGapInfo.relativeGapSym;
+          rootRelGapSym = rrsFrac !== null ? rrsFrac * 100 : null;
+        } else if (rootGapInfo.noise) {
+          rootAbsGap = 0;
+          rootRelGap = 0;
+          rootRelGapSym = 0;
+        } else {
+          rootAbsGap = (typeof tab?.rootAbsoluteGap === 'number' && Number.isFinite(tab.rootAbsoluteGap))
+            ? tab.rootAbsoluteGap
+            : rootGapInfo.absGap;
+          const rrFrac = (typeof tab?.rootRelativeGap === 'number' && Number.isFinite(tab.rootRelativeGap))
+            ? tab.rootRelativeGap
+            : rootGapInfo.relativeGap;
+          rootRelGap = rrFrac !== null ? rrFrac * 100 : null;
+          const rrsFrac = (typeof tab?.rootRelativeGapSym === 'number' && Number.isFinite(tab.rootRelativeGapSym))
+            ? tab.rootRelativeGapSym
+            : rootGapInfo.relativeGapSym;
+          rootRelGapSym = rrsFrac !== null ? rrsFrac * 100 : null;
+        }
+      }
+    }
+  }
+
+  let bestBoundNote = null;
+  if (!hasDiscreteOrBinary) {
+    bestBoundNote = 'LP optimum';
+  } else if (rawTermReason === 'ROOT_INTEGRAL') {
+    bestBoundNote = 'Root LP relaxation (integral optimum)';
+  } else if (rawTermReason === 'TREE_EXHAUSTED') {
+    bestBoundNote = 'Global dual bound (tree exhausted)';
+  } else if (rawTermReason === 'GAP_TOLERANCE_SATISFIED') {
+    bestBoundNote = 'Global dual bound (active nodes)';
+  } else if (rawTermReason === 'TIMEOUT' || rawTermReason === 'TIMEOUT_NO_INCUMBENT') {
+    bestBoundNote = 'Active global dual bound at timeout';
+  } else if (hasExplicitBestBound) {
+    bestBoundNote = 'Global dual bound';
+  } else if (bestBound !== null) {
+    bestBoundNote = 'Root LP relaxation bound (legacy)';
+  }
 
   let finalStatus = 'SOLVER_ERROR';
   let terminationReason = 'Unknown termination';
@@ -555,50 +776,86 @@ export function collectSolveTelemetry({
   } else if (!raw || typeof raw !== 'object') {
     finalStatus = 'SOLVER_ERROR';
     terminationReason = 'Solver returned no response';
-  } else if (raw.bounded === false) {
+  } else if (raw.bounded === false || rawTermReason === 'UNBOUNDED') {
     finalStatus = 'UNBOUNDED';
     terminationReason = 'Simplex Phase 2 detected an unbounded objective direction';
-  } else if (!raw.feasible) {
+  } else if (rawTermReason === 'CYCLE_DETECTED') {
+    finalStatus = 'CYCLE_DETECTED';
+    const msgs = sanitizeMessages(lm?.messages);
+    terminationReason = msgs.length > 0
+      ? `Cycle detected (${msgs.join('; ')})`
+      : 'Simplex cycle guard terminated the solve';
+  } else if (gapInverted) {
+    finalStatus = 'NUMERICAL_FAILURE';
+    terminationReason = `Bound inversion detected (bestBound=${bestBound}, incumbent=${bestObjective})`;
+    isSuccess = false;
+  } else if (rawTermReason === 'NUMERICAL_INCONSISTENCY') {
+    finalStatus = 'NUMERICAL_INCONSISTENCY';
+    terminationReason = 'Branch-and-Cut detected a dual/primal integrity violation and halted';
+    isSuccess = Boolean(raw.feasible && (!hasDiscreteOrBinary || isIntegral));
+  } else if (rawTermReason === 'NUMERICAL_INCOMPLETE') {
+    finalStatus = 'NUMERICAL_INCOMPLETE';
+    terminationReason = lostBound !== null
+      ? `Branch-and-Cut skipped cycled node(s); dual bound conservatively capped at ${lostBound}`
+      : 'Branch-and-Cut encountered cycled node(s) and could not prove optimality';
+    isSuccess = Boolean(raw.feasible && (!hasDiscreteOrBinary || isIntegral));
+  } else if (!raw.feasible || rawTermReason === 'INFEASIBLE') {
     finalStatus = 'INFEASIBLE';
     const msgs = sanitizeMessages(lm?.messages);
     terminationReason = msgs.length > 0
       ? `Infeasible (${msgs.join('; ')})`
       : 'Simplex / Branch-and-Cut proved no feasible solution exists';
-  } else if (hasDiscreteOrBinary && !isIntegral) {
+  } else if (rawTermReason === 'TIMEOUT_NO_INCUMBENT' || (hasDiscreteOrBinary && !isIntegral)) {
     finalStatus = 'INCOMPLETE (NON-INTEGRAL TIMEOUT)';
-    terminationReason = 'Branch-and-Cut terminated before locating any integer-feasible solution';
+    terminationReason = 'Branch-and-Cut timed out before locating any integer-feasible solution (no meal plan generated)';
+  } else if (rawTermReason === 'TIMEOUT') {
+    finalStatus = 'FEASIBLE (TIMEOUT / NON-OPTIMAL)';
+    const openNote = remainingOpenNodes !== null ? `${remainingOpenNodes} open node(s)` : 'open nodes remain';
+    const gapNote = relGap !== null ? `gap ${relGap.toFixed(4)}%` : 'gap unavailable';
+    terminationReason = `Branch-and-Cut hit ${timeoutMs} ms timeout with incumbent solution (${openNote}, ${gapNote})`;
+    isSuccess = true;
+  } else if (rawTermReason === 'ROOT_INTEGRAL') {
+    finalStatus = 'OPTIMAL';
+    terminationReason = 'Root LP relaxation was integral (globally optimal, 0.0000% gap)';
+    isSuccess = true;
+  } else if (rawTermReason === 'TREE_EXHAUSTED') {
+    finalStatus = 'OPTIMAL';
+    terminationReason = 'Branch-and-Cut exhausted search tree (globally optimal, 0.0000% gap)';
+    isSuccess = true;
+  } else if (rawTermReason === 'GAP_TOLERANCE_SATISFIED') {
+    if (gapCertified) {
+      finalStatus = 'OPTIMAL';
+      const relNote = relGapFrac !== null ? `${(relGapFrac * 100).toFixed(4)}%` : 'unavailable';
+      terminationReason = `Branch-and-Cut converged within MIP gap tolerance (${relNote} <= ${(gapTol * 100).toFixed(2)}% / abs ${absGapTol})`;
+    } else {
+      finalStatus = 'FEASIBLE (SUBOPTIMAL)';
+      const gapNote = relGap !== null ? `${relGap.toFixed(4)}%` : 'unavailable';
+      terminationReason = `Branch-and-Cut stopped with unresolved gap (${gapNote} > ${(gapTol * 100).toFixed(2)}% tolerance)`;
+    }
+    isSuccess = true;
+  } else if (rawTermReason === 'LP_OPTIMAL') {
+    finalStatus = 'OPTIMAL';
+    terminationReason = '2-Phase Simplex reached optimal basic feasible solution';
+    isSuccess = true;
   } else if (hasDiscreteOrBinary && typeof timeoutMs === 'number' && timeoutMs > 0 && bcIters > 1 && solveMs !== null && solveMs >= timeoutMs) {
     finalStatus = 'FEASIBLE (TIMEOUT / NON-OPTIMAL)';
     terminationReason = `Branch-and-Cut hit ${timeoutMs} ms timeout with incumbent solution`;
     isSuccess = true;
+  } else if (hasDiscreteOrBinary) {
+    if (gapCertified) {
+      finalStatus = 'OPTIMAL';
+      const relNote = relGapFrac !== null ? `${(relGapFrac * 100).toFixed(4)}%` : 'unavailable';
+      terminationReason = `Branch-and-Cut converged within MIP gap tolerance (${relNote} <= ${(gapTol * 100).toFixed(2)}% / abs ${absGapTol})`;
+    } else {
+      finalStatus = 'FEASIBLE (UNPROVEN OPTIMALITY)';
+      const gapNote = relGap !== null ? `${relGap.toFixed(4)}%` : 'unavailable';
+      terminationReason = `Integral solution returned without explicit optimality proof (gap ${gapNote})`;
+    }
+    isSuccess = true;
   } else {
     finalStatus = 'OPTIMAL';
-    terminationReason = hasDiscreteOrBinary
-      ? 'Branch-and-Cut converged within configured MIP gap tolerance'
-      : '2-Phase Simplex reached optimal basic feasible solution';
+    terminationReason = '2-Phase Simplex reached optimal basic feasible solution';
     isSuccess = true;
-  }
-
-  const bestObjective = (raw?.feasible && typeof raw.result === 'number' && Number.isFinite(raw.result))
-    ? raw.result
-    : null;
-  const bestBound = (raw?.feasible && typeof tab?.bestPossibleEval === 'number' && Number.isFinite(tab.bestPossibleEval))
-    ? tab.bestPossibleEval
-    : null;
-
-  let absGap = null;
-  let relGap = null;
-  if (raw?.feasible && bestObjective !== null && bestBound !== null) {
-    if (!hasDiscreteOrBinary) {
-      absGap = 0;
-      relGap = 0;
-    } else {
-      const isMin = lm ? Boolean(lm.isMinimization) : true;
-      absGap = isMin ? Math.max(0, bestObjective - bestBound) : Math.max(0, bestBound - bestObjective);
-      relGap = Math.abs(bestObjective) > 1e-12
-        ? (absGap / Math.abs(bestObjective)) * 100
-        : (absGap <= 1e-12 ? 0 : null);
-    }
   }
 
   const performance = {
@@ -610,13 +867,26 @@ export function collectSolveTelemetry({
     simplexLPSolves: typeof tab?.simplexIters === 'number' ? tab.simplexIters : null,
     simplexPivots: null, // Individual pivot counts not exposed by vendor solver
     branchAndBoundNodes: hasDiscreteOrBinary ? bcIters : 0,
+    remainingOpenNodes: hasDiscreteOrBinary ? remainingOpenNodes : 0,
+    firstIncumbentNode: hasDiscreteOrBinary ? firstIncumbentNode : null,
+    firstIncumbentMs: hasDiscreteOrBinary ? firstIncumbentMs : null,
+    searchStrategy,
     cutsGenerated: specs?.milpDetails?.mirCutsEnabled ? null : 0,
     incumbentSolutions: null, // Not exposed by vendor branchAndCut
     bestObjective,
     bestBound,
-    bestBoundNote: hasDiscreteOrBinary ? 'Root LP relaxation bound (bestPossibleEval)' : 'LP optimum',
+    lostBound,
+    bestBoundNote,
+    rootLpBound,
+    rootAbsoluteGap: rootAbsGap,
+    rootRelativeGap: rootRelGap,
+    rootRelativeGapSym: rootRelGapSym,
     absoluteGap: absGap,
     relativeGap: relGap,
+    relativeGapSym: relGapSym,
+    noise: gapNoise,
+    gapInverted,
+    solverTerminationReason: rawTermReason,
     finalStatus,
     isIntegral
   };
@@ -626,7 +896,7 @@ export function collectSolveTelemetry({
     : null;
 
   const constraintViolations = isSuccess
-    ? inspectModelConstraintViolations(built, raw, Math.max(1e-5, (specs?.feasibilityTolerance || 1e-8) * 100))
+    ? inspectModelConstraintViolations(built, raw, Math.max(1e-5, (specs?.numericalPrecision || 1e-8) * 100))
     : [];
 
   const infeasibleDims = !isSuccess ? detectInfeasibleDimensions(s.targets || {}, s.customFoods || []) : [];
@@ -763,7 +1033,7 @@ export function getStatsForNerdsSnapshot(customState = state) {
           feasibilityTolerance: null,
           integralityTolerance: null,
           optimalityMipGapTolerance: PRECISION.SOLVER_MIP_GAP_TOLERANCE,
-          configuredTimeoutMs: 300,
+          configuredTimeoutMs: PRECISION.SOLVER_TIMEOUT_MS,
           threadConfig: 'Single-threaded (JavaScript main thread)'
         },
         dimensions: null,
@@ -777,13 +1047,26 @@ export function getStatsForNerdsSnapshot(customState = state) {
           simplexLPSolves: null,
           simplexPivots: null,
           branchAndBoundNodes: null,
+          remainingOpenNodes: null,
+          firstIncumbentNode: null,
+          firstIncumbentMs: null,
+          searchStrategy: null,
           cutsGenerated: null,
           incumbentSolutions: null,
           bestObjective: typeof s.result.objective === 'number' ? s.result.objective : null,
           bestBound: null,
+          lostBound: null,
           bestBoundNote: null,
+          rootLpBound: null,
+          rootAbsoluteGap: null,
+          rootRelativeGap: null,
+          rootRelativeGapSym: null,
           absoluteGap: null,
           relativeGap: null,
+          relativeGapSym: null,
+          noise: false,
+          gapInverted: false,
+          solverTerminationReason: null,
           finalStatus: 'RESTORED_SESSION',
           isIntegral: null
         },

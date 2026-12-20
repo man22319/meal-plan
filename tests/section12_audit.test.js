@@ -20,9 +20,8 @@ if (typeof global.localStorage === 'undefined') {
   };
 }
 
-import { state, DEFAULT_TARGETS, DEFAULT_MEALS } from '../src/core/state.js';
+import { state, DEFAULT_MEALS } from '../src/core/state.js';
 import { Persistence, ImportExport } from '../src/io/persistence.js';
-import { Optimization } from '../src/core/solver.js';
 import { aggregateIngredients, calculateConsumption } from '../src/core/consumption.js';
 import { summarizeWeightConclusion } from '../src/core/stats.js';
 import { APPRAISAL_METRICS } from '../src/core/appraiser.js';
