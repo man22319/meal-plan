@@ -995,6 +995,31 @@ export function collectSolveTelemetry({
     isSuccess = true;
   }
 
+  const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const rawTel = tab?.telemetry && typeof tab.telemetry === 'object' ? tab.telemetry : null;
+  const mirCutsEnabled = Boolean(specs?.milpDetails?.mirCutsEnabled);
+  const cutsGenFallback = mirCutsEnabled ? null : 0;
+
+  let reportedBestObjective = bestObjective;
+  let reportedBestBound = bestBound;
+  let reportedBestBoundNote = bestBoundNote;
+  let reportedAbsTol = absGapTol;
+  let reportedRelTol = gapTol;
+  let reportedBcIters = hasDiscreteOrBinary ? bcIters : 0;
+  let reportedSimplexLPSolves = typeof tab?.simplexIters === 'number' ? tab.simplexIters : null;
+  let reportedSimplexPivots = numOrNull(rawTel?.simplexPivots);
+  let reportedFeasibleIntegerSolutionsFound = numOrNull(rawTel?.feasibleIntegerSolutionsFound);
+  let reportedIncumbentImprovements = numOrNull(rawTel?.incumbentImprovements);
+  let reportedCutsGenerated = rawTel ? numOrNull(rawTel.cutsGenerated) : cutsGenFallback;
+  let reportedCutsAccepted = rawTel ? numOrNull(rawTel.cutsAccepted) : cutsGenFallback;
+  let reportedCutConstraintsApplied = numOrNull(rawTel?.cutConstraintsApplied);
+  let reportedFirstIncumbentNode = hasDiscreteOrBinary ? firstIncumbentNode : null;
+  let reportedFirstIncumbentMs = hasDiscreteOrBinary ? firstIncumbentMs : null;
+  let reportedRootLpBound = rootLpBound;
+  let reportedRootAbsGap = rootAbsGap;
+  let reportedRootRelGap = rootRelGap;
+  let reportedRootRelGapSym = rootRelGapSym;
+
   // Two-stage override: never allow Stage 2's OPTIMAL status to mask Stage 1 timeout/unproven status.
   if (twoStageInfo?.enabled && overallClassification && isSuccess) {
     certification = overallClassification.certification || certification;
@@ -1002,6 +1027,26 @@ export function collectSolveTelemetry({
     reportedTermReason = overallClassification.terminationReason || reportedTermReason;
     if (overallClassification.limitingStage === 'stage1' && twoStageInfo.stage1) {
       const s1 = twoStageInfo.stage1;
+      const s1Tel = s1.telemetry && typeof s1.telemetry === 'object' ? s1.telemetry : null;
+      reportedBestObjective = typeof s1.objective === 'number' && Number.isFinite(s1.objective) ? s1.objective : null;
+      reportedBestBound = typeof s1.bestBound === 'number' && Number.isFinite(s1.bestBound) ? s1.bestBound : null;
+      reportedBestBoundNote = 'Stage 1 dual bound';
+      reportedAbsTol = typeof s1.absTolerance === 'number' && Number.isFinite(s1.absTolerance) ? s1.absTolerance : null;
+      reportedRelTol = typeof s1.relTolerance === 'number' && Number.isFinite(s1.relTolerance) ? s1.relTolerance : null;
+      reportedBcIters = typeof s1.branchAndCutIterations === 'number' ? s1.branchAndCutIterations : null;
+      reportedSimplexLPSolves = numOrNull(s1.simplexLPSolves);
+      reportedSimplexPivots = numOrNull(s1Tel?.simplexPivots);
+      reportedFeasibleIntegerSolutionsFound = numOrNull(s1Tel?.feasibleIntegerSolutionsFound);
+      reportedIncumbentImprovements = numOrNull(s1Tel?.incumbentImprovements);
+      reportedCutsGenerated = s1Tel ? numOrNull(s1Tel.cutsGenerated) : cutsGenFallback;
+      reportedCutsAccepted = s1Tel ? numOrNull(s1Tel.cutsAccepted) : cutsGenFallback;
+      reportedCutConstraintsApplied = numOrNull(s1Tel?.cutConstraintsApplied);
+      reportedFirstIncumbentNode = null;
+      reportedFirstIncumbentMs = null;
+      reportedRootLpBound = null;
+      reportedRootAbsGap = null;
+      reportedRootRelGap = null;
+      reportedRootRelGapSym = null;
       absGap = s1.absoluteGap;
       relGap = s1.relativeGap;
       relGapSym = s1.relativeGapSym;
@@ -1035,31 +1080,35 @@ export function collectSolveTelemetry({
     optimizationMs: solveMs,
     extractionMs: typeof timings.extractMs === 'number' ? timings.extractMs : null,
     totalSolveMs: typeof timings.totalMs === 'number' ? timings.totalMs : null,
-    simplexLPSolves: typeof tab?.simplexIters === 'number' ? tab.simplexIters : null,
-    simplexPivots: null, // Individual pivot counts not exposed by vendor solver
-    branchAndBoundNodes: hasDiscreteOrBinary ? bcIters : 0,
+    simplexLPSolves: reportedSimplexLPSolves,
+    simplexPivots: reportedSimplexPivots,
+    branchAndBoundNodes: reportedBcIters,
     remainingOpenNodes: reportedOpenNodes,
-    firstIncumbentNode: hasDiscreteOrBinary ? firstIncumbentNode : null,
-    firstIncumbentMs: hasDiscreteOrBinary ? firstIncumbentMs : null,
+    firstIncumbentNode: reportedFirstIncumbentNode,
+    firstIncumbentMs: reportedFirstIncumbentMs,
     searchStrategy,
-    cutsGenerated: specs?.milpDetails?.mirCutsEnabled ? null : 0,
-    incumbentSolutions: null, // Not exposed by vendor branchAndCut
-    bestObjective,
-    bestBound,
+    cutsGenerated: reportedCutsGenerated,
+    cutsAccepted: reportedCutsAccepted,
+    cutConstraintsApplied: reportedCutConstraintsApplied,
+    feasibleIntegerSolutionsFound: reportedFeasibleIntegerSolutionsFound,
+    incumbentImprovements: reportedIncumbentImprovements,
+    incumbentSolutions: reportedIncumbentImprovements,
+    bestObjective: reportedBestObjective,
+    bestBound: reportedBestBound,
     lostBound,
-    bestBoundNote,
-    rootLpBound,
-    rootAbsoluteGap: rootAbsGap,
-    rootRelativeGap: rootRelGap,
-    rootRelativeGapSym: rootRelGapSym,
+    bestBoundNote: reportedBestBoundNote,
+    rootLpBound: reportedRootLpBound,
+    rootAbsoluteGap: reportedRootAbsGap,
+    rootRelativeGap: reportedRootRelGap,
+    rootRelativeGapSym: reportedRootRelGapSym,
     absoluteGap: absGap,
     relativeGap: relGap,
     relativeGapSym: relGapSym,
     relGapDenom,
     denomSym,
     gapTrigger,
-    absTolerance: absGapTol,
-    relTolerance: gapTol,
+    absTolerance: reportedAbsTol,
+    relTolerance: reportedRelTol,
     noise: gapNoise,
     gapInverted,
     solverTerminationReason: reportedTermReason,
@@ -1234,6 +1283,10 @@ export function getStatsForNerdsSnapshot(customState = state) {
           firstIncumbentMs: null,
           searchStrategy: null,
           cutsGenerated: null,
+          cutsAccepted: null,
+          cutConstraintsApplied: null,
+          feasibleIntegerSolutionsFound: null,
+          incumbentImprovements: null,
           incumbentSolutions: null,
           bestObjective: typeof s.result.objective === 'number' ? s.result.objective : null,
           bestBound: null,

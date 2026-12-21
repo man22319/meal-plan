@@ -4520,7 +4520,7 @@ export const UI = {
         });
       }
 
-      const pills = document.querySelectorAll('.nutrition-window-pill');
+      const pills = document.querySelectorAll('#nutrition-window-selector .nutrition-window-pill');
       pills.forEach(pill => {
         const days = parseInt(pill.getAttribute('data-days'), 10);
         pill.classList.toggle('active', days === activeNutritionWindowDays);
@@ -5139,6 +5139,16 @@ export const UI = {
     if (solveStatusLine) {
       solveStatusLine.classList.add('hidden');
       solveStatusLine.textContent = '';
+    }
+    const microDataNotice = document.getElementById('micro-data-notice');
+    if (microDataNotice) {
+      microDataNotice.classList.add('hidden');
+      microDataNotice.textContent = '';
+    }
+    const infeasibleNotice = document.getElementById('custom-food-infeasible-notice');
+    if (infeasibleNotice) {
+      infeasibleNotice.classList.add('hidden');
+      infeasibleNotice.innerHTML = '';
     }
     const debugContainer = document.getElementById('solver-debug-container');
     if (debugContainer) debugContainer.innerHTML = '';
@@ -6308,6 +6318,10 @@ export const UI = {
           ${kv('First Incumbent Node', fmtInt(p.firstIncumbentNode))}
           ${kv('Remaining Open Nodes', fmtInt(p.remainingOpenNodes))}
           ${kv('Cuts Generated', fmtInt(p.cutsGenerated))}
+          ${kv('Cuts Accepted', fmtInt(p.cutsAccepted))}
+          ${kv('Cut Constraints Applied', fmtInt(p.cutConstraintsApplied))}
+          ${kv('Feasible Integer Solutions', fmtInt(p.feasibleIntegerSolutionsFound))}
+          ${kv('Incumbent Improvements', fmtInt(p.incumbentImprovements))}
           ${kv('Incumbent Solutions', fmtInt(p.incumbentSolutions))}
           ${kv('Best Objective Value', fmtNum(p.bestObjective, 6))}
           ${kv('Root LP Relaxation Bound', fmtNum(p.rootLpBound, 6))}

@@ -15,6 +15,7 @@ import {
   executeMilpSolve,
   solveModel,
   extractResults,
+  sortIngredientsCanonically,
   getActualRecord,
   getEatenItemRecord
 } from './solver.js';
@@ -496,7 +497,7 @@ function evaluateCandidateQuantity(qtyInUnit, {
     const builtRef = outcome.result;
     const dropped = findDroppedMicroServingVars(
       outcome.raw,
-      baseState.ingredients || [],
+      sortIngredientsCanonically(baseState.ingredients || []),
       baseState.meals || []
     ).filter(v => !excludeVars.includes(v));
 
@@ -557,7 +558,10 @@ function runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, 
     } else {
       const errC = `diag_err_${m}`;
       model.constraints[errC] = { equal: exactRemainingM };
-      Object.values(model.variables).forEach(vObj => {
+      Object.entries(model.variables).forEach(([vName, vObj]) => {
+        if (vName === `dP_${m}` || vName === `dM_${m}` || vName === `errP_${m}` || vName === `errM_${m}`) {
+          return;
+        }
         if (vObj && typeof vObj[`daily_${m}`] === 'number') {
           vObj[errC] = vObj[`daily_${m}`];
         }

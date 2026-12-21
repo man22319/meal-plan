@@ -491,7 +491,7 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
         const displayQuantity = lockedQuantity;
         const servings = displayQuantity / (ing.servingSize || 100);
 
-        if (servings > PRECISION.SERVING_MIN_EPS || z > 0.5 || lockedQuantity > 0) {
+        if (isActual || servings > PRECISION.SERVING_MIN_EPS || z > 0.5 || lockedQuantity > 0) {
           const itemCal = servings * ing.calories;
           const itemPro = servings * ing.protein;
           const itemCarb = servings * ing.carbs;
@@ -1795,6 +1795,7 @@ export function buildDietMilpModel(customState = state, {
   return {
     model,
     targets,
+    targetModes,
     meals,
     ingredients,
     actuals,
@@ -2577,6 +2578,19 @@ export function solveModel(customState = state, {
       });
       const stage1Tab = solverInstance?.lastSolvedModel?.tableau || null;
       const stage1Dimensions = extractModelDimensionsOnly(stage1Model, solverInstance);
+      const snapshotTabTelemetry = (tabRef) => {
+        const tel = tabRef?.telemetry;
+        if (!tel || typeof tel !== 'object') return null;
+        const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+        return {
+          simplexPivots: numOrNull(tel.simplexPivots),
+          feasibleIntegerSolutionsFound: numOrNull(tel.feasibleIntegerSolutionsFound),
+          incumbentImprovements: numOrNull(tel.incumbentImprovements),
+          cutsGenerated: numOrNull(tel.cutsGenerated),
+          cutsAccepted: numOrNull(tel.cutsAccepted),
+          cutConstraintsApplied: numOrNull(tel.cutConstraintsApplied)
+        };
+      };
       const makeStageSnapshot = (clsStage, objVal, ms, tabRef, dimsRef) => ({
         ok: Boolean(clsStage?.ok),
         hasIncumbent: Boolean(clsStage?.hasFeasibleIncumbent),
@@ -2601,6 +2615,10 @@ export function solveModel(customState = state, {
         branchAndCutIterations: typeof tabRef?.branchAndCutIterations === 'number'
           ? tabRef.branchAndCutIterations
           : null,
+        simplexLPSolves: typeof tabRef?.simplexIters === 'number'
+          ? tabRef.simplexIters
+          : null,
+        telemetry: snapshotTabTelemetry(tabRef),
         elapsedMs: ms,
         dimensions: dimsRef
       });

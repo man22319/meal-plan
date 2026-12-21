@@ -16,7 +16,7 @@ function setupEventListeners() {
   const copyBtn = document.getElementById('copy-summary-btn');
   copyBtn?.addEventListener('click', async () => {
     if (!state.result) return;
-    const summary = formatDailySummary(state.result, state.targets, state.customFoods);
+    const summary = formatDailySummary(state.result, state.targets, state.customFoods, state.targetModes);
 
     if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
       UI.showErrors(['Clipboard unavailable. Please allow clipboard permissions.']);

@@ -311,7 +311,7 @@ export const Persistence = {
                       item.isEaten = rec.isEaten;
                     } else if (item.isEaten === true) {
                       item.isEaten = true;
-                    } else if (typeof rec === 'object' && typeof rec.quantity === 'number') {
+                    } else if (typeof rec === 'object' && typeof rec.quantity === 'number' && rec.quantity > 0) {
                       item.isEaten = true;
                     } else {
                       item.isEaten = synced.remainingPhysical <= 0;

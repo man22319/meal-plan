@@ -366,7 +366,7 @@
         s = t("./MilpSolution.js");
 
       function a(t) {
-        this.model = null, this.matrix = null, this.width = 0, this.height = 0, this.costRowIndex = 0, this.rhsColumn = 0, this.variablesPerIndex = [], this.unrestrictedVars = null, this.feasible = !0, this.evaluation = 0, this.simplexIters = 0, this.varIndexByRow = null, this.varIndexByCol = null, this.rowByVarIndex = null, this.colByVarIndex = null, this.precision = t || 1e-8, this.optionalObjectives = [], this.objectivesByPriority = {}, this.savedState = null, this.availableIndexes = [], this.lastElementIndex = 0, this.variables = null, this.nVars = 0, this.bounded = !0, this.unboundedVarIndex = null, this.branchAndCutIterations = 0, this.bestPossibleEval = void 0, this.rootLpBound = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.incumbentValue = null, this.hasIncumbent = !1, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.relGapDenom = null, this.gapTrigger = null, this.absToleranceUsed = 0, this.relToleranceUsed = 0, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1, this.terminationReason = null, this.remainingOpenNodes = 0, this.firstIncumbentNode = null, this.firstIncumbentMs = null, this.searchStrategy = null, this._lastLpCycled = !1
+        this.model = null, this.matrix = null, this.width = 0, this.height = 0, this.costRowIndex = 0, this.rhsColumn = 0, this.variablesPerIndex = [], this.unrestrictedVars = null, this.feasible = !0, this.evaluation = 0, this.simplexIters = 0, this.varIndexByRow = null, this.varIndexByCol = null, this.rowByVarIndex = null, this.colByVarIndex = null, this.precision = t || 1e-8, this.optionalObjectives = [], this.objectivesByPriority = {}, this.savedState = null, this.availableIndexes = [], this.lastElementIndex = 0, this.variables = null, this.nVars = 0, this.bounded = !0, this.unboundedVarIndex = null, this.branchAndCutIterations = 0, this.bestPossibleEval = void 0, this.rootLpBound = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.incumbentValue = null, this.hasIncumbent = !1, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.relGapDenom = null, this.gapTrigger = null, this.absToleranceUsed = 0, this.relToleranceUsed = 0, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1, this.terminationReason = null, this.remainingOpenNodes = 0, this.firstIncumbentNode = null, this.firstIncumbentMs = null, this.searchStrategy = null, this._lastLpCycled = !1, this.telemetry = { simplexPivots: 0, feasibleIntegerSolutionsFound: 0, incumbentImprovements: 0, cutsGenerated: 0, cutsAccepted: 0, cutConstraintsApplied: 0 }
       }
 
       function n(t, e) {
@@ -740,7 +740,7 @@
                 if (this.optionalObjectives[p].reducedCosts[0] < o[p]) {
                   v = !1;
                   break
-                } if (v) continue
+                } if (v) { !0 === this.isIntegral() && (this.telemetry.feasibleIntegerSolutionsFound += 1); continue }
             }
             if (!0 === this.isIntegral()) {
               if (null !== rootEval && isFinite(rootEval) && isFinite(c)) {
@@ -753,6 +753,7 @@
               }
               var isFirstIncumbent = a === 1 / 0;
               this.__isIntegral = !0, n = u, a = c;
+              this.telemetry.feasibleIntegerSolutionsFound += 1, this.telemetry.incumbentImprovements += 1;
               if (isFirstIncumbent) {
                 firstIncNode = e;
                 firstIncMs = nowHighRes() - startMs
@@ -957,6 +958,7 @@
           var x = this.getNewElementIndex();
           this.varIndexByRow[l] = x, this.rowByVarIndex[x] = l, this.colByVarIndex[x] = -1, this.variablesPerIndex[x] = new b("s" + x, x)
         }
+        this.telemetry.cutConstraintsApplied += i
       }, r.prototype._addLowerBoundMIRCut = function(t) {
         if (t === this.costRowIndex) return !1;
         this.model;
@@ -977,7 +979,7 @@
           } else e[s][n] = Math.min(0, e[t][n] / (1 - r))
         }
         for (var l = 0; l < this.width; l += 1) e[s][l] -= e[t][l];
-        return !0
+        return this.telemetry.cutsGenerated += 1, this.telemetry.cutsAccepted += 1, !0
       }, r.prototype._addUpperBoundMIRCut = function(t) {
         if (t === this.costRowIndex) return !1;
         this.model;
@@ -996,7 +998,7 @@
             l = h - Math.floor(h);
           o.isInteger ? e[s][n] = l <= r ? -l : -(1 - l) * r / l : e[s][n] = 0 <= h ? -h : h * r / (1 - r)
         }
-        return !0
+        return this.telemetry.cutsGenerated += 1, this.telemetry.cutsAccepted += 1, !0
       }, r.prototype.applyMIRCuts = function() {}
     }, {
       "../expressions.js": 20,
@@ -1302,6 +1304,7 @@
               m[e] = -h / r
             }
           }
+        this.telemetry.simplexPivots += 1
       }, r.prototype.checkForCycles = function(t) {
         for (var e = 0; e < t.length - 1; e++)
           for (var i = e + 1; i < t.length; i++) {

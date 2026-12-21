@@ -424,6 +424,34 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
 
   // 3. Preserve unplanned items that were eaten (P = 0, E > 0)
   if (eatenItems && typeof eatenItems === 'object') {
+    const knownMealIds = [];
+    const seenMealIds = new Set();
+    const mealNameById = new Map();
+    if (solverResult && Array.isArray(solverResult.mealResults)) {
+      solverResult.mealResults.forEach(meal => {
+        if (meal?.id && !seenMealIds.has(meal.id)) {
+          seenMealIds.add(meal.id);
+          knownMealIds.push(meal.id);
+          if (meal.name) mealNameById.set(meal.id, meal.name);
+        }
+      });
+    }
+    if (Array.isArray(customFoods)) {
+      customFoods.forEach(cf => {
+        if (cf?.meal && !seenMealIds.has(cf.meal)) {
+          seenMealIds.add(cf.meal);
+          knownMealIds.push(cf.meal);
+        }
+      });
+    }
+    knownMealIds.sort((a, b) => b.length - a.length);
+
+    const knownIngIds = Array.isArray(knownIngredients)
+      ? Array.from(new Set(
+          knownIngredients.flatMap(i => [i?.id, i?.foodDefinitionId, i?.legacyId].filter(v => typeof v === 'string' && v))
+        )).sort((a, b) => b.length - a.length)
+      : [];
+
     Object.keys(eatenItems).forEach(key => {
       const rec = eatenItems[key];
       const eatenVal = typeof rec === 'object'
@@ -441,13 +469,29 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
       });
 
       if (!found) {
-        // Extract foodDefId from key (format: "mealId_ingId")
-        const parts = key.split('_');
-        const foodDefId = parts.length > 1 ? parts.slice(1).join('_') : key;
+        // Match known mealId prefixes (longest first), then known ingredient ID suffixes
+        // (longest first), before falling back to split('_').
+        let mealId = null;
+        let foodDefId = null;
+        const matchedMealId = knownMealIds.find(id => key.startsWith(`${id}_`));
+        if (matchedMealId) {
+          mealId = matchedMealId;
+          foodDefId = key.slice(matchedMealId.length + 1);
+        } else {
+          const matchedIngId = knownIngIds.find(id => key.endsWith(`_${id}`));
+          if (matchedIngId) {
+            foodDefId = matchedIngId;
+            mealId = key.slice(0, key.length - matchedIngId.length - 1) || null;
+          } else {
+            const parts = key.split('_');
+            mealId = parts.length > 1 ? parts[0] : null;
+            foodDefId = parts.length > 1 ? parts.slice(1).join('_') : key;
+          }
+        }
         if (groups.has(foodDefId)) return; // Already tracked
 
         const known = Array.isArray(knownIngredients)
-          ? knownIngredients.find(i => i.id === foodDefId || i.name === foodDefId)
+          ? knownIngredients.find(i => i.id === foodDefId || i.foodDefinitionId === foodDefId || i.legacyId === foodDefId || i.name === foodDefId)
           : null;
 
         const servingSize = known?.servingSize || 100;
@@ -473,7 +517,15 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
           custom: Boolean(known?.custom),
           plannedAmount: 0,
           totalServings: 0,
-          meals: [],
+          meals: [{
+            mealId,
+            mealName: (mealId && mealNameById.get(mealId)) || mealId || 'Unplanned',
+            quantityMode,
+            amount: 0,
+            servings: 0,
+            unit: known?.unit || 'g',
+            eatenQuantity: eatenVal
+          }],
           unplanned: true
         });
       }

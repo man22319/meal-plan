@@ -236,8 +236,14 @@ export function runStatsForNerdsTestSuite() {
     assert.strictEqual(lpPerf.absoluteGap, 0);
     assert.strictEqual(lpPerf.relativeGap, 0);
     assert.strictEqual(lpPerf.presolveMs, null, 'Presolve stage absent -> must be null (Unavailable), not 0');
-    assert.strictEqual(lpPerf.simplexPivots, null, 'Pivot counter absent -> must be null (Unavailable), not 0');
-    assert.strictEqual(lpPerf.incumbentSolutions, null, 'Incumbent counter absent -> must be null (Unavailable), not 0');
+    assert.strictEqual(lpPerf.simplexPivots, lpTab.telemetry.simplexPivots, 'simplexPivots must match tableau.telemetry.simplexPivots');
+    assert.ok(lpPerf.simplexPivots > 0, 'LP solve must execute at least one simplex pivot');
+    assert.strictEqual(lpPerf.feasibleIntegerSolutionsFound, 0, 'Pure LP has 0 B&C feasible integer solutions');
+    assert.strictEqual(lpPerf.incumbentImprovements, 0, 'Pure LP has 0 B&C incumbent improvements');
+    assert.strictEqual(lpPerf.incumbentSolutions, 0, 'incumbentSolutions alias must match incumbentImprovements');
+    assert.strictEqual(lpPerf.cutsGenerated, 0);
+    assert.strictEqual(lpPerf.cutsAccepted, 0);
+    assert.strictEqual(lpPerf.cutConstraintsApplied, 0);
 
     // Part B: Active MILP problem (discrete eggs + meal ingredient cap requiring binary indicators)
     resetTestState();
@@ -268,8 +274,100 @@ export function runStatsForNerdsTestSuite() {
     assert.ok(milpDims.integerVariables > 0 && milpDims.binaryVariables > 0);
     assert.strictEqual(milpPerf.branchAndBoundNodes, milpTab.branchAndCutIterations, 'branchAndBoundNodes must match tableau.branchAndCutIterations');
     assert.strictEqual(milpPerf.simplexLPSolves, milpTab.simplexIters);
+    assert.strictEqual(milpPerf.simplexPivots, milpTab.telemetry.simplexPivots);
+    assert.ok(milpPerf.simplexPivots >= milpPerf.simplexLPSolves, 'simplexPivots must be >= simplexLPSolves');
+    assert.strictEqual(milpPerf.feasibleIntegerSolutionsFound, milpTab.telemetry.feasibleIntegerSolutionsFound);
+    assert.strictEqual(milpPerf.incumbentImprovements, milpTab.telemetry.incumbentImprovements);
+    assert.strictEqual(milpPerf.incumbentSolutions, milpTab.telemetry.incumbentImprovements);
+    assert.ok(milpPerf.feasibleIntegerSolutionsFound >= milpPerf.incumbentImprovements && milpPerf.incumbentImprovements >= 1);
+    assert.strictEqual(milpPerf.cutsGenerated, 0, 'MIR cuts disabled and stubbed -> 0 cutsGenerated');
+    assert.strictEqual(milpPerf.cutsAccepted, 0, 'MIR cuts disabled and stubbed -> 0 cutsAccepted');
+    assert.strictEqual(milpPerf.cutConstraintsApplied, milpTab.telemetry.cutConstraintsApplied);
+    assert.ok(milpPerf.cutConstraintsApplied >= 0, 'cutConstraintsApplied must be a non-negative count');
     assert.strictEqual(milpPerf.bestObjective, milpOutcome.result.objective);
     assert.strictEqual(milpPerf.finalStatus, 'OPTIMAL_WITHIN_TOLERANCE');
+
+    // Part C: Two-stage independent telemetry snapshots (via solveModel)
+    const twoStageOutcome = solveModel(state, { twoStage: true, captureTelemetry: true });
+    assert.ok(twoStageOutcome.feasible && twoStageOutcome.result && twoStageOutcome.twoStage?.enabled);
+    const s1Tel = twoStageOutcome.twoStage.stage1?.telemetry;
+    const s2Tel = twoStageOutcome.twoStage.stage2?.telemetry;
+    assert.ok(s1Tel && typeof s1Tel.simplexPivots === 'number' && s1Tel.simplexPivots > 0, 'Stage 1 telemetry snapshot missing');
+    assert.strictEqual(typeof twoStageOutcome.twoStage.stage1.simplexLPSolves, 'number', 'Stage 1 simplexLPSolves snapshot missing');
+    if (twoStageOutcome.twoStage.stage2 && !twoStageOutcome.twoStage.stage2.skipped) {
+      assert.ok(s2Tel && typeof s2Tel.simplexPivots === 'number' && s2Tel.simplexPivots >= 0, 'Stage 2 telemetry snapshot missing');
+      assert.notStrictEqual(s1Tel, s2Tel, 'Stage 1 and Stage 2 telemetry snapshots must be independent');
+      // Verify limitingStage === 'stage1' reports Stage 1 counters, not Stage 2 counters
+      const s1Limited = collectSolveTelemetry({
+        phase: 'solve',
+        built: null,
+        solverInstance: {
+          lastSolvedModel: {
+            isMinimization: true,
+            messages: [],
+            tableau: {
+              precision: 1e-8, height: 2, width: 3, nVars: 1, density: () => 0.5,
+              simplexIters: 99, branchAndCutIterations: 99, isIntegral: () => true,
+              telemetry: { simplexPivots: 999, feasibleIntegerSolutionsFound: 9, incumbentImprovements: 8, cutsGenerated: 7, cutsAccepted: 6, cutConstraintsApplied: 55 }
+            }
+          }
+        },
+        raw: { feasible: true, result: 1 },
+        result: null,
+        timings: {},
+        twoStageInfo: {
+          enabled: true,
+          limitingStage: 'stage1',
+          stage1: {
+            ...twoStageOutcome.twoStage.stage1,
+            simplexLPSolves: 4,
+            telemetry: { simplexPivots: 17, feasibleIntegerSolutionsFound: 2, incumbentImprovements: 1, cutsGenerated: 0, cutsAccepted: 0, cutConstraintsApplied: 6 }
+          },
+          stage2: twoStageOutcome.twoStage.stage2
+        },
+        overallClassification: {
+          certification: 'FEASIBLE_TIMEOUT',
+          isProvenOptimal: false,
+          limitingStage: 'stage1',
+          terminationReason: 'TIMEOUT'
+        },
+        customState: state
+      });
+      assert.strictEqual(s1Limited.performance.simplexLPSolves, 4);
+      assert.strictEqual(s1Limited.performance.simplexPivots, 17);
+      assert.strictEqual(s1Limited.performance.feasibleIntegerSolutionsFound, 2);
+      assert.strictEqual(s1Limited.performance.incumbentImprovements, 1);
+      assert.strictEqual(s1Limited.performance.incumbentSolutions, 1);
+      assert.strictEqual(s1Limited.performance.cutsGenerated, 0);
+      assert.strictEqual(s1Limited.performance.cutsAccepted, 0);
+      assert.strictEqual(s1Limited.performance.cutConstraintsApplied, 6);
+    }
+
+    // Part D: Applying cut constraints (restoration/branching) never inflates cutsGenerated/cutsAccepted
+    const cutTab = global.solver.lastSolvedModel.tableau;
+    const prevCutGen = cutTab.telemetry.cutsGenerated;
+    const prevCutAcc = cutTab.telemetry.cutsAccepted;
+    const prevCutApp = cutTab.telemetry.cutConstraintsApplied;
+    cutTab.addCutConstraints([]);
+    assert.strictEqual(cutTab.telemetry.cutsGenerated, prevCutGen);
+    assert.strictEqual(cutTab.telemetry.cutsAccepted, prevCutAcc);
+    assert.strictEqual(cutTab.telemetry.cutConstraintsApplied, prevCutApp);
+
+    // Part E: Missing tableau telemetry (e.g., mock solver) must report null, not 0
+    const mockTel = collectSolveTelemetry({
+      phase: 'solve',
+      built: null,
+      solverInstance: { lastSolvedModel: { isMinimization: true, messages: [], tableau: { precision: 1e-8, height: 2, width: 3, nVars: 1, density: () => 0.5, simplexIters: 3, branchAndCutIterations: 0, isIntegral: () => true } } },
+      raw: { feasible: true, result: 0 },
+      result: null,
+      timings: {},
+      customState: state
+    });
+    assert.strictEqual(mockTel.performance.simplexPivots, null);
+    assert.strictEqual(mockTel.performance.feasibleIntegerSolutionsFound, null);
+    assert.strictEqual(mockTel.performance.incumbentImprovements, null);
+    assert.strictEqual(mockTel.performance.incumbentSolutions, null);
+    assert.strictEqual(mockTel.performance.cutConstraintsApplied, null);
 
     console.log('[PASS] [SFN-3] Performance Counters, Unavailable vs Zero Distinction & LP vs MILP Specs');
   }
@@ -425,8 +523,12 @@ export function runStatsForNerdsTestSuite() {
       // Unavailable vs real zero check in DOM output
       assert.ok(htmlOut.includes('Library Version</span><span class="sfn-v is-unavailable">Unavailable</span>'));
       assert.ok(htmlOut.includes('Presolve Time</span><span class="sfn-v is-unavailable">Unavailable</span>'));
-      assert.ok(htmlOut.includes('Simplex Pivots</span><span class="sfn-v is-unavailable">Unavailable</span>'));
-      assert.ok(htmlOut.includes('Incumbent Solutions</span><span class="sfn-v is-unavailable">Unavailable</span>'));
+      assert.ok(!htmlOut.includes('Simplex Pivots</span><span class="sfn-v is-unavailable">Unavailable</span>'));
+      assert.ok(htmlOut.includes('Feasible Integer Solutions</span><span class="sfn-v">0</span>'));
+      assert.ok(htmlOut.includes('Incumbent Improvements</span><span class="sfn-v">0</span>'));
+      assert.ok(htmlOut.includes('Incumbent Solutions</span><span class="sfn-v">0</span>'));
+      assert.ok(htmlOut.includes('Cuts Accepted</span><span class="sfn-v">0</span>'));
+      assert.ok(htmlOut.includes('Cut Constraints Applied</span><span class="sfn-v">0</span>'));
 
       // No sensitive secrets or localStorage dump in debug log
       assert.ok(!/password|api[_-]?key|token|localStorage/i.test(htmlOut), 'Debug output must not leak sensitive terms');
