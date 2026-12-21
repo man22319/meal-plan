@@ -5499,6 +5499,33 @@ export const UI = {
         </div>
       `;
     } else {
+      const baseSummary = cache.baselineSummary || {};
+      const baseFeasible = baseSummary.feasible !== false;
+      const baseDevs = baseSummary.deviations || {};
+      const primaryKeys = ['calories', 'protein', 'carbs', 'fat'];
+      const configuredPrimary = primaryKeys.filter(k => baseDevs[k]?.configured !== false && baseDevs[k]);
+      const anyUnevaluable = configuredPrimary.some(k => baseDevs[k]?.evaluable === false);
+      const allEvaluableWithinTol = configuredPrimary.length > 0 && configuredPrimary.every(k => {
+        const d = baseDevs[k];
+        if (!d || d.evaluable === false) return false;
+        const pct = typeof d.percentage === 'number' && Number.isFinite(d.percentage) ? Math.abs(d.percentage) : null;
+        return d.met === true || (pct !== null && pct <= PRECISION.MACRO_MATERIALITY_EPS * 100);
+      });
+      const stage1Val = baseSummary.objectives?.stage1;
+      const stage1WithinEps = typeof stage1Val === 'number' && Number.isFinite(stage1Val) && stage1Val <= PRECISION.OBJECTIVE_EPS;
+      const isTrulyOptimal = baseFeasible && !anyUnevaluable && allEvaluableWithinTol && stage1WithinEps;
+
+      let bannerHtml;
+      if (!baseFeasible) {
+        bannerHtml = `<strong>Current plan is infeasible.</strong> No single-step adjustments were found that resolve the infeasibility under current constraints. Review targets, bounds, or locked items.`;
+      } else if (isTrulyOptimal) {
+        bannerHtml = `<strong>Today's meal plan is optimal (0.0 macro error).</strong> No tactical parameter adjustments are needed for today's solve. Check the grocery stocking list above for forward-looking pantry opportunities.`;
+      } else if (anyUnevaluable) {
+        bannerHtml = `<strong>No single-step adjustments found.</strong> One or more macronutrient targets are unevaluable due to incomplete intake data, so exact optimality cannot be confirmed.`;
+      } else {
+        bannerHtml = `<strong>No single-step adjustments found.</strong> Current macro error is non-zero, but no single parameter adjustment produced a meaningful improvement over today's baseline solve.`;
+      }
+
       planHtml = `
         <div class="recommend-section-block">
           <div class="recommend-section-heading-wrap">
@@ -5506,7 +5533,7 @@ export const UI = {
             <div class="recommend-section-desc">Tactical parameter changes that directly improve today's active meal plan solution.</div>
           </div>
           <div class="recommend-optimal-banner">
-            <strong>Today's meal plan is optimal (0.0 macro error).</strong> No tactical parameter adjustments are needed for today's solve. Check the grocery stocking list above for forward-looking pantry opportunities.
+            ${bannerHtml}
           </div>
         </div>
       `;
