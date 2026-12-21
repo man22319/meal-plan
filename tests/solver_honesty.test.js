@@ -247,7 +247,7 @@ test('Telemetry: tiny inversion within 1e-7*max(1,|z|) sets gap=0 and noise=true
     timings: { modelBuildMs: 0, solveMs: 5, extractMs: 0, totalMs: 5 },
     customState: state
   });
-  assert.strictEqual(telem.performance.finalStatus, 'OPTIMAL');
+  assert.strictEqual(telem.performance.finalStatus, 'PROVEN_OPTIMAL');
   assert.strictEqual(telem.performance.absoluteGap, 0);
   assert.strictEqual(telem.performance.noise, true);
   assert.strictEqual(telem.performance.gapInverted, false);
@@ -593,7 +593,7 @@ test('Optimization.solve persists solveInfo on state.result', () => {
   const si = out.result.solveInfo;
   assert.ok('status' in si && 'isOptimal' in si && 'terminationReason' in si && 'bestBound' in si && 'absoluteGap' in si && 'relativeGap' in si && 'timeoutMs' in si);
   assert.strictEqual(si.isOptimal, true);
-  assert.strictEqual(si.status, 'OPTIMAL');
+  assert.strictEqual(si.status, 'PROVEN_OPTIMAL');
 });
 
 // Bonus: Numerical inconsistency check (child LP < parent LP)

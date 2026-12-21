@@ -128,14 +128,36 @@ export function formatSolveStatusLine(solveInfo) {
   const gapText = absGap !== null
     ? (Math.abs(absGap) < 1e-4 && absGap !== 0 ? absGap.toExponential(2) : absGap.toFixed(4))
     : 'unknown';
+  const effAbsTol = (typeof solveInfo.absTolerance === 'number' && Number.isFinite(solveInfo.absTolerance))
+    ? solveInfo.absTolerance
+    : PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE;
+  const isProven = Boolean(
+    solveInfo.isProvenOptimal === true ||
+    solveInfo.certification === 'PROVEN_OPTIMAL' ||
+    solveInfo.terminationReason === 'ROOT_INTEGRAL' ||
+    solveInfo.terminationReason === 'TREE_EXHAUSTED' ||
+    solveInfo.terminationReason === 'LP_OPTIMAL'
+  );
   if (solveInfo.isOptimal === true) {
+    if (isProven) {
+      if (solveInfo.microOptimizationEnabled === true) {
+        return `Proven optimal for macros + micronutrients (gap ${gapText})`;
+      }
+      if (solveInfo.microOptimizationEnabled === false) {
+        return `Proven optimal for macro targets (micronutrients not optimized, gap ${gapText})`;
+      }
+      return `Proven optimal (gap ${gapText})`;
+    }
+    const triggerNote = solveInfo.gapTrigger === 'relative' && typeof solveInfo.relTolerance === 'number'
+      ? `${(solveInfo.relTolerance * 100).toFixed(4)}% rel`
+      : `${effAbsTol}`;
     if (solveInfo.microOptimizationEnabled === true) {
-      return `Optimal for macros + micronutrients within ${PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE} (gap ${gapText})`;
+      return `Optimal for macros + micronutrients within ${triggerNote} (gap ${gapText})`;
     }
     if (solveInfo.microOptimizationEnabled === false) {
-      return `Optimal for macro targets within ${PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE} (micronutrients not optimized)`;
+      return `Optimal for macro targets within ${triggerNote} (micronutrients not optimized)`;
     }
-    return `Optimal within ${PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE} (gap ${gapText})`;
+    return `Optimal within ${triggerNote} (gap ${gapText})`;
   }
   if (absGap !== null && absGap <= PRECISION.SOLVER_NEAR_OPTIMAL_ABS_GAP) {
     return `Near-optimal, not proven (gap ${gapText})`;
@@ -6143,7 +6165,10 @@ export const UI = {
       ? `${fmtTol(sp.numericalPrecision)} (${sp.precisionSource === 'runtime_tableau' ? 'tableau' : 'default'})`
       : null;
     const gapTolText = typeof sp.optimalityMipGapTolerance === 'number'
-      ? `${sp.optimalityMipGapTolerance} (${(sp.optimalityMipGapTolerance * 100).toFixed(2)}%)`
+      ? `${sp.optimalityMipGapTolerance} (${(sp.optimalityMipGapTolerance * 100).toFixed(4)}%)`
+      : null;
+    const absGapTolText = typeof sp.optimalityMipAbsGapTolerance === 'number'
+      ? `${sp.optimalityMipAbsGapTolerance}`
       : null;
     parts.push(`
       <div class="sfn-group" data-sfn-group="specs">
@@ -6156,7 +6181,8 @@ export const UI = {
           ${kv('Numerical Precision', precText)}
           ${kv('Feasibility Tolerance', fmtTol(sp.feasibilityTolerance))}
           ${kv('Integrality Tolerance', fmtTol(sp.integralityTolerance))}
-          ${kv('MIP Gap Tolerance', gapTolText)}
+          ${kv('MIP Rel Gap Tolerance', gapTolText)}
+          ${kv('MIP Abs Gap Tolerance', absGapTolText)}
           ${kv('Timeout Limit', typeof sp.configuredTimeoutMs === 'number' && sp.configuredTimeoutMs > 0 ? `${sp.configuredTimeoutMs} ms` : (sp.configuredTimeoutMs === null ? null : 'None'))}
           ${kv('MILP Cut / B&C Config', milpSummary)}
         </div>
@@ -6174,6 +6200,12 @@ export const UI = {
     const tabMat = d?.tableauMatrixDimensions
       ? `${d.tableauMatrixDimensions}${d.tableauVars !== null ? ` (${d.tableauVars} vars)` : ''}`
       : null;
+    const stage1DimSummary = d?.stage1
+      ? `${d.stage1.totalConstraints} log / ${d.stage1.expandedConstraints ?? '—'} exp / ${d.stage1.tableauMatrixDimensions ?? '—'} tab / ${d.stage1.logicalNNZ} L-NNZ`
+      : null;
+    const stage2DimSummary = d?.stage2
+      ? `${d.stage2.totalConstraints} log / ${d.stage2.expandedConstraints ?? '—'} exp / ${d.stage2.tableauMatrixDimensions ?? '—'} tab / ${d.stage2.logicalNNZ} L-NNZ`
+      : null;
     parts.push(`
       <div class="sfn-group" data-sfn-group="dimensions">
         <div class="sfn-group-title">Model Dimensions</div>
@@ -6183,13 +6215,19 @@ export const UI = {
           ${kv('Logical Constraints', fmtInt(d?.totalConstraints))}
           ${kv('Equality / Inequality', conMix)}
           ${kv('Inequality Bounds', ineqBounds)}
+          ${kv('Equality Splits', fmtInt(d?.equalityTransformations))}
+          ${kv('Binary Bounds (z <= 1)', fmtInt(d?.binaryUpperBoundConstraints))}
+          ${kv('Stage 1 Cap Constraints', fmtInt(d?.stage1CapConstraints))}
           ${kv('Objective Terms', fmtInt(d?.objectiveTerms))}
           ${kv('Logical NNZ', fmtInt(d?.logicalNNZ))}
           ${kv('Logical Matrix (Density)', logicalMat)}
           ${kv('Expanded Constraints', fmtInt(d?.expandedConstraints))}
           ${kv('Tableau Dimensions', tabMat)}
+          ${kv('Cut Variables', fmtInt(d?.cutVariables))}
           ${kv('Tableau NNZ', fmtInt(d?.tableauNNZ))}
           ${kv('Tableau Density', d?.tableauDensity !== null && d?.tableauDensity !== undefined ? fmtPct(d.tableauDensity * 100) : null)}
+          ${stage1DimSummary ? kv('Stage 1 Dimensions', stage1DimSummary) : ''}
+          ${stage2DimSummary ? kv('Stage 2 Dimensions', stage2DimSummary) : ''}
         </div>
       </div>
     `);
@@ -6239,12 +6277,23 @@ export const UI = {
     const finalRelGapText = typeof p.relativeGap === 'number' && Number.isFinite(p.relativeGap)
       ? `${p.relativeGap.toFixed(4)}%`
       : null;
+    const finalRelGapSymText = typeof p.relativeGapSym === 'number' && Number.isFinite(p.relativeGapSym)
+      ? `${p.relativeGapSym.toFixed(4)}%`
+      : null;
+    const s1Summary = p.twoStage?.stage1
+      ? `${p.twoStage.stage1.certification || p.twoStage.stage1.solverStatus} · obj=${fmtNum(p.twoStage.stage1.objective, 6) ?? '—'} · open=${p.twoStage.stage1.remainingOpenNodes ?? '—'}`
+      : null;
+    const s2Summary = p.twoStage?.stage2 && !p.twoStage.stage2.skipped
+      ? `${p.twoStage.stage2.certification || p.twoStage.stage2.solverStatus} · obj=${fmtNum(p.twoStage.stage2.objective, 6) ?? '—'} · open=${p.twoStage.stage2.remainingOpenNodes ?? '—'}`
+      : null;
     parts.push(`
       <div class="sfn-group" data-sfn-group="performance">
         <div class="sfn-group-title">Solver Performance</div>
         <div class="sfn-grid">
           ${kv('Final Status', p.finalStatus, { cls: statusCls })}
+          ${kv('Certification', p.certification)}
           ${kv('Solver Exit Reason', p.solverTerminationReason)}
+          ${kv('Gap Trigger', p.gapTrigger)}
           ${kv('Search Strategy', p.searchStrategy)}
           ${kv('Integrality Satisfied', p.isIntegral === null || p.isIntegral === undefined ? null : (p.isIntegral ? 'Yes' : 'No'))}
           ${kv('Model Build Time', fmtMs(p.modelBuildMs))}
@@ -6265,7 +6314,11 @@ export const UI = {
           ${kv('Root LP Relaxation Gap', rootRelGapText)}
           ${kv('Final Dual Bound', bestBoundText)}
           ${kv('Final Absolute Gap', typeof p.absoluteGap === 'number' && Number.isFinite(p.absoluteGap) ? p.absoluteGap.toExponential(3) : null)}
+          ${kv('Symmetric Relative Gap', finalRelGapSymText)}
           ${kv('Final MIP Optimality Gap', finalRelGapText)}
+          ${kv('Rel Gap Denominator', fmtNum(p.relGapDenom, 6))}
+          ${s1Summary ? kv('Stage 1 Status', s1Summary) : ''}
+          ${s2Summary ? kv('Stage 2 Status', s2Summary) : ''}
         </div>
       </div>
     `);

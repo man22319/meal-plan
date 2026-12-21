@@ -189,6 +189,247 @@ function findResultItem(mealId, ingId, customResult = null) {
   return meal.items.find(it => it.id === ingId || it.name === ingId) || null;
 }
 
+export function sortIngredientsCanonically(ingredients = []) {
+  if (!Array.isArray(ingredients)) return [];
+  const keyed = ingredients.map((ing, origIdx) => ({ ing, origIdx }));
+  keyed.sort((a, b) => {
+    const ai = a.ing || {};
+    const bi = b.ing || {};
+    const idA = String(ai.id || ai.foodDefinitionId || ai.legacyId || '').trim().toUpperCase();
+    const idB = String(bi.id || bi.foodDefinitionId || bi.legacyId || '').trim().toUpperCase();
+    if (idA !== idB) return idA < idB ? -1 : 1;
+    const nameA = String(ai.name || '').trim().toUpperCase();
+    const nameB = String(bi.name || '').trim().toUpperCase();
+    if (nameA !== nameB) return nameA < nameB ? -1 : 1;
+    const numFields = ['servingSize', 'calories', 'protein', 'carbs', 'fat', 'minServings', 'maxServings'];
+    for (const f of numFields) {
+      const va = Number(ai[f]) || 0;
+      const vb = Number(bi[f]) || 0;
+      if (va !== vb) return va - vb;
+    }
+    const modeA = String(ai.quantityMode || 'continuous');
+    const modeB = String(bi.quantityMode || 'continuous');
+    if (modeA !== modeB) return modeA < modeB ? -1 : 1;
+    const unitA = String(ai.unit || '');
+    const unitB = String(bi.unit || '');
+    if (unitA !== unitB) return unitA < unitB ? -1 : 1;
+    return a.origIdx - b.origIdx;
+  });
+  return keyed.map(x => x.ing);
+}
+
+export const CERTIFICATION_STATUS = Object.freeze({
+  PROVEN_OPTIMAL: 'PROVEN_OPTIMAL',
+  OPTIMAL_WITHIN_TOLERANCE: 'OPTIMAL_WITHIN_TOLERANCE',
+  FEASIBLE_UNPROVEN: 'FEASIBLE_UNPROVEN',
+  FEASIBLE_TIMEOUT: 'FEASIBLE_TIMEOUT',
+  NO_FEASIBLE_SOLUTION: 'NO_FEASIBLE_SOLUTION'
+});
+
+const CERTIFICATION_RANK = Object.freeze({
+  [CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION]: 0,
+  [CERTIFICATION_STATUS.FEASIBLE_TIMEOUT]: 1,
+  [CERTIFICATION_STATUS.FEASIBLE_UNPROVEN]: 2,
+  [CERTIFICATION_STATUS.OPTIMAL_WITHIN_TOLERANCE]: 3,
+  [CERTIFICATION_STATUS.PROVEN_OPTIMAL]: 4
+});
+
+export function extractModelDimensionsOnly(model, solverInstance = null) {
+  if (!model || typeof model !== 'object') return null;
+  const lm = solverInstance?.lastSolvedModel || null;
+  const tab = lm?.tableau || null;
+  const varNames = Object.keys(model.variables || {});
+  const totalVariables = varNames.length;
+  const binSet = new Set(Object.keys(model.binaries || {}));
+  const intOnlySet = new Set(Object.keys(model.ints || {}).filter(k => !binSet.has(k)));
+  const binaryVariables = binSet.size;
+  const integerVariables = intOnlySet.size;
+  const continuousVariables = Math.max(0, totalVariables - binaryVariables - integerVariables);
+
+  const constraints = model.constraints || {};
+  const constraintNames = Object.keys(constraints);
+  const totalConstraints = constraintNames.length;
+  let equalityConstraints = 0;
+  let minOnlyConstraints = 0;
+  let maxOnlyConstraints = 0;
+  let rangeConstraints = 0;
+  let stage1CapConstraints = 0;
+
+  for (const cName of constraintNames) {
+    if (cName === 'stage1_cap') stage1CapConstraints++;
+    const c = constraints[cName];
+    if (!c || typeof c !== 'object') continue;
+    if (c.equal !== undefined) {
+      equalityConstraints++;
+    } else {
+      const hasMin = c.min !== undefined;
+      const hasMax = c.max !== undefined;
+      if (hasMin && hasMax) rangeConstraints++;
+      else if (hasMin) minOnlyConstraints++;
+      else if (hasMax) maxOnlyConstraints++;
+    }
+  }
+  const inequalityConstraints = totalConstraints - equalityConstraints;
+  const optKey = typeof model.optimize === 'string' ? model.optimize : 'cost';
+  let objectiveTerms = 0;
+  let logicalNNZ = 0;
+
+  for (const vName of varNames) {
+    const vObj = model.variables[vName];
+    if (!vObj || typeof vObj !== 'object') continue;
+    if (typeof vObj[optKey] === 'number' && vObj[optKey] !== 0) {
+      objectiveTerms++;
+    }
+    for (const k of Object.keys(vObj)) {
+      if (k !== optKey && k in constraints && typeof vObj[k] === 'number' && vObj[k] !== 0) {
+        logicalNNZ++;
+      }
+    }
+  }
+
+  const logicalCells = totalConstraints * totalVariables;
+  const logicalDensity = logicalCells > 0 ? (logicalNNZ / logicalCells) : null;
+  const tableauRows = typeof tab?.height === 'number' ? tab.height : null;
+  const tableauCols = typeof tab?.width === 'number' ? tab.width : null;
+  const tableauVars = typeof tab?.nVars === 'number' ? tab.nVars : null;
+  const expandedConstraints = typeof lm?.nConstraints === 'number' ? lm.nConstraints : null;
+  const tableauDensity = (tab && typeof tab.density === 'function') ? tab.density() : null;
+  const tableauNNZ = (tableauDensity !== null && tableauRows !== null && tableauCols !== null)
+    ? Math.round(tableauDensity * tableauRows * tableauCols)
+    : null;
+  const cutRows = (tableauRows !== null && expandedConstraints !== null)
+    ? Math.max(0, tableauRows - expandedConstraints - 1)
+    : null;
+
+  return {
+    totalVariables,
+    continuousVariables,
+    integerVariables,
+    binaryVariables,
+    totalConstraints,
+    equalityConstraints,
+    inequalityConstraints,
+    minOnlyConstraints,
+    maxOnlyConstraints,
+    rangeConstraints,
+    binaryUpperBoundConstraints: binaryVariables,
+    stage1CapConstraints,
+    equalityTransformations: equalityConstraints,
+    objectiveTerms,
+    logicalNNZ,
+    logicalMatrixDimensions: `${totalConstraints} × ${totalVariables}`,
+    logicalDensity,
+    expandedConstraints,
+    tableauRows,
+    tableauCols,
+    tableauVars,
+    cutVariables: cutRows,
+    tableauMatrixDimensions: (tableauRows !== null && tableauCols !== null) ? `${tableauRows} × ${tableauCols}` : null,
+    tableauNNZ,
+    tableauDensity
+  };
+}
+
+export function combineTwoStageOutcome(cls1, cls2, { fellBackToStage1 = false } = {}) {
+  const c1Cert = cls1?.certification || CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION;
+  if (!cls1?.ok || !cls1?.hasFeasibleIncumbent || c1Cert === CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION) {
+    return {
+      ...cls1,
+      isOptimal: false,
+      isProvenOptimal: false,
+      certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
+      limitingStage: 'stage1'
+    };
+  }
+
+  if (!cls2) {
+    return {
+      ...cls1,
+      isOptimal: Boolean(cls1.isOptimal),
+      isProvenOptimal: Boolean(cls1.isProvenOptimal),
+      certification: c1Cert,
+      limitingStage: 'stage1'
+    };
+  }
+
+  const c2Cert = cls2?.certification || CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION;
+  const r1 = CERTIFICATION_RANK[c1Cert] ?? 0;
+  const r2 = CERTIFICATION_RANK[c2Cert] ?? 0;
+  const stage2TimedOut = cls2.certification === CERTIFICATION_STATUS.FEASIBLE_TIMEOUT ||
+    cls2.terminationReason === 'TIMEOUT' ||
+    cls2.terminationReason === 'TIMEOUT_NO_INCUMBENT';
+
+  // If Stage 2 fell back to Stage 1's verified incumbent:
+  // - Still preserve Stage 1's feasible solution (ok: true),
+  // - But NEVER claim full optimality if Stage 2 timed out or failed unexpectedly.
+  if (fellBackToStage1) {
+    const fallbackCert = stage2TimedOut
+      ? CERTIFICATION_STATUS.FEASIBLE_TIMEOUT
+      : (r1 <= r2 ? c1Cert : CERTIFICATION_STATUS.FEASIBLE_UNPROVEN);
+    const fallbackStatus = stage2TimedOut
+      ? 'FEASIBLE_TIMEOUT'
+      : (fallbackCert === CERTIFICATION_STATUS.FEASIBLE_UNPROVEN ? 'FEASIBLE_UNPROVEN' : cls1.solverStatus);
+    const fallbackReason = stage2TimedOut
+      ? `STAGE2_${cls2.terminationReason || 'TIMEOUT'}`
+      : (r1 <= r2 ? cls1.terminationReason : `STAGE2_${cls2.terminationReason || 'FAILED'}`);
+    return {
+      ...cls1,
+      ok: true,
+      feasible: true,
+      hasFeasibleIncumbent: true,
+      isOptimal: false,
+      isProvenOptimal: false,
+      certification: fallbackCert,
+      solverStatus: fallbackStatus,
+      terminationReason: fallbackReason,
+      limitingStage: r1 < r2 ? 'stage1' : 'stage2'
+    };
+  }
+
+  // Stage 2 succeeded and preserved Stage 1 cap:
+  // Overall certification is the WORSE (minimum rank) of Stage 1 and Stage 2.
+  const overallCert = r1 <= r2 ? c1Cert : c2Cert;
+  const limitingStage = r1 < r2 ? 'stage1' : (r2 < r1 ? 'stage2' : 'both');
+  const isOptimal = Boolean(cls1.isOptimal && cls2.isOptimal);
+  const isProvenOptimal = Boolean(cls1.isProvenOptimal && cls2.isProvenOptimal);
+
+  let overallStatus;
+  let overallReason;
+  if (r1 < r2) {
+    overallStatus = cls1.solverStatus;
+    overallReason = cls1.terminationReason ? `STAGE1_${cls1.terminationReason}` : cls1.terminationReason;
+  } else if (r2 < r1) {
+    overallStatus = cls2.solverStatus;
+    overallReason = cls2.terminationReason ? `STAGE2_${cls2.terminationReason}` : cls2.terminationReason;
+  } else {
+    overallStatus = overallCert === CERTIFICATION_STATUS.PROVEN_OPTIMAL
+      ? 'PROVEN_OPTIMAL'
+      : (overallCert === CERTIFICATION_STATUS.OPTIMAL_WITHIN_TOLERANCE
+        ? 'OPTIMAL_WITHIN_TOLERANCE'
+        : cls2.solverStatus);
+    overallReason = cls1.terminationReason === cls2.terminationReason
+      ? cls1.terminationReason
+      : `STAGE1_${cls1.terminationReason || 'UNKNOWN'}+STAGE2_${cls2.terminationReason || 'UNKNOWN'}`;
+  }
+
+  // When Stage 1 is the limiting stage, surface Stage 1's gap/bound/open-node metadata as primary
+  // so diagnostics never show Stage 2's small gap while Stage 1 timed out.
+  const primary = r1 < r2 ? cls1 : cls2;
+
+  return {
+    ...primary,
+    ok: true,
+    feasible: true,
+    hasFeasibleIncumbent: true,
+    isOptimal,
+    isProvenOptimal,
+    certification: overallCert,
+    solverStatus: overallStatus,
+    terminationReason: overallReason,
+    limitingStage
+  };
+}
+
 export function extractResults(raw, customState = state, { relaxIntegrality = false } = {}) {
   const targets = customState?.targets || state.targets;
   const targetModes = customState?.targetModes || state.targetModes || {};
@@ -220,6 +461,7 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
   });
 
   const cfFoods = customState?.customFoods || state.customFoods || [];
+  const omittedItems = [];
   const mealResults = meals.map((meal, j) => {
     const items = [];
     let mCal = 0, mPro = 0, mCarb = 0, mFat = 0;
@@ -318,19 +560,34 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
           mFat += itemFat;
         }
       } else {
+        const rawS = s;
         if (ing.quantityMode === 'discrete' && !relaxIntegrality) {
           s = Math.round(s);
-        }
-        if (s > PRECISION.SERVING_MIN_EPS) {
-          const plannedQuantity = s * ing.servingSize;
-          const displayQuantity = plannedQuantity;
-
-          // Exclude meaningless solver-generated micro-servings (e.g. 0g, 1g, or discrete < 1).
-          // In LP relaxation diagnostic mode (relaxIntegrality: true), preserve fractional
-          // discrete allocations faithfully without rounding or discarding 0 < s < 1.
-          if (!relaxIntegrality && !isMeaningfulSolverQuantity(plannedQuantity, ing.unit, ing.quantityMode)) {
+          if (s < 1) {
+            if (rawS > PRECISION.NUMERICAL_ZERO_EPS) {
+              omittedItems.push({
+                id: ing.id,
+                mealId: meal.id || `meal_${j}`,
+                name: ing.name,
+                servings: rawS,
+                quantity: rawS * ing.servingSize,
+                unit: ing.unit,
+                quantityMode: ing.quantityMode || 'discrete',
+                reason: 'below_discrete_unit'
+              });
+            }
             return;
           }
+        }
+        const plannedQuantity = s * ing.servingSize;
+        if (s > PRECISION.NUMERICAL_ZERO_EPS || plannedQuantity > PRECISION.NUMERICAL_ZERO_EPS) {
+          const displayQuantity = plannedQuantity;
+          const isMicroServing = Boolean(
+            !relaxIntegrality &&
+            ing.quantityMode !== 'discrete' &&
+            plannedQuantity > 0 &&
+            plannedQuantity < PRECISION.MIN_MEANINGFUL_CONTINUOUS_QTY
+          );
 
           const itemCal = s * ing.calories;
           const itemPro = s * ing.protein;
@@ -353,6 +610,7 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
             actualQuantity: null,
             isActual: false,
             isEaten: false,
+            isMicroServing,
             unit: ing.unit,
             servings: s,
             servingSize: ing.servingSize,
@@ -371,7 +629,7 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
             sodiumPerServing: ing.sodium,
             potassiumPerServing: ing.potassium,
             custom: Boolean(ing.custom),
-            selected: z > 0.5,
+            selected: z > 0.5 || s > PRECISION.NUMERICAL_ZERO_EPS,
             quantityMode: ing.quantityMode || 'continuous',
             availability: ing.availability || 'normal'
           });
@@ -469,6 +727,7 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
     combinedTotals,
     combinedDeviations,
     approximate,
+    omittedItems,
     objective: (raw && typeof raw.result === 'number') ? raw.result : 0
   };
 }
@@ -1022,7 +1281,17 @@ export function buildDietMilpModel(customState = state, {
   const actuals = customState.actuals || {};
   const eatenItems = customState.eatenItems || {};
 
-  const rawIngredients = customState.ingredients || state.ingredients;
+  const unsortedIngredients = customState.ingredients || state.ingredients;
+  // Canonical deterministic ordering prior to model/variable construction.
+  // Assigns IDs on shallow copies only if missing so input array order is never mutated.
+  const rawIngredients = sortIngredientsCanonically(
+    unsortedIngredients.map(ing => {
+      if (ing && typeof ing.id === 'string' && ing.id.trim() !== '') return ing;
+      const copy = { ...ing };
+      ensureIngredientId(copy, unsortedIngredients);
+      return copy;
+    })
+  );
   const ingredients = rawIngredients.map((ing) => {
     const resolveNutrient = (nutrient) => {
       const p = getPlanningValue(nutrient, ing);
@@ -1610,6 +1879,8 @@ export function classifyMilpOutcome({
       isProvenInfeasible: false,
       bounded: true,
       isOptimal: false,
+      isProvenOptimal: false,
+      certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
       status: 'solver_error',
       solverStatus: 'SOLVER_ERROR',
       terminationReason: null,
@@ -1617,6 +1888,12 @@ export function classifyMilpOutcome({
       absoluteGap: null,
       relativeGap: null,
       relativeGapSym: null,
+      relGapDenom: null,
+      denomSym: null,
+      gapTrigger: null,
+      absToleranceUsed: 0,
+      relToleranceUsed: 0,
+      remainingOpenNodes: null,
       noise: false,
       gapInverted: false,
       error: 'Solver returned an empty response.'
@@ -1626,6 +1903,7 @@ export function classifyMilpOutcome({
   const lm = solverInstance?.lastSolvedModel || null;
   const tab = lm?.tableau || null;
   const rawTermReason = typeof tab?.terminationReason === 'string' ? tab.terminationReason : null;
+  const remainingOpenNodes = typeof tab?.remainingOpenNodes === 'number' ? tab.remainingOpenNodes : null;
   const isMin = lm ? Boolean(lm.isMinimization) : (model?.opType !== 'max');
   const effTol = (typeof tolerance === 'number' && Number.isFinite(tolerance)) ? tolerance : 0;
   const effAbsTol = (typeof absTolerance === 'number' && Number.isFinite(absTolerance))
@@ -1640,6 +1918,8 @@ export function classifyMilpOutcome({
       isProvenInfeasible: false,
       bounded: false,
       isOptimal: false,
+      isProvenOptimal: false,
+      certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
       status: 'unbounded',
       solverStatus: 'UNBOUNDED',
       terminationReason: rawTermReason || 'UNBOUNDED',
@@ -1647,6 +1927,12 @@ export function classifyMilpOutcome({
       absoluteGap: null,
       relativeGap: null,
       relativeGapSym: null,
+      relGapDenom: null,
+      denomSym: null,
+      gapTrigger: null,
+      absToleranceUsed: effAbsTol,
+      relToleranceUsed: effTol,
+      remainingOpenNodes,
       noise: false,
       gapInverted: false,
       error: 'Optimization problem is unbounded; finite maximum cannot be determined.'
@@ -1661,6 +1947,8 @@ export function classifyMilpOutcome({
       isProvenInfeasible: false,
       bounded: true,
       isOptimal: false,
+      isProvenOptimal: false,
+      certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
       status: 'solver_failure',
       solverStatus: 'CYCLE_DETECTED',
       terminationReason: rawTermReason,
@@ -1668,6 +1956,12 @@ export function classifyMilpOutcome({
       absoluteGap: null,
       relativeGap: null,
       relativeGapSym: null,
+      relGapDenom: null,
+      denomSym: null,
+      gapTrigger: null,
+      absToleranceUsed: effAbsTol,
+      relToleranceUsed: effTol,
+      remainingOpenNodes,
       noise: false,
       gapInverted: false,
       error: 'Simplex cycle guard terminated the solve before a solution was proven.'
@@ -1683,6 +1977,8 @@ export function classifyMilpOutcome({
       isProvenInfeasible: false,
       bounded: true,
       isOptimal: false,
+      isProvenOptimal: false,
+      certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
       status: 'solver_failure',
       solverStatus: 'TIMEOUT_NO_INCUMBENT',
       terminationReason: rawTermReason,
@@ -1690,6 +1986,12 @@ export function classifyMilpOutcome({
       absoluteGap: null,
       relativeGap: null,
       relativeGapSym: null,
+      relGapDenom: null,
+      denomSym: null,
+      gapTrigger: null,
+      absToleranceUsed: effAbsTol,
+      relToleranceUsed: effTol,
+      remainingOpenNodes,
       noise: false,
       gapInverted: false,
       error: `Optimization timed out${tLabel} before locating any integer-feasible solution. No meal plan was generated; the previous valid solution (if any) was preserved.`
@@ -1704,6 +2006,8 @@ export function classifyMilpOutcome({
       isProvenInfeasible: rawTermReason !== 'NUMERICAL_INCOMPLETE' && rawTermReason !== 'NUMERICAL_INCONSISTENCY',
       bounded: true,
       isOptimal: false,
+      isProvenOptimal: false,
+      certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
       status: 'infeasible',
       solverStatus: rawTermReason === 'NUMERICAL_INCOMPLETE' || rawTermReason === 'NUMERICAL_INCONSISTENCY'
         ? rawTermReason
@@ -1713,6 +2017,12 @@ export function classifyMilpOutcome({
       absoluteGap: null,
       relativeGap: null,
       relativeGapSym: null,
+      relGapDenom: null,
+      denomSym: null,
+      gapTrigger: null,
+      absToleranceUsed: effAbsTol,
+      relToleranceUsed: effTol,
+      remainingOpenNodes,
       noise: false,
       gapInverted: false,
       error: 'Structural infeasibility: No valid solution satisfies the current constraints (e.g. ingredient serving bounds or meal ingredient limits). EATEN ingredients were left unchanged. Try adjusting ingredient limits.'
@@ -1737,6 +2047,8 @@ export function classifyMilpOutcome({
       isProvenInfeasible: false,
       bounded: true,
       isOptimal: false,
+      isProvenOptimal: false,
+      certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
       status: 'solver_failure',
       solverStatus: 'TIMEOUT_NO_INCUMBENT',
       terminationReason: rawTermReason || 'TIMEOUT_NO_INCUMBENT',
@@ -1744,6 +2056,12 @@ export function classifyMilpOutcome({
       absoluteGap: null,
       relativeGap: null,
       relativeGapSym: null,
+      relGapDenom: null,
+      denomSym: null,
+      gapTrigger: null,
+      absToleranceUsed: effAbsTol,
+      relToleranceUsed: effTol,
+      remainingOpenNodes,
       noise: false,
       gapInverted: false,
       error: `Optimization timed out${tLabel} before locating any integer-feasible solution. No meal plan was generated; the previous valid solution (if any) was preserved.`
@@ -1758,6 +2076,8 @@ export function classifyMilpOutcome({
       isProvenInfeasible: false,
       bounded: true,
       isOptimal: false,
+      isProvenOptimal: false,
+      certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
       status: 'solver_error',
       solverStatus: 'SOLVER_ERROR',
       terminationReason: rawTermReason,
@@ -1765,6 +2085,12 @@ export function classifyMilpOutcome({
       absoluteGap: null,
       relativeGap: null,
       relativeGapSym: null,
+      relGapDenom: null,
+      denomSym: null,
+      gapTrigger: null,
+      absToleranceUsed: effAbsTol,
+      relToleranceUsed: effTol,
+      remainingOpenNodes,
       noise: false,
       gapInverted: false,
       error: 'Solver produced a non-finite objective result.'
@@ -1781,6 +2107,8 @@ export function classifyMilpOutcome({
         isProvenInfeasible: false,
         bounded: true,
         isOptimal: false,
+        isProvenOptimal: false,
+        certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
         status: 'solver_failure',
         solverStatus: 'NUMERICAL_FAILURE',
         terminationReason: rawTermReason,
@@ -1788,6 +2116,12 @@ export function classifyMilpOutcome({
         absoluteGap: null,
         relativeGap: null,
         relativeGapSym: null,
+        relGapDenom: null,
+        denomSym: null,
+        gapTrigger: null,
+        absToleranceUsed: effAbsTol,
+        relToleranceUsed: effTol,
+        remainingOpenNodes,
         noise: false,
         gapInverted: false,
         error: intCheck.error
@@ -1802,9 +2136,14 @@ export function classifyMilpOutcome({
   let absoluteGap = null;
   let relativeGap = null;
   let relativeGapSym = null;
+  let relGapDenom = null;
+  let denomSym = null;
+  let gapTrigger = null;
   let noise = false;
   let gapInverted = false;
   let gapCertified = false;
+  let absSatisfied = false;
+  let relSatisfied = false;
 
   if (bestBound !== null) {
     const gapInfo = computeMipGap(raw.result, bestBound, {
@@ -1817,6 +2156,11 @@ export function classifyMilpOutcome({
       noise = gapInfo.noise;
       gapInverted = gapInfo.inverted;
       gapCertified = gapInfo.certified;
+      relGapDenom = gapInfo.relGapDenom ?? null;
+      denomSym = gapInfo.denomSym ?? null;
+      gapTrigger = gapInfo.gapTrigger ?? null;
+      absSatisfied = Boolean(gapInfo.absSatisfied);
+      relSatisfied = Boolean(gapInfo.relSatisfied);
       if (gapInverted) {
         absoluteGap = (typeof tab?.absoluteGap === 'number' && Number.isFinite(tab.absoluteGap) && tab.absoluteGap < 0)
           ? tab.absoluteGap
@@ -1857,6 +2201,8 @@ export function classifyMilpOutcome({
       isProvenInfeasible: false,
       bounded: true,
       isOptimal: false,
+      isProvenOptimal: false,
+      certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
       status: 'solver_failure',
       solverStatus: 'NUMERICAL_FAILURE',
       terminationReason: rawTermReason,
@@ -1864,6 +2210,12 @@ export function classifyMilpOutcome({
       absoluteGap,
       relativeGap,
       relativeGapSym,
+      relGapDenom,
+      denomSym,
+      gapTrigger: 'inverted',
+      absToleranceUsed: effAbsTol,
+      relToleranceUsed: effTol,
+      remainingOpenNodes,
       noise: false,
       gapInverted: true,
       error: `Numerical failure: dual bound (${bestBound}) inverted past incumbent (${raw.result}).`
@@ -1878,41 +2230,61 @@ export function classifyMilpOutcome({
   let solverStatus = 'FEASIBLE_UNPROVEN';
   let status = 'feasible';
   let isOptimal = false;
+  let isProvenOptimal = false;
+  let certification = CERTIFICATION_STATUS.FEASIBLE_UNPROVEN;
 
   if (rawTermReason === 'NUMERICAL_INCONSISTENCY') {
     solverStatus = 'NUMERICAL_INCONSISTENCY';
     status = 'feasible_unproven';
     isOptimal = false;
+    isProvenOptimal = false;
+    certification = CERTIFICATION_STATUS.FEASIBLE_UNPROVEN;
   } else if (rawTermReason === 'NUMERICAL_INCOMPLETE') {
     solverStatus = 'NUMERICAL_INCOMPLETE';
     status = 'feasible_unproven';
     isOptimal = false;
+    isProvenOptimal = false;
+    certification = CERTIFICATION_STATUS.FEASIBLE_UNPROVEN;
   } else if (rawTermReason === 'TIMEOUT' || timedOutHeuristic) {
     solverStatus = 'FEASIBLE_TIMEOUT';
     status = 'feasible_timeout';
     isOptimal = false;
+    isProvenOptimal = false;
+    certification = CERTIFICATION_STATUS.FEASIBLE_TIMEOUT;
   } else if (rawTermReason === 'LP_OPTIMAL' || rawTermReason === 'ROOT_INTEGRAL' || rawTermReason === 'TREE_EXHAUSTED') {
-    solverStatus = 'OPTIMAL';
+    solverStatus = 'PROVEN_OPTIMAL';
     status = 'feasible';
     isOptimal = true;
+    isProvenOptimal = true;
+    certification = CERTIFICATION_STATUS.PROVEN_OPTIMAL;
+    if (!gapTrigger || gapTrigger === 'none') gapTrigger = 'exact';
   } else if (rawTermReason === 'GAP_TOLERANCE_SATISFIED') {
     if (gapCertified) {
-      solverStatus = 'OPTIMAL';
+      solverStatus = 'OPTIMAL_WITHIN_TOLERANCE';
       status = 'feasible';
       isOptimal = true;
+      isProvenOptimal = false;
+      certification = CERTIFICATION_STATUS.OPTIMAL_WITHIN_TOLERANCE;
     } else {
       solverStatus = 'FEASIBLE_SUBOPTIMAL';
       status = 'feasible_unproven';
       isOptimal = false;
+      isProvenOptimal = false;
+      certification = CERTIFICATION_STATUS.FEASIBLE_UNPROVEN;
     }
   } else if (!hasDiscreteVars) {
-    solverStatus = 'OPTIMAL';
+    solverStatus = 'PROVEN_OPTIMAL';
     status = 'feasible';
     isOptimal = true;
+    isProvenOptimal = true;
+    certification = CERTIFICATION_STATUS.PROVEN_OPTIMAL;
+    gapTrigger = 'exact';
   } else if (gapCertified) {
-    solverStatus = 'OPTIMAL';
+    solverStatus = 'OPTIMAL_WITHIN_TOLERANCE';
     status = 'feasible';
     isOptimal = true;
+    isProvenOptimal = false;
+    certification = CERTIFICATION_STATUS.OPTIMAL_WITHIN_TOLERANCE;
   }
 
   return {
@@ -1922,6 +2294,8 @@ export function classifyMilpOutcome({
     isProvenInfeasible: false,
     bounded: true,
     isOptimal,
+    isProvenOptimal,
+    certification,
     status,
     solverStatus,
     terminationReason: rawTermReason,
@@ -1929,6 +2303,14 @@ export function classifyMilpOutcome({
     absoluteGap,
     relativeGap,
     relativeGapSym,
+    relGapDenom,
+    denomSym,
+    gapTrigger,
+    absSatisfied,
+    relSatisfied,
+    absToleranceUsed: effAbsTol,
+    relToleranceUsed: effTol,
+    remainingOpenNodes,
     noise,
     gapInverted: false,
     error: null
@@ -2007,6 +2389,8 @@ export function executeMilpSolve(model) {
     ok: true,
     status: cls.status,
     solverStatus: cls.solverStatus,
+    certification: cls.certification,
+    isProvenOptimal: cls.isProvenOptimal,
     terminationReason: cls.terminationReason,
     feasible: true,
     bounded: true,
@@ -2015,6 +2399,11 @@ export function executeMilpSolve(model) {
     absoluteGap: cls.absoluteGap,
     relativeGap: cls.relativeGap,
     relativeGapSym: cls.relativeGapSym,
+    relGapDenom: cls.relGapDenom,
+    gapTrigger: cls.gapTrigger,
+    absToleranceUsed: cls.absToleranceUsed,
+    relToleranceUsed: cls.relToleranceUsed,
+    remainingOpenNodes: cls.remainingOpenNodes,
     raw,
     elapsedMs
   };
@@ -2186,24 +2575,48 @@ export function solveModel(customState = state, {
         timeoutMs: effectiveTimeout,
         elapsedMs: s1Ms
       });
+      const stage1Tab = solverInstance?.lastSolvedModel?.tableau || null;
+      const stage1Dimensions = extractModelDimensionsOnly(stage1Model, solverInstance);
+      const makeStageSnapshot = (clsStage, objVal, ms, tabRef, dimsRef) => ({
+        ok: Boolean(clsStage?.ok),
+        hasIncumbent: Boolean(clsStage?.hasFeasibleIncumbent),
+        solverStatus: clsStage?.solverStatus ?? null,
+        certification: clsStage?.certification ?? CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
+        terminationReason: clsStage?.terminationReason ?? null,
+        isOptimal: Boolean(clsStage?.isOptimal),
+        isProvenOptimal: Boolean(clsStage?.isProvenOptimal),
+        objective: (typeof objVal === 'number' && Number.isFinite(objVal)) ? objVal : null,
+        bestBound: clsStage?.bestBound ?? null,
+        absoluteGap: clsStage?.absoluteGap ?? null,
+        relativeGap: clsStage?.relativeGap ?? null,
+        relativeGapSym: clsStage?.relativeGapSym ?? null,
+        relGapDenom: clsStage?.relGapDenom ?? null,
+        denomSym: clsStage?.denomSym ?? null,
+        gapTrigger: clsStage?.gapTrigger ?? null,
+        absTolerance: clsStage?.absToleranceUsed ?? null,
+        relTolerance: clsStage?.relToleranceUsed ?? null,
+        remainingOpenNodes: typeof tabRef?.remainingOpenNodes === 'number'
+          ? tabRef.remainingOpenNodes
+          : (clsStage?.remainingOpenNodes ?? null),
+        branchAndCutIterations: typeof tabRef?.branchAndCutIterations === 'number'
+          ? tabRef.branchAndCutIterations
+          : null,
+        elapsedMs: ms,
+        dimensions: dimsRef
+      });
 
-      if (!cls1.ok) {
+      if (!cls1.ok || !cls1.hasFeasibleIncumbent) {
         raw = raw1;
-        cls = cls1;
+        cls = combineTwoStageOutcome(cls1, null);
         twoStageInfo = {
           enabled: true,
-          stage1: {
-            ok: false,
-            solverStatus: cls1.solverStatus,
-            terminationReason: cls1.terminationReason,
-            isOptimal: false,
-            objective: null,
-            elapsedMs: s1Ms
-          },
-          stage2: null
+          limitingStage: 'stage1',
+          stage1: makeStageSnapshot(cls1, null, s1Ms, stage1Tab, stage1Dimensions),
+          stage2: { skipped: true, fellBackToStage1: false, reason: 'stage1_no_incumbent' }
         };
       } else {
         const j1 = evaluateLinearCost(stage1Costs, raw1);
+        const stage1Snap = makeStageSnapshot(cls1, j1, s1Ms, stage1Tab, stage1Dimensions);
         const relTol = (typeof stage1Tolerance === 'number' && Number.isFinite(stage1Tolerance) && stage1Tolerance >= 0)
           ? stage1Tolerance
           : 1e-4;
@@ -2215,19 +2628,12 @@ export function solveModel(customState = state, {
         const hasStage2Terms = Object.keys(stage2Costs).length > 0;
         if (!hasStage2Terms) {
           raw = raw1;
-          cls = cls1;
+          cls = combineTwoStageOutcome(cls1, null);
           twoStageInfo = {
             enabled: true,
+            limitingStage: 'stage1',
             stage1Tolerance: capTol,
-            stage1: {
-              ok: true,
-              solverStatus: cls1.solverStatus,
-              terminationReason: cls1.terminationReason,
-              isOptimal: cls1.isOptimal,
-              relativeGap: cls1.relativeGap,
-              objective: j1,
-              elapsedMs: s1Ms
-            },
+            stage1: stage1Snap,
             stage2: { skipped: true, fellBackToStage1: false, reason: 'no_stage2_terms' }
           };
         } else {
@@ -2248,68 +2654,44 @@ export function solveModel(customState = state, {
             timeoutMs: effectiveTimeout,
             elapsedMs: s2Ms
           });
+          const stage2Tab = solverInstance?.lastSolvedModel?.tableau || null;
+          const stage2Dimensions = extractModelDimensionsOnly(stage2Model, solverInstance);
 
-          const j1After = cls2.ok ? evaluateLinearCost(stage1Costs, raw2) : Infinity;
-          const j2After = cls2.ok ? evaluateLinearCost(stage2Costs, raw2) : null;
-          const preservedStage1 = cls2.ok && (j1After <= j1 + capTol + 1e-4);
+          const j1After = (cls2.ok && cls2.hasFeasibleIncumbent) ? evaluateLinearCost(stage1Costs, raw2) : Infinity;
+          const j2After = (cls2.ok && cls2.hasFeasibleIncumbent) ? evaluateLinearCost(stage2Costs, raw2) : null;
+          const preservedStage1 = cls2.ok && cls2.hasFeasibleIncumbent && (j1After <= j1 + capTol + 1e-4);
 
           if (preservedStage1) {
             raw = raw2;
-            cls = {
-              ...cls2,
-              isOptimal: Boolean(cls1.isOptimal && cls2.isOptimal)
-            };
+            cls = combineTwoStageOutcome(cls1, cls2, { fellBackToStage1: false });
             twoStageInfo = {
               enabled: true,
+              limitingStage: cls.limitingStage,
               stage1Tolerance: capTol,
-              stage1: {
-                ok: true,
-                solverStatus: cls1.solverStatus,
-                terminationReason: cls1.terminationReason,
-                isOptimal: cls1.isOptimal,
-                relativeGap: cls1.relativeGap,
-                objective: j1,
-                elapsedMs: s1Ms
-              },
+              stage1: stage1Snap,
               stage2: {
-                ok: true,
+                ...makeStageSnapshot(cls2, j2After, s2Ms, stage2Tab, stage2Dimensions),
                 fellBackToStage1: false,
-                solverStatus: cls2.solverStatus,
-                terminationReason: cls2.terminationReason,
-                isOptimal: cls2.isOptimal,
-                relativeGap: cls2.relativeGap,
                 stage1ObjectiveAfter: j1After,
-                stage1Drift: j1After - j1,
-                objective: j2After,
-                elapsedMs: s2Ms
+                stage1Drift: j1After - j1
               }
             };
           } else {
-            // Preserve the verified Stage 1 nutritional solution when Stage 2 fails/times out/drifts
+            // Preserve the verified Stage 1 nutritional solution when Stage 2 fails/times out/drifts,
+            // while refusing to claim full optimality if Stage 2 timed out or failed unexpectedly.
             raw = raw1;
-            cls = cls1;
+            cls = combineTwoStageOutcome(cls1, cls2, { fellBackToStage1: true });
             twoStageInfo = {
               enabled: true,
+              limitingStage: cls.limitingStage,
               stage1Tolerance: capTol,
-              stage1: {
-                ok: true,
-                solverStatus: cls1.solverStatus,
-                terminationReason: cls1.terminationReason,
-                isOptimal: cls1.isOptimal,
-                relativeGap: cls1.relativeGap,
-                objective: j1,
-                elapsedMs: s1Ms
-              },
+              stage1: stage1Snap,
               stage2: {
+                ...makeStageSnapshot(cls2, null, s2Ms, stage2Tab, stage2Dimensions),
                 ok: false,
                 fellBackToStage1: true,
-                solverStatus: cls2.solverStatus,
-                terminationReason: cls2.terminationReason,
-                isOptimal: false,
                 stage1ObjectiveAfter: Number.isFinite(j1After) ? j1After : null,
                 stage1Drift: Number.isFinite(j1After) ? (j1After - j1) : null,
-                objective: null,
-                elapsedMs: s2Ms,
                 reason: cls2.ok ? 'stage1_cap_drift' : cls2.solverStatus
               }
             };
@@ -2363,6 +2745,8 @@ export function solveModel(customState = state, {
           solveMs,
           totalMs: nowMs() - totalT0
         },
+        twoStageInfo,
+        overallClassification: cls,
         customState
       }));
     }
@@ -2371,12 +2755,19 @@ export function solveModel(customState = state, {
       hasFeasibleIncumbent: cls.hasFeasibleIncumbent,
       isProvenInfeasible: cls.isProvenInfeasible,
       isOptimal: false,
+      isProvenOptimal: false,
+      certification: cls.certification || CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
       solverStatus: cls.solverStatus,
       ...(cls.terminationReason ? { terminationReason: cls.terminationReason } : {}),
       bestBound: cls.bestBound,
       absoluteGap: cls.absoluteGap,
       relativeGap: cls.relativeGap,
       relativeGapSym: cls.relativeGapSym,
+      relGapDenom: cls.relGapDenom,
+      gapTrigger: cls.gapTrigger,
+      absTolerance: cls.absToleranceUsed,
+      relTolerance: cls.relToleranceUsed,
+      remainingOpenNodes: cls.remainingOpenNodes,
       objective: Infinity,
       raw: (cls.solverStatus === 'TIMEOUT_NO_INCUMBENT' || cls.solverStatus === 'NUMERICAL_FAILURE') ? null : (raw || null),
       result: null,
@@ -2409,6 +2800,8 @@ export function solveModel(customState = state, {
         extractMs,
         totalMs: nowMs() - totalT0
       },
+      twoStageInfo,
+      overallClassification: cls,
       customState
     }));
   }
@@ -2422,11 +2815,18 @@ export function solveModel(customState = state, {
     result,
     ...(cls.terminationReason ? { terminationReason: cls.terminationReason } : {}),
     solverStatus: cls.solverStatus,
+    certification: cls.certification,
     isOptimal: cls.isOptimal,
+    isProvenOptimal: cls.isProvenOptimal,
     bestBound: cls.bestBound,
     absoluteGap: cls.absoluteGap,
     relativeGap: cls.relativeGap,
     relativeGapSym: cls.relativeGapSym,
+    relGapDenom: cls.relGapDenom,
+    gapTrigger: cls.gapTrigger,
+    absTolerance: cls.absToleranceUsed,
+    relTolerance: cls.relToleranceUsed,
+    remainingOpenNodes: cls.remainingOpenNodes,
     noise: cls.noise,
     timeoutMs: effectiveTimeout,
     activeMicroObjectives: built.activeMicroObjectives,
@@ -2705,11 +3105,19 @@ export const Optimization = {
       ...outcome.result,
       solveInfo: {
         status: outcome.solverStatus ?? null,
+        certification: outcome.certification ?? null,
         isOptimal: Boolean(outcome.isOptimal),
+        isProvenOptimal: Boolean(outcome.isProvenOptimal),
         terminationReason: outcome.terminationReason ?? null,
         bestBound: outcome.bestBound ?? null,
         absoluteGap: outcome.absoluteGap ?? null,
         relativeGap: outcome.relativeGap ?? null,
+        relativeGapSym: outcome.relativeGapSym ?? null,
+        relGapDenom: outcome.relGapDenom ?? null,
+        gapTrigger: outcome.gapTrigger ?? null,
+        absTolerance: outcome.absTolerance ?? null,
+        relTolerance: outcome.relTolerance ?? null,
+        remainingOpenNodes: outcome.remainingOpenNodes ?? null,
         timeoutMs: outcome.timeoutMs ?? null,
         microOptimizationEnabled: Boolean(outcome.microOptimization?.enabled),
         microOptimizationWeight: outcome.microOptimization?.weight ?? null,

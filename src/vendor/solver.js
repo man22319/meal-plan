@@ -366,7 +366,7 @@
         s = t("./MilpSolution.js");
 
       function a(t) {
-        this.model = null, this.matrix = null, this.width = 0, this.height = 0, this.costRowIndex = 0, this.rhsColumn = 0, this.variablesPerIndex = [], this.unrestrictedVars = null, this.feasible = !0, this.evaluation = 0, this.simplexIters = 0, this.varIndexByRow = null, this.varIndexByCol = null, this.rowByVarIndex = null, this.colByVarIndex = null, this.precision = t || 1e-8, this.optionalObjectives = [], this.objectivesByPriority = {}, this.savedState = null, this.availableIndexes = [], this.lastElementIndex = 0, this.variables = null, this.nVars = 0, this.bounded = !0, this.unboundedVarIndex = null, this.branchAndCutIterations = 0, this.bestPossibleEval = void 0, this.rootLpBound = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.incumbentValue = null, this.hasIncumbent = !1, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1, this.terminationReason = null, this.remainingOpenNodes = 0, this.firstIncumbentNode = null, this.firstIncumbentMs = null, this.searchStrategy = null, this._lastLpCycled = !1
+        this.model = null, this.matrix = null, this.width = 0, this.height = 0, this.costRowIndex = 0, this.rhsColumn = 0, this.variablesPerIndex = [], this.unrestrictedVars = null, this.feasible = !0, this.evaluation = 0, this.simplexIters = 0, this.varIndexByRow = null, this.varIndexByCol = null, this.rowByVarIndex = null, this.colByVarIndex = null, this.precision = t || 1e-8, this.optionalObjectives = [], this.objectivesByPriority = {}, this.savedState = null, this.availableIndexes = [], this.lastElementIndex = 0, this.variables = null, this.nVars = 0, this.bounded = !0, this.unboundedVarIndex = null, this.branchAndCutIterations = 0, this.bestPossibleEval = void 0, this.rootLpBound = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.incumbentValue = null, this.hasIncumbent = !1, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.relGapDenom = null, this.gapTrigger = null, this.absToleranceUsed = 0, this.relToleranceUsed = 0, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1, this.terminationReason = null, this.remainingOpenNodes = 0, this.firstIncumbentNode = null, this.firstIncumbentMs = null, this.searchStrategy = null, this._lastLpCycled = !1
       }
 
       function n(t, e) {
@@ -382,14 +382,14 @@
             return "string" == typeof m && 0 === m.indexOf("Cycle")
           });
           if (!1 === this.bounded) {
-            this.terminationReason = "UNBOUNDED", this.hasIncumbent = !1, this.incumbentValue = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.rootLpBound = null, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1
+            this.terminationReason = "UNBOUNDED", this.hasIncumbent = !1, this.incumbentValue = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.rootLpBound = null, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.relGapDenom = null, this.gapTrigger = null, this.absToleranceUsed = 0, this.relToleranceUsed = 0, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1
           } else if (hasCycle) {
-            this.terminationReason = "CYCLE_DETECTED", this.hasIncumbent = !1, this.incumbentValue = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.rootLpBound = null, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1
+            this.terminationReason = "CYCLE_DETECTED", this.hasIncumbent = !1, this.incumbentValue = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.rootLpBound = null, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.relGapDenom = null, this.gapTrigger = null, this.absToleranceUsed = 0, this.relToleranceUsed = 0, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1
           } else if (!1 === this.feasible) {
-            this.terminationReason = "INFEASIBLE", this.hasIncumbent = !1, this.incumbentValue = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.rootLpBound = null, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1
+            this.terminationReason = "INFEASIBLE", this.hasIncumbent = !1, this.incumbentValue = null, this.bestBound = null, this.bestBoundUnclamped = null, this.lostBound = null, this.rootLpBound = null, this.absoluteGap = null, this.relativeGap = null, this.relativeGapSym = null, this.relGapDenom = null, this.gapTrigger = null, this.absToleranceUsed = 0, this.relToleranceUsed = 0, this.rootAbsoluteGap = null, this.rootRelativeGap = null, this.rootRelativeGapSym = null, this.gapNoise = !1, this.gapInverted = !1
           } else {
             var extVal = !0 === this.model.isMinimization ? this.evaluation : -this.evaluation;
-            this.terminationReason = "LP_OPTIMAL", this.hasIncumbent = !0, this.incumbentValue = extVal, this.bestBound = extVal, this.bestBoundUnclamped = extVal, this.lostBound = null, this.rootLpBound = extVal, this.absoluteGap = 0, this.relativeGap = 0, this.relativeGapSym = 0, this.rootAbsoluteGap = 0, this.rootRelativeGap = 0, this.rootRelativeGapSym = 0, this.gapNoise = !1, this.gapInverted = !1
+            this.terminationReason = "LP_OPTIMAL", this.hasIncumbent = !0, this.incumbentValue = extVal, this.bestBound = extVal, this.bestBoundUnclamped = extVal, this.lostBound = null, this.rootLpBound = extVal, this.absoluteGap = 0, this.relativeGap = 0, this.relativeGapSym = 0, this.relGapDenom = Math.abs(extVal), this.gapTrigger = "exact", this.absToleranceUsed = 0, this.relToleranceUsed = 0, this.rootAbsoluteGap = 0, this.rootRelativeGap = 0, this.rootRelativeGapSym = 0, this.gapNoise = !1, this.gapInverted = !1
           }
           this.remainingOpenNodes = 0
         }
@@ -527,16 +527,33 @@
         var denomSym = Math.max(Math.abs(incumbent), Math.abs(bound));
         var relativeGapSym = denomSym <= 1e-12 ? 0 : (noise ? 0 : Math.abs(incumbent - bound) / denomSym);
         var incDenom = Math.abs(incumbent);
+        var relGapDenom = Math.abs(absGap) <= 1e-12 ? incDenom : (incDenom > 1e-12 ? incDenom : (Math.abs(bound) > 1e-12 ? Math.abs(bound) : 0));
         var relativeGap = Math.abs(absGap) <= 1e-12 ? 0 : (incDenom > 1e-12 ? absGap / incDenom : (Math.abs(bound) > 1e-12 ? absGap / Math.abs(bound) : null));
         var aTol = ("number" == typeof absTol && isFinite(absTol) && absTol > 0) ? absTol : 0;
         var rTol = ("number" == typeof relTol && isFinite(relTol) && relTol > 0) ? relTol : 0;
-        var gapThreshold = Math.max(aTol, rTol * denomSym);
+        var relThreshold = rTol * denomSym;
+        var gapThreshold = Math.max(aTol, relThreshold);
+        var exactGap = !inverted && (noise || Math.abs(absGap) <= 1e-12);
+        var absSatisfied = !inverted && aTol > 0 && absGap <= aTol;
+        var relSatisfied = !inverted && rTol > 0 && absGap <= relThreshold;
         var certified = !inverted && absGap <= gapThreshold;
+        var gapTrigger = inverted ? "inverted" : (exactGap ? "exact" : (absSatisfied && relSatisfied ? "both" : (relSatisfied ? "relative" : (absSatisfied ? "absolute" : "none"))));
         return {
           signedAbs: signedAbs,
           absGap: absGap,
           relativeGap: relativeGap,
           relativeGapSym: relativeGapSym,
+          denomSym: denomSym,
+          incDenom: incDenom,
+          relGapDenom: relGapDenom,
+          absTol: aTol,
+          relTol: rTol,
+          absThreshold: aTol,
+          relThreshold: relThreshold,
+          absSatisfied: absSatisfied,
+          relSatisfied: relSatisfied,
+          exactGap: exactGap,
+          gapTrigger: gapTrigger,
           noise: noise,
           inverted: inverted,
           noiseTol: noiseTol,
@@ -847,17 +864,23 @@
         this.lostBound = (hasLostBound && isFinite(lostBound)) ? sign * lostBound : null;
         this.bestBound = null !== dualBoundInternal && isFinite(dualBoundInternal) ? sign * dualBoundInternal : null;
         this.bestBoundUnclamped = this.bestBound;
+        this.absToleranceUsed = absTol;
+        this.relToleranceUsed = i;
         if (this.hasIncumbent && null !== dualBoundInternal && isFinite(dualBoundInternal)) {
           var fGap = computeMipGap(a, dualBoundInternal, !0, absTol, i);
           this.absoluteGap = fGap.signedAbs;
           this.relativeGap = fGap.relativeGap;
           this.relativeGapSym = fGap.relativeGapSym;
+          this.relGapDenom = fGap.relGapDenom;
+          this.gapTrigger = fGap.gapTrigger;
           this.gapNoise = fGap.noise;
           this.gapInverted = fGap.inverted
         } else {
           this.absoluteGap = null;
           this.relativeGap = null;
           this.relativeGapSym = null;
+          this.relGapDenom = null;
+          this.gapTrigger = null;
           this.gapNoise = !1;
           this.gapInverted = !1
         }
@@ -932,7 +955,7 @@
             for (v[this.rhsColumn] = u * (h.value - f), e = 1; e <= n; e += 1) v[e] = -u * p[e]
           }
           var x = this.getNewElementIndex();
-          this.varIndexByRow[l] = x, this.rowByVarIndex[x] = l, this.colByVarIndex[x] = -1, this.variablesPerIndex[x] = new b("s" + x, x), this.nVars += 1
+          this.varIndexByRow[l] = x, this.rowByVarIndex[x] = l, this.colByVarIndex[x] = -1, this.variablesPerIndex[x] = new b("s" + x, x)
         }
       }, r.prototype._addLowerBoundMIRCut = function(t) {
         if (t === this.costRowIndex) return !1;

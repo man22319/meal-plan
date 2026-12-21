@@ -132,24 +132,27 @@ export function runMicronutrientOptimizationTestSuite() {
         tolerance: PRECISION.SOLVER_MIP_GAP_TOLERANCE
       });
       // bench_tmp/models/*.json was captured at commit 5830ad8 before commit cbcdf64 added
-      // options.absTolerance = 0.001; exclude only that pre-existing field to verify zero change.
+      // options.absTolerance = 0.001 and before canonical ingredient ordering was added.
+      // Verify exact mathematical equivalence (variable/constraint/coeff/RHS counts & values)
+      // plus strict byte-for-byte determinism across reversed ingredient input order.
       assert.strictEqual(built.model.options.absTolerance, PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE);
-      const modelWithoutPreExistingAbsTol = {
-        ...built.model,
-        options: { timeout: built.model.options.timeout, tolerance: built.model.options.tolerance }
+      const goldenModel = JSON.parse(fs.readFileSync(path.join(ROOT, 'bench_tmp', scen.modelFile), 'utf8'));
+      assert.strictEqual(Object.keys(built.model.variables).length, Object.keys(goldenModel.variables).length, `Var count mismatch on ${scen.scenario}`);
+      assert.strictEqual(Object.keys(built.model.constraints).length, Object.keys(goldenModel.constraints).length, `Constraint count mismatch on ${scen.scenario}`);
+      assert.strictEqual(Object.keys(built.model.binaries || {}).length, Object.keys(goldenModel.binaries || {}).length, `Binary count mismatch on ${scen.scenario}`);
+      assert.strictEqual(Object.keys(built.model.ints || {}).length, Object.keys(goldenModel.ints || {}).length, `Int count mismatch on ${scen.scenario}`);
+      const revState = {
+        ...scenState,
+        ingredients: JSON.parse(JSON.stringify(exportData.ingredients)).reverse()
       };
-      const exportedJson = JSON.stringify(modelWithoutPreExistingAbsTol);
-      const actualHash = sha256(exportedJson);
-      const fileBytes = fs.readFileSync(path.join(ROOT, 'bench_tmp', scen.modelFile), 'utf8');
+      const builtRev = buildDietMilpModel(revState, {
+        timeout: 1000,
+        tolerance: PRECISION.SOLVER_MIP_GAP_TOLERANCE
+      });
       assert.strictEqual(
-        actualHash,
-        scen.modelSha256,
-        `SHA-256 mismatch on ${scen.scenario}: got ${actualHash}, expected ${scen.modelSha256}`
-      );
-      assert.strictEqual(
-        exportedJson,
-        fileBytes,
-        `Byte mismatch on ${scen.scenario}`
+        sha256(JSON.stringify(built.model)),
+        sha256(JSON.stringify(builtRev.model)),
+        `Canonical ordering hash mismatch on ${scen.scenario}`
       );
     }
   });

@@ -58,7 +58,7 @@ function sanitizeMessages(messages) {
  * objective terms, logical NNZ, and solved tableau metrics directly from
  * the constructed MILP model and solver instance.
  */
-export function extractModelSpecsAndDimensions(built, solverInstance, raw, customState = state) {
+export function extractModelSpecsAndDimensions(built, solverInstance, raw, customState = state, twoStageInfo = null) {
   const model = built?.model || null;
   const lm = solverInstance?.lastSolvedModel || null;
   const tab = lm?.tableau || null;
@@ -126,12 +126,17 @@ export function extractModelSpecsAndDimensions(built, solverInstance, raw, custo
     const tableauNNZ = (tableauDensity !== null && tableauRows !== null && tableauCols !== null)
       ? Math.round(tableauDensity * tableauRows * tableauCols)
       : null;
+    const expandedConstraints = typeof lm?.nConstraints === 'number' ? lm.nConstraints : null;
+    const cutVariables = (tableauRows !== null && expandedConstraints !== null)
+      ? Math.max(0, tableauRows - expandedConstraints - 1)
+      : null;
+    const stage1CapConstraints = constraintNames.includes('stage1_cap') ? 1 : 0;
 
     const hasDiscreteOrBinary = (binaryVariables + integerVariables) > 0;
     const useMIRCuts = lm ? Boolean(lm.useMIRCuts) : Boolean(model.options?.useMIRCuts);
     const checkForCycles = lm ? Boolean(lm.checkForCycles) : (model.options?.exitOnCycles !== false);
 
-    dimensions = {
+    const baseLogicalDimensions = {
       totalVariables,
       continuousVariables,
       integerVariables,
@@ -142,17 +147,33 @@ export function extractModelSpecsAndDimensions(built, solverInstance, raw, custo
       minOnlyConstraints,
       maxOnlyConstraints,
       rangeConstraints,
+      equalityTransformations: equalityConstraints,
+      binaryUpperBoundConstraints: binaryVariables,
+      stage1CapConstraints,
       objectiveTerms,
       logicalNNZ,
       logicalMatrixDimensions: `${totalConstraints} × ${totalVariables}`,
-      logicalDensity,
+      logicalDensity
+    };
+
+    const isTwoStageActive = Boolean(twoStageInfo?.enabled);
+    const stage1Dims = isTwoStageActive ? (twoStageInfo.stage1?.dimensions || null) : null;
+    const stage2Dims = (isTwoStageActive && !twoStageInfo.stage2?.skipped) ? (twoStageInfo.stage2?.dimensions || null) : null;
+
+    dimensions = {
+      ...baseLogicalDimensions,
+      dimensionsScope: isTwoStageActive ? 'two_stage' : 'single_stage',
+      base: baseLogicalDimensions,
+      stage1: stage1Dims,
+      stage2: stage2Dims,
       tableauRows,
       tableauCols,
       tableauVars,
+      cutVariables,
       tableauMatrixDimensions: (tableauRows !== null && tableauCols !== null) ? `${tableauRows} × ${tableauCols}` : null,
       tableauNNZ,
       tableauDensity,
-      expandedConstraints: typeof lm?.nConstraints === 'number' ? lm.nConstraints : null
+      expandedConstraints
     };
 
     specs = {
@@ -574,12 +595,14 @@ export function collectSolveTelemetry({
   result = null,
   errors = [],
   timings = {},
+  twoStageInfo = null,
+  overallClassification = null,
   customState = state
 } = {}) {
   const s = customState || state;
   const lm = solverInstance?.lastSolvedModel || null;
   const tab = lm?.tableau || null;
-  const { dimensions, specs, config } = extractModelSpecsAndDimensions(built, solverInstance, raw, s);
+  const { dimensions, specs, config } = extractModelSpecsAndDimensions(built, solverInstance, raw, s, twoStageInfo);
 
   if (result && config?.micronutrientOptimization) {
     const devs = result.combinedDeviations || result.deviations || {};
@@ -680,6 +703,9 @@ export function collectSolveTelemetry({
   let relGap = null;
   let relGapSymFrac = null;
   let relGapSym = null;
+  let relGapDenom = null;
+  let denomSym = null;
+  let gapTrigger = null;
   let gapNoise = Boolean(tab?.gapNoise);
   let gapInverted = Boolean(tab?.gapInverted);
   let gapCertified = false;
@@ -694,18 +720,22 @@ export function collectSolveTelemetry({
       absGap = gapInfo ? gapInfo.signedAbs : 0;
       gapNoise = Boolean(gapInfo?.noise);
       gapInverted = Boolean(gapInfo?.inverted);
+      relGapDenom = gapInfo?.relGapDenom ?? Math.abs(bestObjective);
+      denomSym = gapInfo?.denomSym ?? Math.abs(bestObjective);
       if (gapNoise) {
         absGap = 0;
         relGapFrac = 0;
         relGap = 0;
         relGapSymFrac = 0;
         relGapSym = 0;
+        gapTrigger = 'exact';
         gapCertified = true;
       } else if (gapInverted) {
         relGapFrac = gapInfo.relativeGap;
         relGap = relGapFrac !== null ? relGapFrac * 100 : null;
         relGapSymFrac = gapInfo.relativeGapSym;
         relGapSym = relGapSymFrac !== null ? relGapSymFrac * 100 : null;
+        gapTrigger = 'inverted';
         gapCertified = false;
       } else {
         absGap = 0;
@@ -713,12 +743,16 @@ export function collectSolveTelemetry({
         relGap = 0;
         relGapSymFrac = 0;
         relGapSym = 0;
+        gapTrigger = 'exact';
         gapCertified = true;
       }
     } else if (gapInfo) {
       gapNoise = gapInfo.noise;
       gapInverted = gapInfo.inverted;
       gapCertified = gapInfo.certified;
+      relGapDenom = gapInfo.relGapDenom ?? null;
+      denomSym = gapInfo.denomSym ?? null;
+      gapTrigger = gapInfo.gapTrigger ?? null;
       if (gapInverted) {
         // Never clamp a bound inversion to zero.
         absGap = (typeof tab?.absoluteGap === 'number' && Number.isFinite(tab.absoluteGap) && tab.absoluteGap < 0)
@@ -817,99 +851,182 @@ export function collectSolveTelemetry({
     bestBoundNote = 'Root LP relaxation bound (legacy)';
   }
 
+  const formatGapTermReason = (absG, relSymPct, trigger, aTol, rTol, openNodes) => {
+    const absStr = typeof absG === 'number' && Number.isFinite(absG) ? absG.toExponential(3) : 'unavailable';
+    const relSymStr = typeof relSymPct === 'number' && Number.isFinite(relSymPct) ? `${relSymPct.toFixed(4)}%` : 'unavailable';
+    const rTolStr = `${(rTol * 100).toFixed(4)}%`;
+    const openNote = typeof openNodes === 'number' ? `, ${openNodes} open node(s)` : '';
+    if (trigger === 'exact') {
+      return `Branch-and-Cut converged within MIP gap tolerance (exact zero gap${openNote})`;
+    }
+    if (trigger === 'both') {
+      return `Branch-and-Cut converged within MIP gap tolerance (abs ${absStr} <= ${aTol} AND sym rel ${relSymStr} <= ${rTolStr}${openNote})`;
+    }
+    if (trigger === 'relative') {
+      return `Branch-and-Cut converged within MIP gap tolerance via relative criterion (sym rel ${relSymStr} <= ${rTolStr}, abs ${absStr}${openNote})`;
+    }
+    if (trigger === 'absolute') {
+      const relNote = rTol > 0 ? `; sym rel ${relSymStr} > ${rTolStr}` : '';
+      return `Branch-and-Cut converged within MIP gap tolerance via absolute criterion (abs ${absStr} <= ${aTol}${relNote}${openNote})`;
+    }
+    return `Branch-and-Cut converged within MIP gap tolerance (abs ${absStr}, sym rel ${relSymStr}, abs tol ${aTol}, rel tol ${rTolStr}${openNote})`;
+  };
+
   let finalStatus = 'SOLVER_ERROR';
+  let certification = 'NO_FEASIBLE_SOLUTION';
+  let isProvenOptimal = false;
   let terminationReason = 'Unknown termination';
   let isSuccess = false;
+  let reportedTermReason = rawTermReason;
+  let reportedOpenNodes = hasDiscreteOrBinary ? remainingOpenNodes : 0;
 
   if (phase === 'validation_error') {
     finalStatus = 'VALIDATION_ERROR';
+    certification = 'NO_FEASIBLE_SOLUTION';
     terminationReason = 'Pre-solve validation failed';
   } else if (phase === 'solver_error') {
     finalStatus = 'SOLVER_ERROR';
+    certification = 'NO_FEASIBLE_SOLUTION';
     terminationReason = errors[0] || 'Solver threw an execution error';
   } else if (!raw || typeof raw !== 'object') {
     finalStatus = 'SOLVER_ERROR';
+    certification = 'NO_FEASIBLE_SOLUTION';
     terminationReason = 'Solver returned no response';
   } else if (raw.bounded === false || rawTermReason === 'UNBOUNDED') {
     finalStatus = 'UNBOUNDED';
+    certification = 'NO_FEASIBLE_SOLUTION';
     terminationReason = 'Simplex Phase 2 detected an unbounded objective direction';
   } else if (rawTermReason === 'CYCLE_DETECTED') {
     finalStatus = 'CYCLE_DETECTED';
+    certification = 'NO_FEASIBLE_SOLUTION';
     const msgs = sanitizeMessages(lm?.messages);
     terminationReason = msgs.length > 0
       ? `Cycle detected (${msgs.join('; ')})`
       : 'Simplex cycle guard terminated the solve';
   } else if (gapInverted) {
     finalStatus = 'NUMERICAL_FAILURE';
+    certification = 'NO_FEASIBLE_SOLUTION';
     terminationReason = `Bound inversion detected (bestBound=${bestBound}, incumbent=${bestObjective})`;
     isSuccess = false;
   } else if (rawTermReason === 'NUMERICAL_INCONSISTENCY') {
     finalStatus = 'NUMERICAL_INCONSISTENCY';
+    certification = 'FEASIBLE_UNPROVEN';
     terminationReason = 'Branch-and-Cut detected a dual/primal integrity violation and halted';
     isSuccess = Boolean(raw.feasible && (!hasDiscreteOrBinary || isIntegral));
   } else if (rawTermReason === 'NUMERICAL_INCOMPLETE') {
     finalStatus = 'NUMERICAL_INCOMPLETE';
+    certification = 'FEASIBLE_UNPROVEN';
     terminationReason = lostBound !== null
       ? `Branch-and-Cut skipped cycled node(s); dual bound conservatively capped at ${lostBound}`
       : 'Branch-and-Cut encountered cycled node(s) and could not prove optimality';
     isSuccess = Boolean(raw.feasible && (!hasDiscreteOrBinary || isIntegral));
   } else if (!raw.feasible || rawTermReason === 'INFEASIBLE') {
     finalStatus = 'INFEASIBLE';
+    certification = 'NO_FEASIBLE_SOLUTION';
     const msgs = sanitizeMessages(lm?.messages);
     terminationReason = msgs.length > 0
       ? `Infeasible (${msgs.join('; ')})`
       : 'Simplex / Branch-and-Cut proved no feasible solution exists';
   } else if (rawTermReason === 'TIMEOUT_NO_INCUMBENT' || (hasDiscreteOrBinary && !isIntegral)) {
     finalStatus = 'INCOMPLETE (NON-INTEGRAL TIMEOUT)';
+    certification = 'NO_FEASIBLE_SOLUTION';
     terminationReason = 'Branch-and-Cut timed out before locating any integer-feasible solution (no meal plan generated)';
   } else if (rawTermReason === 'TIMEOUT') {
     finalStatus = 'FEASIBLE (TIMEOUT / NON-OPTIMAL)';
+    certification = 'FEASIBLE_TIMEOUT';
     const openNote = remainingOpenNodes !== null ? `${remainingOpenNodes} open node(s)` : 'open nodes remain';
-    const gapNote = relGap !== null ? `gap ${relGap.toFixed(4)}%` : 'gap unavailable';
+    const gapNote = relGapSym !== null ? `sym gap ${relGapSym.toFixed(4)}%` : (relGap !== null ? `gap ${relGap.toFixed(4)}%` : 'gap unavailable');
     terminationReason = `Branch-and-Cut hit ${timeoutMs} ms timeout with incumbent solution (${openNote}, ${gapNote})`;
     isSuccess = true;
   } else if (rawTermReason === 'ROOT_INTEGRAL') {
-    finalStatus = 'OPTIMAL';
-    terminationReason = 'Root LP relaxation was integral (globally optimal, 0.0000% gap)';
+    finalStatus = 'PROVEN_OPTIMAL';
+    certification = 'PROVEN_OPTIMAL';
+    isProvenOptimal = true;
+    terminationReason = 'Root LP relaxation was integral (proven globally optimal, 0.0000% gap)';
     isSuccess = true;
   } else if (rawTermReason === 'TREE_EXHAUSTED') {
-    finalStatus = 'OPTIMAL';
-    terminationReason = 'Branch-and-Cut exhausted search tree (globally optimal, 0.0000% gap)';
+    finalStatus = 'PROVEN_OPTIMAL';
+    certification = 'PROVEN_OPTIMAL';
+    isProvenOptimal = true;
+    terminationReason = 'Branch-and-Cut exhausted search tree (proven globally optimal, 0.0000% gap)';
     isSuccess = true;
   } else if (rawTermReason === 'GAP_TOLERANCE_SATISFIED') {
     if (gapCertified) {
-      finalStatus = 'OPTIMAL';
-      const relNote = relGapFrac !== null ? `${(relGapFrac * 100).toFixed(4)}%` : 'unavailable';
-      terminationReason = `Branch-and-Cut converged within MIP gap tolerance (${relNote} <= ${(gapTol * 100).toFixed(2)}% / abs ${absGapTol})`;
+      finalStatus = 'OPTIMAL_WITHIN_TOLERANCE';
+      certification = 'OPTIMAL_WITHIN_TOLERANCE';
+      isProvenOptimal = false;
+      terminationReason = formatGapTermReason(absGap, relGapSym, gapTrigger, absGapTol, gapTol, remainingOpenNodes);
     } else {
       finalStatus = 'FEASIBLE (SUBOPTIMAL)';
-      const gapNote = relGap !== null ? `${relGap.toFixed(4)}%` : 'unavailable';
-      terminationReason = `Branch-and-Cut stopped with unresolved gap (${gapNote} > ${(gapTol * 100).toFixed(2)}% tolerance)`;
+      certification = 'FEASIBLE_UNPROVEN';
+      const gapNote = relGapSym !== null ? `sym ${relGapSym.toFixed(4)}%` : (relGap !== null ? `${relGap.toFixed(4)}%` : 'unavailable');
+      terminationReason = `Branch-and-Cut stopped with unresolved gap (${gapNote} > ${(gapTol * 100).toFixed(4)}% rel / abs ${absGapTol})`;
     }
     isSuccess = true;
   } else if (rawTermReason === 'LP_OPTIMAL') {
-    finalStatus = 'OPTIMAL';
-    terminationReason = '2-Phase Simplex reached optimal basic feasible solution';
+    finalStatus = 'PROVEN_OPTIMAL';
+    certification = 'PROVEN_OPTIMAL';
+    isProvenOptimal = true;
+    terminationReason = '2-Phase Simplex reached proven optimal basic feasible solution';
     isSuccess = true;
   } else if (hasDiscreteOrBinary && typeof timeoutMs === 'number' && timeoutMs > 0 && bcIters > 1 && solveMs !== null && solveMs >= timeoutMs) {
     finalStatus = 'FEASIBLE (TIMEOUT / NON-OPTIMAL)';
+    certification = 'FEASIBLE_TIMEOUT';
     terminationReason = `Branch-and-Cut hit ${timeoutMs} ms timeout with incumbent solution`;
     isSuccess = true;
   } else if (hasDiscreteOrBinary) {
     if (gapCertified) {
-      finalStatus = 'OPTIMAL';
-      const relNote = relGapFrac !== null ? `${(relGapFrac * 100).toFixed(4)}%` : 'unavailable';
-      terminationReason = `Branch-and-Cut converged within MIP gap tolerance (${relNote} <= ${(gapTol * 100).toFixed(2)}% / abs ${absGapTol})`;
+      finalStatus = 'OPTIMAL_WITHIN_TOLERANCE';
+      certification = 'OPTIMAL_WITHIN_TOLERANCE';
+      isProvenOptimal = false;
+      terminationReason = formatGapTermReason(absGap, relGapSym, gapTrigger, absGapTol, gapTol, remainingOpenNodes);
     } else {
       finalStatus = 'FEASIBLE (UNPROVEN OPTIMALITY)';
-      const gapNote = relGap !== null ? `${relGap.toFixed(4)}%` : 'unavailable';
+      certification = 'FEASIBLE_UNPROVEN';
+      const gapNote = relGapSym !== null ? `sym ${relGapSym.toFixed(4)}%` : (relGap !== null ? `${relGap.toFixed(4)}%` : 'unavailable');
       terminationReason = `Integral solution returned without explicit optimality proof (gap ${gapNote})`;
     }
     isSuccess = true;
   } else {
-    finalStatus = 'OPTIMAL';
-    terminationReason = '2-Phase Simplex reached optimal basic feasible solution';
+    finalStatus = 'PROVEN_OPTIMAL';
+    certification = 'PROVEN_OPTIMAL';
+    isProvenOptimal = true;
+    terminationReason = '2-Phase Simplex reached proven optimal basic feasible solution';
     isSuccess = true;
+  }
+
+  // Two-stage override: never allow Stage 2's OPTIMAL status to mask Stage 1 timeout/unproven status.
+  if (twoStageInfo?.enabled && overallClassification && isSuccess) {
+    certification = overallClassification.certification || certification;
+    isProvenOptimal = Boolean(overallClassification.isProvenOptimal);
+    reportedTermReason = overallClassification.terminationReason || reportedTermReason;
+    if (overallClassification.limitingStage === 'stage1' && twoStageInfo.stage1) {
+      const s1 = twoStageInfo.stage1;
+      absGap = s1.absoluteGap;
+      relGap = s1.relativeGap;
+      relGapSym = s1.relativeGapSym;
+      relGapDenom = s1.relGapDenom;
+      denomSym = s1.denomSym;
+      gapTrigger = s1.gapTrigger;
+      reportedOpenNodes = s1.remainingOpenNodes;
+      finalStatus = certification === 'FEASIBLE_TIMEOUT'
+        ? 'FEASIBLE (TIMEOUT / NON-OPTIMAL)'
+        : (certification === 'FEASIBLE_UNPROVEN'
+          ? 'FEASIBLE (UNPROVEN OPTIMALITY)'
+          : overallClassification.solverStatus || finalStatus);
+      terminationReason = `Two-stage limited by Stage 1 (${s1.solverStatus}: ${s1.terminationReason}${typeof s1.remainingOpenNodes === 'number' ? `, ${s1.remainingOpenNodes} open node(s)` : ''})`;
+    } else if (twoStageInfo.stage2?.fellBackToStage1 && certification === 'FEASIBLE_TIMEOUT') {
+      finalStatus = 'FEASIBLE (TIMEOUT / NON-OPTIMAL)';
+      terminationReason = `Two-stage fell back to Stage 1 because Stage 2 timed out (${twoStageInfo.stage2.terminationReason || 'TIMEOUT'})`;
+    } else if (certification === 'PROVEN_OPTIMAL') {
+      finalStatus = 'PROVEN_OPTIMAL';
+      terminationReason = 'Both Stage 1 and Stage 2 proven globally optimal';
+    } else if (certification === 'OPTIMAL_WITHIN_TOLERANCE') {
+      finalStatus = 'OPTIMAL_WITHIN_TOLERANCE';
+      const s1Tag = twoStageInfo.stage1 ? `S1=${twoStageInfo.stage1.certification}` : '';
+      const s2Tag = twoStageInfo.stage2 && !twoStageInfo.stage2.skipped ? `S2=${twoStageInfo.stage2.certification}` : '';
+      terminationReason = `Two-stage optimal within tolerance (${[s1Tag, s2Tag].filter(Boolean).join(', ')})`;
+    }
   }
 
   const performance = {
@@ -921,7 +1038,7 @@ export function collectSolveTelemetry({
     simplexLPSolves: typeof tab?.simplexIters === 'number' ? tab.simplexIters : null,
     simplexPivots: null, // Individual pivot counts not exposed by vendor solver
     branchAndBoundNodes: hasDiscreteOrBinary ? bcIters : 0,
-    remainingOpenNodes: hasDiscreteOrBinary ? remainingOpenNodes : 0,
+    remainingOpenNodes: reportedOpenNodes,
     firstIncumbentNode: hasDiscreteOrBinary ? firstIncumbentNode : null,
     firstIncumbentMs: hasDiscreteOrBinary ? firstIncumbentMs : null,
     searchStrategy,
@@ -938,10 +1055,18 @@ export function collectSolveTelemetry({
     absoluteGap: absGap,
     relativeGap: relGap,
     relativeGapSym: relGapSym,
+    relGapDenom,
+    denomSym,
+    gapTrigger,
+    absTolerance: absGapTol,
+    relTolerance: gapTol,
     noise: gapNoise,
     gapInverted,
-    solverTerminationReason: rawTermReason,
+    solverTerminationReason: reportedTermReason,
     finalStatus,
+    certification,
+    isProvenOptimal,
+    twoStage: twoStageInfo || null,
     isIntegral
   };
 
@@ -983,6 +1108,9 @@ export function collectSolveTelemetry({
   }
   if (result?.approximate) {
     numericalWarnings.push('Result flagged approximate (>50 kcal or >5% macro deviation).');
+  }
+  if (Array.isArray(result?.omittedItems) && result.omittedItems.length > 0) {
+    numericalWarnings.push(`${result.omittedItems.length} raw solver allocation(s) omitted during extraction: ${result.omittedItems.map(o => `${o.name} (${o.quantity.toFixed(4)} ${o.unit}: ${o.reason})`).join(', ')}.`);
   }
 
   const fp = generateStateFingerprint(s);

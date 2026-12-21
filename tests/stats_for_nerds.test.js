@@ -224,7 +224,7 @@ export function runStatsForNerdsTestSuite() {
     assert.strictEqual(lpSpecs.numericalPrecision, lpTab.precision);
     assert.strictEqual(lpSpecs.precisionSource, 'runtime_tableau');
 
-    assert.strictEqual(lpPerf.finalStatus, 'OPTIMAL');
+    assert.strictEqual(lpPerf.finalStatus, 'PROVEN_OPTIMAL');
     assert.strictEqual(lpPerf.isIntegral, true);
     assert.ok(typeof lpPerf.modelBuildMs === 'number' && lpPerf.modelBuildMs >= 0);
     assert.ok(typeof lpPerf.optimizationMs === 'number' && lpPerf.optimizationMs >= 0);
@@ -269,7 +269,7 @@ export function runStatsForNerdsTestSuite() {
     assert.strictEqual(milpPerf.branchAndBoundNodes, milpTab.branchAndCutIterations, 'branchAndBoundNodes must match tableau.branchAndCutIterations');
     assert.strictEqual(milpPerf.simplexLPSolves, milpTab.simplexIters);
     assert.strictEqual(milpPerf.bestObjective, milpOutcome.result.objective);
-    assert.strictEqual(milpPerf.finalStatus, 'OPTIMAL');
+    assert.strictEqual(milpPerf.finalStatus, 'OPTIMAL_WITHIN_TOLERANCE');
 
     console.log('[PASS] [SFN-3] Performance Counters, Unavailable vs Zero Distinction & LP vs MILP Specs');
   }
@@ -411,7 +411,7 @@ export function runStatsForNerdsTestSuite() {
       const res = Optimization.solve({ preserveActuals: false });
       assert.ok(!res.errors && res.result);
       UI.renderStatsForNerds();
-      assert.strictEqual(dom['sfn-header-status'].textContent, 'OPTIMAL');
+      assert.strictEqual(dom['sfn-header-status'].textContent, 'PROVEN_OPTIMAL');
 
       const htmlOut = dom['stats-for-nerds-body'].innerHTML;
       assert.ok(htmlOut.includes('data-sfn-group="specs"'));
@@ -490,7 +490,7 @@ export function runStatsForNerdsTestSuite() {
       assert.strictEqual(raw.result, 1.529353);
       assert.strictEqual(tab.terminationReason, 'TREE_EXHAUSTED');
       assert.strictEqual(tab.remainingOpenNodes, 0);
-      assert.strictEqual(telem.performance.finalStatus, 'OPTIMAL');
+      assert.strictEqual(telem.performance.finalStatus, 'PROVEN_OPTIMAL');
       assert.strictEqual(telem.performance.solverTerminationReason, 'TREE_EXHAUSTED');
       assert.strictEqual(telem.performance.bestObjective, 1.529353);
       assert.strictEqual(telem.performance.bestBound, 1.529353);
@@ -523,7 +523,7 @@ export function runStatsForNerdsTestSuite() {
       });
       assert.strictEqual(tab.terminationReason, 'GAP_TOLERANCE_SATISFIED');
       assert.ok(tab.remainingOpenNodes > 0, 'Early gap termination should leave open nodes');
-      assert.strictEqual(telem.performance.finalStatus, 'OPTIMAL');
+      assert.strictEqual(telem.performance.finalStatus, 'OPTIMAL_WITHIN_TOLERANCE');
       assert.strictEqual(telem.performance.solverTerminationReason, 'GAP_TOLERANCE_SATISFIED');
       assert.strictEqual(telem.performance.bestObjective, 14);
       assert.strictEqual(telem.performance.bestBound, 13);
@@ -643,7 +643,7 @@ export function runStatsForNerdsTestSuite() {
         binaries: { b1: 1, b2: 1, b3: 1, b4: 1 }
       });
       assert.strictEqual(negEarly.tab.terminationReason, 'GAP_TOLERANCE_SATISFIED');
-      assert.strictEqual(negEarly.telem.performance.finalStatus, 'OPTIMAL');
+      assert.strictEqual(negEarly.telem.performance.finalStatus, 'OPTIMAL_WITHIN_TOLERANCE');
       assert.ok(negEarly.telem.performance.relativeGap <= 20.0);
       assert.ok(negEarly.tab.remainingOpenNodes > 0);
 
@@ -674,7 +674,7 @@ export function runStatsForNerdsTestSuite() {
       });
       assert.strictEqual(zeroObj.raw.result, 0);
       assert.strictEqual(zeroObj.tab.terminationReason, 'ROOT_INTEGRAL');
-      assert.strictEqual(zeroObj.telem.performance.finalStatus, 'OPTIMAL');
+      assert.strictEqual(zeroObj.telem.performance.finalStatus, 'PROVEN_OPTIMAL');
       assert.strictEqual(zeroObj.telem.performance.bestBound, 0);
       assert.strictEqual(zeroObj.telem.performance.relativeGap, 0);
 

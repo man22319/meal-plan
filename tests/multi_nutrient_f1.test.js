@@ -382,7 +382,9 @@ export function runMultiNutrientF1TestSuite() {
     assert.strictEqual(f1Default.isProvenInfeasible, false);
     assert.strictEqual(f1Default.timeoutMs, 3000, 'F1 must default to 3000 ms timeout');
     assert.ok(
-      f1Default.solverStatus === 'OPTIMAL' || f1Default.solverStatus === 'FEASIBLE_TIMEOUT',
+      f1Default.solverStatus === 'PROVEN_OPTIMAL' ||
+      f1Default.solverStatus === 'OPTIMAL_WITHIN_TOLERANCE' ||
+      f1Default.solverStatus === 'FEASIBLE_TIMEOUT',
       `Unexpected solverStatus: ${f1Default.solverStatus}`
     );
     if (f1Default.terminationReason === 'TIMEOUT') {
