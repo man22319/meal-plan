@@ -9,6 +9,7 @@ import {
   state,
   DEFAULT_MAX_TOTAL_ERROR,
   DEFAULT_PREFERENCE_WEIGHT,
+  DEFAULT_MICRONUTRIENT_OPTIMIZATION,
   resolveAvailability,
   resolvePreference,
   generateStateFingerprint
@@ -251,7 +252,20 @@ export function extractModelSpecsAndDimensions(built, solverInstance, raw, custo
     currentErrorThreshold: s.maxTotalError ?? DEFAULT_MAX_TOTAL_ERROR,
     lockedActualsCount: Object.keys(s.actuals || {}).length,
     lockedEatenCount: Object.keys(s.eatenItems || {}).length,
-    customFoodsCount: Array.isArray(s.customFoods) ? s.customFoods.length : 0
+    customFoodsCount: Array.isArray(s.customFoods) ? s.customFoods.length : 0,
+    micronutrientOptimization: {
+      enabled: Boolean(s.micronutrientOptimization?.enabled === true),
+      weight: (typeof s.micronutrientOptimization?.weight === 'number' && Number.isFinite(s.micronutrientOptimization.weight) && s.micronutrientOptimization.weight >= 0)
+        ? s.micronutrientOptimization.weight
+        : DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight,
+      participants: Array.isArray(built?.microOptimization?.participants)
+        ? built.microOptimization.participants.map(p => p.nutrient)
+        : [],
+      notices: Array.isArray(built?.microOptimization?.notices)
+        ? built.microOptimization.notices.slice()
+        : [],
+      deviations: {}
+    }
   };
 
   return { dimensions, specs, config };
@@ -566,6 +580,36 @@ export function collectSolveTelemetry({
   const lm = solverInstance?.lastSolvedModel || null;
   const tab = lm?.tableau || null;
   const { dimensions, specs, config } = extractModelSpecsAndDimensions(built, solverInstance, raw, s);
+
+  if (result && config?.micronutrientOptimization) {
+    const devs = result.combinedDeviations || result.deviations || {};
+    const microParticipants = Array.isArray(built?.microOptimization?.participants)
+      ? built.microOptimization.participants
+      : [];
+    const microDevs = {};
+    microParticipants.forEach(p => {
+      const ev = devs[p.nutrient];
+      microDevs[p.nutrient] = {
+        mode: p.mode,
+        target: p.target,
+        remainingTarget: p.remainingTarget,
+        actual: ev?.actual ?? null,
+        signedDifference: ev?.signedDifference ?? null,
+        deviation: ev?.absolute ?? null,
+        deviationType: ev?.deviationType ?? null,
+        shortfall: typeof raw?.[`micro_short_${p.nutrient}`] === 'number'
+          ? raw[`micro_short_${p.nutrient}`]
+          : (ev?.deviationType === 'shortfall' ? ev.absolute : null),
+        excess: typeof raw?.[`micro_excess_${p.nutrient}`] === 'number'
+          ? raw[`micro_excess_${p.nutrient}`]
+          : (ev?.deviationType === 'excess' ? ev.absolute : null),
+        percentage: ev?.percentage ?? null,
+        met: ev?.met ?? null,
+        status: ev?.status ?? null
+      };
+    });
+    config.micronutrientOptimization.deviations = microDevs;
+  }
 
   const hasDiscreteOrBinary = Boolean(
     dimensions && (dimensions.binaryVariables + dimensions.integerVariables) > 0

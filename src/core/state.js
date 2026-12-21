@@ -176,6 +176,10 @@ export const DEFAULT_INGREDIENTS = [
 ];
 
 export const DEFAULT_MAX_TOTAL_ERROR = 3.0;
+export const DEFAULT_MICRONUTRIENT_OPTIMIZATION = Object.freeze({
+  enabled: false,
+  weight: 1.0
+});
 
 export const state = {
   targets: JSON.parse(JSON.stringify(DEFAULT_TARGETS)),
@@ -196,6 +200,7 @@ export const state = {
   },
   maxTotalError: DEFAULT_MAX_TOTAL_ERROR,
   adaptiveSeverityEnabled: false,
+  micronutrientOptimization: { ...DEFAULT_MICRONUTRIENT_OPTIMIZATION },
   actuals: {},
   eatenItems: {},
   weightHistory: {},

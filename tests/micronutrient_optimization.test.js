@@ -1,0 +1,401 @@
+// ══════════════════════════════════════════════════════════════════
+// OPTIONAL MICRONUTRIENT OPTIMIZATION TEST SUITE
+// ══════════════════════════════════════════════════════════════════
+
+import assert from 'node:assert';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT = path.resolve(__dirname, '..');
+
+if (typeof global.solver === 'undefined') {
+  const vendorSolverPath = path.resolve(ROOT, 'src/vendor/solver.js');
+  const vendorCode = fs.readFileSync(vendorSolverPath, 'utf8');
+  const solverSandbox = {};
+  const initSolver = new Function('window', 'self', 'exports', 'module', vendorCode);
+  initSolver(solverSandbox, solverSandbox, undefined, undefined);
+  global.solver = solverSandbox.solver;
+}
+
+if (typeof global.localStorage === 'undefined') {
+  const store = new Map();
+  global.localStorage = {
+    getItem(k) { return store.has(k) ? store.get(k) : null; },
+    setItem(k, v) { store.set(k, String(v)); },
+    removeItem(k) { store.delete(k); },
+    clear() { store.clear(); }
+  };
+}
+
+import {
+  state,
+  SETTINGS_KEY,
+  DEFAULT_TARGET_MODES,
+  DEFAULT_MICRONUTRIENT_OPTIMIZATION
+} from '../src/core/state.js';
+import { PRECISION } from '../src/core/precision.js';
+import {
+  buildDietMilpModel,
+  solveModel,
+  Optimization,
+  computeObjectiveBreakdown
+} from '../src/core/solver.js';
+import { getStatsForNerdsSnapshot, resetSolverTelemetry } from '../src/core/solverStats.js';
+import { Persistence } from '../src/io/persistence.js';
+import { formatSolveStatusLine } from '../src/ui/render.js';
+
+const sha256 = (str) => crypto.createHash('sha256').update(str).digest('hex');
+
+function snapshotState() {
+  return JSON.parse(JSON.stringify({
+    targets: state.targets,
+    targetModes: state.targetModes,
+    meals: state.meals,
+    ingredients: state.ingredients,
+    mealConstraints: state.mealConstraints,
+    weights: state.weights,
+    penalties: state.penalties,
+    maxTotalError: state.maxTotalError,
+    adaptiveSeverityEnabled: state.adaptiveSeverityEnabled,
+    micronutrientOptimization: state.micronutrientOptimization,
+    actuals: state.actuals,
+    eatenItems: state.eatenItems,
+    customFoods: state.customFoods,
+    ateSoFar: state.ateSoFar,
+    result: state.result
+  }));
+}
+
+function restoreState(snap) {
+  Object.keys(snap).forEach(k => { state[k] = snap[k]; });
+}
+
+export function runMicronutrientOptimizationTestSuite() {
+  console.log('═══════════════════════════════════════════════════════════════════');
+  console.log(' RUNNING OPTIONAL MICRONUTRIENT OPTIMIZATION TEST SUITE            ');
+  console.log('═══════════════════════════════════════════════════════════════════\n');
+
+  let passed = 0;
+  let failed = 0;
+  const saved = snapshotState();
+
+  function test(name, fn) {
+    try {
+      fn();
+      console.log(`[PASS] ${name}`);
+      passed++;
+    } catch (err) {
+      console.error(`[FAIL] ${name} — ${err.message}`);
+      failed++;
+    } finally {
+      restoreState(saved);
+    }
+  }
+
+  // 1. Golden hash test: OFF exports byte-identical JSON for all 20 scenarios in bench_tmp/models
+  test('1. OFF golden hash: all 20 models in bench_tmp/models are byte-identical (sha256)', () => {
+    const manifestPath = path.join(ROOT, 'bench_tmp', 'models', 'manifest.json');
+    const exportPath = path.join(ROOT, 'ingredients.json');
+    assert.ok(fs.existsSync(manifestPath), 'bench_tmp/models/manifest.json must exist');
+    assert.ok(fs.existsSync(exportPath), 'ingredients.json must exist');
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const exportData = JSON.parse(fs.readFileSync(exportPath, 'utf8'));
+    assert.strictEqual(manifest.scenarios.length, 20, 'Expected 20 scenarios');
+
+    for (const scen of manifest.scenarios) {
+      const scenState = {
+        ingredients: JSON.parse(JSON.stringify(exportData.ingredients)),
+        mealConstraints: JSON.parse(JSON.stringify(exportData.mealConstraints)),
+        weights: JSON.parse(JSON.stringify(exportData.weights)),
+        maxTotalError: exportData.maxTotalError,
+        targetWeight: exportData.targetWeight,
+        adaptiveSeverityEnabled: exportData.adaptiveSeverityEnabled,
+        weightHistory: JSON.parse(JSON.stringify(exportData.weightHistory || {})),
+        intakeHistory: JSON.parse(JSON.stringify(exportData.intakeHistory || {})),
+        customFoods: JSON.parse(JSON.stringify(exportData.customFoods || [])),
+        ateSoFar: JSON.parse(JSON.stringify(exportData.ateSoFar || {})),
+        targets: JSON.parse(JSON.stringify(scen.targets)),
+        targetModes: JSON.parse(JSON.stringify(scen.targetModes)),
+        meals: JSON.parse(JSON.stringify(scen.meals)),
+        actuals: {},
+        eatenItems: {},
+        result: null,
+        micronutrientOptimization: { enabled: false, weight: 1.0 }
+      };
+      const built = buildDietMilpModel(scenState, {
+        timeout: 1000,
+        tolerance: PRECISION.SOLVER_MIP_GAP_TOLERANCE
+      });
+      // bench_tmp/models/*.json was captured at commit 5830ad8 before commit cbcdf64 added
+      // options.absTolerance = 0.001; exclude only that pre-existing field to verify zero change.
+      assert.strictEqual(built.model.options.absTolerance, PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE);
+      const modelWithoutPreExistingAbsTol = {
+        ...built.model,
+        options: { timeout: built.model.options.timeout, tolerance: built.model.options.tolerance }
+      };
+      const exportedJson = JSON.stringify(modelWithoutPreExistingAbsTol);
+      const actualHash = sha256(exportedJson);
+      const fileBytes = fs.readFileSync(path.join(ROOT, 'bench_tmp', scen.modelFile), 'utf8');
+      assert.strictEqual(
+        actualHash,
+        scen.modelSha256,
+        `SHA-256 mismatch on ${scen.scenario}: got ${actualHash}, expected ${scen.modelSha256}`
+      );
+      assert.strictEqual(
+        exportedJson,
+        fileBytes,
+        `Byte mismatch on ${scen.scenario}`
+      );
+    }
+  });
+
+  // 2. Toy model where a sodium cap changes the chosen ingredients when ON
+  test('2. Toy model: sodium cap changes chosen ingredients when ON', () => {
+    const toyBase = {
+      targets: { calories: 500, protein: 40, carbs: 40, fat: 20, sodium: 300 },
+      targetModes: { ...DEFAULT_TARGET_MODES },
+      meals: [{ id: 'm1', name: 'All Food', pct: 100 }],
+      mealConstraints: { minIngredients: 0, maxIngredients: 2 },
+      weights: { calories: 1, protein: 1, carbs: 1, fat: 1, mealAllocation: 0, macroReconciliation: 0, preference: 0 },
+      penalties: { simplicity: 0, quantity: 0, boundaryExcess: 0 },
+      actuals: {},
+      eatenItems: {},
+      customFoods: [],
+      ingredients: [
+        // Identical macros, discrete servings; SaltyChicken is preferred so OFF picks SaltyChicken,
+        // while ON drops it completely due to sodium cap excess penalty.
+        { id: 'A_SALTY', name: 'SaltyChicken', servingSize: 100, unit: 'g', calories: 500, protein: 40, carbs: 40, fat: 20, fiber: 0, sodium: 2000, potassium: 0, minServings: 0, maxServings: 2, quantityMode: 'discrete', availability: 'normal', preference: 'preferred' },
+        { id: 'B_CLEAN', name: 'CleanChicken', servingSize: 100, unit: 'g', calories: 500, protein: 40, carbs: 40, fat: 20, fiber: 0, sodium: 100, potassium: 0, minServings: 0, maxServings: 2, quantityMode: 'discrete', availability: 'normal', preference: 'neutral' }
+      ]
+    };
+
+    const offState = { ...JSON.parse(JSON.stringify(toyBase)), micronutrientOptimization: { enabled: false, weight: 1.0 } };
+    const offOut = solveModel(offState);
+    assert.ok(offOut.feasible, 'OFF should be feasible');
+    const offItems = offOut.result.mealResults[0].items.map(it => it.name);
+    assert.ok(offItems.includes('SaltyChicken'), `Expected SaltyChicken when OFF, got ${offItems.join(', ')}`);
+
+    const onState = { ...JSON.parse(JSON.stringify(toyBase)), micronutrientOptimization: { enabled: true, weight: 1.0 } };
+    const onOut = solveModel(onState);
+    assert.ok(onOut.feasible, 'ON should be feasible');
+    const onItems = onOut.result.mealResults[0].items.map(it => it.name);
+    assert.ok(onItems.includes('CleanChicken'), `Expected CleanChicken when ON, got ${onItems.join(', ')}`);
+    assert.ok(!onItems.includes('SaltyChicken'), `Expected SaltyChicken dropped when ON, got ${onItems.join(', ')}`);
+    assert.ok(onOut.result.totals.sodium <= 300 + 1e-6, `Expected sodium <= 300, got ${onOut.result.totals.sodium}`);
+  });
+
+  // 3. MIN shortfall, MAX excess, EXACT deviations, soft feasibility on unreachable targets, and missing data notice
+  test('3. MIN shortfall, MAX excess, EXACT row/vars, soft feasibility on unreachable targets, and missing data notice', () => {
+    const toy = {
+      targets: { calories: 400, protein: 30, carbs: 30, fat: 10, fiber: 50, sodium: 100, potassium: 500, calcium: 1000 },
+      targetModes: { ...DEFAULT_TARGET_MODES, calcium: 'exact' },
+      meals: [{ id: 'm1', name: 'All', pct: 100 }],
+      mealConstraints: { minIngredients: 0, maxIngredients: 2 },
+      weights: { calories: 10, protein: 10, carbs: 10, fat: 10, mealAllocation: 0, macroReconciliation: 0, preference: 0 },
+      penalties: { simplicity: 0, quantity: 0, boundaryExcess: 0 },
+      actuals: {},
+      eatenItems: {},
+      customFoods: [],
+      micronutrientOptimization: { enabled: true, weight: 2.0 },
+      ingredients: [
+        // Strong macro weights ensure Food1 is selected at 1 serving despite unreachable micro targets,
+        // verifying micro_short_fiber=45, micro_excess_sodium=400, micro_short_potassium=0, micro_short_calcium=200.
+        { id: 'I1', name: 'Food1', servingSize: 100, unit: 'g', calories: 400, protein: 30, carbs: 30, fat: 10, fiber: 5, sodium: 500, potassium: 600, calcium: 800, minServings: 1, maxServings: 1, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' },
+        { id: 'I2', name: 'Food2', servingSize: 100, unit: 'g', calories: 0, protein: 0, carbs: 0, fat: 0, fiber: '', sodium: null, potassium: '', minServings: 0, maxServings: 0, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' }
+      ]
+    };
+
+    const built = buildDietMilpModel(toy);
+    assert.deepStrictEqual(built.model.constraints.micro_fiber, { min: 50 });
+    assert.deepStrictEqual(built.model.constraints.micro_sodium, { max: 100 });
+    assert.deepStrictEqual(built.model.constraints.micro_potassium, { min: 500 });
+    assert.deepStrictEqual(built.model.constraints.micro_calcium, { equal: 1000 });
+
+    assert.strictEqual(built.model.variables.micro_short_fiber.cost, 2.0 / 50);
+    assert.strictEqual(built.model.variables.micro_short_fiber.micro_fiber, 1);
+    assert.strictEqual(built.model.variables.micro_excess_sodium.cost, 2.0 / 100);
+    assert.strictEqual(built.model.variables.micro_excess_sodium.micro_sodium, -1);
+    assert.strictEqual(built.model.variables.micro_short_potassium.cost, 2.0 / 500);
+    assert.strictEqual(built.model.variables.micro_short_calcium.cost, 2.0 / 1000);
+    assert.strictEqual(built.model.variables.micro_excess_calcium.cost, 2.0 / 1000);
+
+    // Ensure variables are continuous (not in ints or binaries)
+    for (const v of ['micro_short_fiber', 'micro_excess_sodium', 'micro_short_potassium', 'micro_short_calcium', 'micro_excess_calcium']) {
+      assert.ok(!built.model.ints?.[v], `${v} must be continuous (not int)`);
+      assert.ok(!built.model.binaries?.[v], `${v} must be continuous (not binary)`);
+    }
+
+    // Missing data notices
+    assert.ok(built.microOptimization.notices.includes('1 ingredients lack fiber data'));
+    assert.ok(built.microOptimization.notices.includes('1 ingredients lack sodium data'));
+    assert.ok(built.microOptimization.notices.includes('1 ingredients lack potassium data'));
+    assert.ok(built.microOptimization.notices.includes('1 ingredients lack calcium data'));
+
+    // Unreachable for hard targets (fiber=50 vs max 5, sodium=100 vs min 500, calcium=1000 vs 800) MUST remain feasible (soft)
+    const out = solveModel(toy);
+    assert.ok(out.feasible, 'Model with unreachable micronutrient targets must stay feasible (soft)');
+    assert.ok(Math.abs(out.raw.micro_short_fiber - 45) < 1e-6, `Expected fiber shortfall 45, got ${out.raw.micro_short_fiber}`);
+    assert.ok(Math.abs(out.raw.micro_excess_sodium - 400) < 1e-6, `Expected sodium excess 400, got ${out.raw.micro_excess_sodium}`);
+    assert.ok(Math.abs((out.raw.micro_short_potassium || 0)) < 1e-6, `Expected potassium shortfall 0, got ${out.raw.micro_short_potassium}`);
+    assert.ok(Math.abs(out.raw.micro_short_calcium - 200) < 1e-6, `Expected calcium shortfall 200, got ${out.raw.micro_short_calcium}`);
+    assert.ok(Math.abs((out.raw.micro_excess_calcium || 0)) < 1e-6, `Expected calcium excess 0, got ${out.raw.micro_excess_calcium}`);
+
+    // Objective breakdown matches raw result
+    const breakdown = computeObjectiveBreakdown(built, out.raw);
+    assert.ok(Math.abs(breakdown.total - out.raw.result) < 1e-6, 'Objective breakdown must match raw.result');
+  });
+
+  // 4. Custom foods remaining target adjustment for micronutrients
+  test('4. Participating micronutrients use remaining-target logic net of custom foods', () => {
+    const toy = {
+      targets: { calories: 500, protein: 30, carbs: 30, fat: 10, fiber: 30, sodium: 2000 },
+      targetModes: { ...DEFAULT_TARGET_MODES },
+      meals: [{ id: 'm1', name: 'All', pct: 100 }],
+      mealConstraints: { minIngredients: 0, maxIngredients: 1 },
+      weights: { calories: 1, protein: 1, carbs: 1, fat: 1, mealAllocation: 0, macroReconciliation: 0, preference: 0 },
+      penalties: { simplicity: 0, quantity: 0, boundaryExcess: 0 },
+      actuals: {},
+      eatenItems: {},
+      micronutrientOptimization: { enabled: true, weight: 1.0 },
+      customFoods: [
+        { id: 'cf1', name: 'Snack', amount: 1, unit: 'serving', calories: 100, protein: 5, carbs: 10, fat: 2, fiber: 10, sodium: 500, potassium: null, confidence: { calories: 'known', protein: 'known', carbs: 'known', fat: 'known', fiber: 'known', sodium: 'known', potassium: 'unknown' }, ranges: {}, isEaten: true }
+      ],
+      ingredients: [
+        { id: 'I1', name: 'Food1', servingSize: 100, unit: 'g', calories: 400, protein: 25, carbs: 20, fat: 8, fiber: 15, sodium: 400, potassium: 500, minServings: 0, maxServings: 2, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' }
+      ]
+    };
+    const built = buildDietMilpModel(toy);
+    assert.deepStrictEqual(built.model.constraints.micro_fiber, { min: 20 });
+    assert.deepStrictEqual(built.model.constraints.micro_sodium, { max: 1500 });
+    assert.strictEqual(built.model.variables.micro_short_fiber.cost, 1.0 / 30);
+    assert.strictEqual(built.model.variables.micro_excess_sodium.cost, 1.0 / 2000);
+  });
+
+  // 5. Persistence default and backward compatibility
+  test('5. Persistence defaults to OFF with weight 1.0, backward compatible, and round-trips', () => {
+    global.localStorage.clear();
+    // Legacy SETTINGS_KEY without micronutrientOptimization
+    global.localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+      mealConstraints: { minIngredients: 1, maxIngredients: 4 },
+      weights: { calories: 1, protein: 1, carbs: 0.5, fat: 0.5 }
+    }));
+    Persistence.load();
+    assert.deepStrictEqual(state.micronutrientOptimization, {
+      enabled: false,
+      weight: DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight
+    });
+
+    // Enable and persist custom weight
+    state.micronutrientOptimization = { enabled: true, weight: 2.5 };
+    Persistence.save();
+    state.micronutrientOptimization = { enabled: false, weight: 0 };
+    Persistence.load();
+    assert.deepStrictEqual(state.micronutrientOptimization, {
+      enabled: true,
+      weight: 2.5
+    });
+
+    // Malformed values fall back safely
+    global.localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+      micronutrientOptimization: { enabled: 'yes', weight: -5 }
+    }));
+    Persistence.load();
+    assert.deepStrictEqual(state.micronutrientOptimization, {
+      enabled: false,
+      weight: DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight
+    });
+
+    // resetToDefaults restores default OFF
+    state.micronutrientOptimization = { enabled: true, weight: 3.0 };
+    Persistence.resetToDefaults();
+    assert.deepStrictEqual(state.micronutrientOptimization, {
+      enabled: false,
+      weight: DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight
+    });
+  });
+
+  // 6. Status line strings for enabled and disabled
+  test('6. Status line strings for enabled and disabled optimization', () => {
+    const enabledOptimal = formatSolveStatusLine({
+      status: 'OPTIMAL',
+      isOptimal: true,
+      absoluteGap: 0.0004,
+      microOptimizationEnabled: true
+    });
+    assert.strictEqual(
+      enabledOptimal,
+      `Optimal for macros + micronutrients within ${PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE} (gap 0.0004)`
+    );
+
+    const disabledOptimal = formatSolveStatusLine({
+      status: 'OPTIMAL',
+      isOptimal: true,
+      absoluteGap: 0.0004,
+      microOptimizationEnabled: false
+    });
+    assert.strictEqual(
+      disabledOptimal,
+      `Optimal for macro targets within ${PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE} (micronutrients not optimized)`
+    );
+
+    const enabledNear = formatSolveStatusLine({
+      status: 'FEASIBLE_TIMEOUT',
+      isOptimal: false,
+      absoluteGap: 0.012,
+      microOptimizationEnabled: true
+    });
+    assert.strictEqual(enabledNear, 'Near-optimal, not proven (gap 0.0120)');
+
+    const enabledTimeout = formatSolveStatusLine({
+      status: 'FEASIBLE_TIMEOUT',
+      isOptimal: false,
+      absoluteGap: 0.12,
+      microOptimizationEnabled: true
+    });
+    assert.strictEqual(enabledTimeout, 'Best plan found in the time limit; it may be well below optimal (gap 0.1200)');
+  });
+
+  // 7. Telemetry config echo includes micronutrient settings and per-nutrient deviations
+  test('7. Telemetry config echo includes micronutrient settings and per-nutrient deviations', () => {
+    resetSolverTelemetry();
+    state.targets = { calories: 400, protein: 30, carbs: 30, fat: 10, fiber: 30, sodium: 300 };
+    state.targetModes = { ...DEFAULT_TARGET_MODES };
+    state.meals = [{ id: 'm1', name: 'All', pct: 100 }];
+    state.mealConstraints = { minIngredients: 0, maxIngredients: 2 };
+    state.weights = { calories: 1, protein: 1, carbs: 1, fat: 1, mealAllocation: 0, macroReconciliation: 0, preference: 0 };
+    state.customFoods = [];
+    state.actuals = {};
+    state.eatenItems = {};
+    state.micronutrientOptimization = { enabled: true, weight: 1.5 };
+    state.ingredients = [
+      { id: 'I1', name: 'Item1', servingSize: 100, unit: 'g', calories: 400, protein: 30, carbs: 30, fat: 10, fiber: 10, sodium: 500, potassium: 400, minServings: 1, maxServings: 1, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' }
+    ];
+
+    const out = Optimization.solve();
+    assert.ok(out.result, 'Optimization.solve should return result');
+    assert.strictEqual(out.result.solveInfo.microOptimizationEnabled, true);
+
+    const snap = getStatsForNerdsSnapshot(state);
+    const moCfg = snap.latestAttempt?.config?.micronutrientOptimization;
+    assert.ok(moCfg, 'Telemetry config must include micronutrientOptimization');
+    assert.strictEqual(moCfg.enabled, true);
+    assert.strictEqual(moCfg.weight, 1.5);
+    assert.deepStrictEqual(moCfg.participants.sort(), ['fiber', 'sodium']);
+    assert.ok(Math.abs(moCfg.deviations.fiber.shortfall - 20) < 1e-6);
+    assert.ok(Math.abs(moCfg.deviations.sodium.excess - 200) < 1e-6);
+  });
+
+  console.log(`\nMicronutrient Optimization Tests: ${passed} passed, ${failed} failed\n`);
+  if (failed > 0) {
+    throw new Error(`${failed} micronutrient optimization test(s) failed`);
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  runMicronutrientOptimizationTestSuite();
+}

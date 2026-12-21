@@ -7,7 +7,7 @@
 // deviation linearization with d+/d- auxiliary variables,
 // and immutable actual portion observation locking.
 
-import { state, ensureId, generateId, copyMeal, ensureIngredientId, resolvePreference, DEFAULT_PREFERENCE_WEIGHT } from './state.js';
+import { state, ensureId, generateId, copyMeal, ensureIngredientId, resolvePreference, DEFAULT_PREFERENCE_WEIGHT, DEFAULT_MICRONUTRIENT_OPTIMIZATION } from './state.js';
 import { Validation } from './validation.js';
 import { PRECISION } from './precision.js';
 import {
@@ -592,9 +592,10 @@ export function computeObjectiveBreakdown(built, raw) {
     else if (vName === 'dP_fat' || vName === 'dM_fat') comps.fat += contrib;
     else if (vName === 'e_macroKcal') comps.macroReconciliation += contrib;
     else if (vName.startsWith('mdP_') || vName.startsWith('mdM_')) comps.mealAllocation += contrib;
-    else if (vName === 'dP_sodium') comps.sodium += contrib;
-    else if (vName === 'dM_potassium') comps.potassium += contrib;
-    else if (vName === 'dM_fiber') comps.fiber += contrib;
+    else if (vName === 'dP_sodium' || vName === 'micro_excess_sodium' || vName === 'micro_short_sodium') comps.sodium += contrib;
+    else if (vName === 'dM_potassium' || vName === 'micro_short_potassium' || vName === 'micro_excess_potassium') comps.potassium += contrib;
+    else if (vName === 'dM_fiber' || vName === 'micro_short_fiber' || vName === 'micro_excess_fiber') comps.fiber += contrib;
+    else if (vName.startsWith('micro_short_') || vName.startsWith('micro_excess_')) comps.microTotal += contrib;
     else if (vName.startsWith('z_')) comps.simplicity += contrib;
     else if (vName.startsWith('excess_')) comps.boundaryExcess += contrib;
     else if (vName.startsWith('x_')) {
@@ -607,7 +608,7 @@ export function computeObjectiveBreakdown(built, raw) {
   }
 
   comps.macroTotal = comps.calories + comps.protein + comps.carbs + comps.fat;
-  comps.microTotal = comps.sodium + comps.potassium + comps.fiber;
+  comps.microTotal = comps.microTotal + comps.sodium + comps.potassium + comps.fiber;
   comps.total = total;
   return comps;
 }
@@ -651,6 +652,111 @@ function resolveActiveMicroObjectives(rawConfig, targets, targetModes, customFoo
   return active;
 }
 
+function resolveMicronutrientOptimization(rawConfig, targets, targetModes, customFoodPlanningTotals, rawIngredients) {
+  const defaultWeight = DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight;
+  const weight = (rawConfig && typeof rawConfig.weight === 'number' && Number.isFinite(rawConfig.weight) && rawConfig.weight >= 0)
+    ? rawConfig.weight
+    : defaultWeight;
+
+  if (!rawConfig || rawConfig.enabled !== true) {
+    return {
+      enabled: false,
+      weight,
+      participants: [],
+      notices: [],
+      valuesByNutrient: {}
+    };
+  }
+
+  const candidateKeys = [...ADDITIONAL_NUTRIENTS];
+  if (targets && typeof targets === 'object') {
+    Object.keys(targets).forEach(k => {
+      if (!PRIMARY_MACROS.includes(k) && !candidateKeys.includes(k)) {
+        const hasMode = targetModes && typeof targetModes === 'object' &&
+          (targetModes[k] === TARGET_MODES.MIN || targetModes[k] === TARGET_MODES.MAX || targetModes[k] === TARGET_MODES.EXACT);
+        const objMode = targets[k] && typeof targets[k] === 'object' && !Array.isArray(targets[k]) &&
+          (targets[k].mode === TARGET_MODES.MIN || targets[k].mode === TARGET_MODES.MAX || targets[k].mode === TARGET_MODES.EXACT);
+        if (hasMode || objMode) {
+          candidateKeys.push(k);
+        }
+      }
+    });
+  }
+
+  const participants = [];
+  const notices = [];
+  const valuesByNutrient = {};
+
+  candidateKeys.forEach(k => {
+    const rawTarget = targets?.[k];
+    const cfg = normalizeTargetConfig(k, rawTarget, targetModes);
+    if (!cfg.configured || !cfg.valid) return;
+    const rawExplicitMode = (rawTarget && typeof rawTarget === 'object' && !Array.isArray(rawTarget) && (rawTarget.mode || rawTarget.type))
+      ? (rawTarget.mode || rawTarget.type)
+      : targetModes?.[k];
+    const mode = (!(k in DEFAULT_MODE_KNOWN) && (rawExplicitMode === TARGET_MODES.MIN || rawExplicitMode === TARGET_MODES.MAX || rawExplicitMode === TARGET_MODES.EXACT))
+      ? rawExplicitMode
+      : cfg.mode;
+    if (mode !== TARGET_MODES.MIN && mode !== TARGET_MODES.MAX && mode !== TARGET_MODES.EXACT) return;
+    if (typeof cfg.value !== 'number' || !Number.isFinite(cfg.value) || cfg.value <= 0) return;
+
+    const cfUnknown = Boolean(customFoodPlanningTotals?.[`${k}Unknown`]);
+    const cfConsumed = (!cfUnknown && typeof customFoodPlanningTotals?.[k] === 'number' && Number.isFinite(customFoodPlanningTotals[k]))
+      ? customFoodPlanningTotals[k]
+      : 0;
+    const remainingTarget = cfUnknown ? cfg.value : (cfg.value - cfConsumed);
+    const coeff = weight / cfg.value;
+
+    let missingCount = 0;
+    const values = rawIngredients.map(rawIng => {
+      const pv = getPlanningValue(k, rawIng);
+      if (pv !== null && Number.isFinite(pv) && pv >= 0) return pv;
+      const parsed = parseOptionalNutrient(rawIng?.[k]);
+      if (parsed !== null) return parsed;
+      missingCount++;
+      return 0;
+    });
+
+    if (missingCount > 0) {
+      notices.push(`${missingCount} ingredients lack ${k} data`);
+    }
+
+    valuesByNutrient[k] = values;
+    participants.push({
+      nutrient: k,
+      mode,
+      target: cfg.value,
+      remainingTarget,
+      consumedByCustomFoods: cfUnknown ? null : cfConsumed,
+      customFoodUnknown: cfUnknown,
+      weight,
+      coeff,
+      constraintName: `micro_${k}`,
+      shortVarName: (mode === TARGET_MODES.MIN || mode === TARGET_MODES.EXACT) ? `micro_short_${k}` : null,
+      excessVarName: (mode === TARGET_MODES.MAX || mode === TARGET_MODES.EXACT) ? `micro_excess_${k}` : null,
+      missingIngredientCount: missingCount
+    });
+  });
+
+  return {
+    enabled: true,
+    weight,
+    participants,
+    notices,
+    valuesByNutrient
+  };
+}
+
+const DEFAULT_MODE_KNOWN = Object.freeze({
+  calories: true,
+  protein: true,
+  carbs: true,
+  fat: true,
+  fiber: true,
+  sodium: true,
+  potassium: true
+});
+
 export function buildDietMilpModel(customState = state, {
   relaxIntegrality = false,
   excludeUnrecordedIngredientId = null,
@@ -670,7 +776,8 @@ export function buildDietMilpModel(customState = state, {
   const actuals = customState.actuals || {};
   const eatenItems = customState.eatenItems || {};
 
-  const ingredients = (customState.ingredients || state.ingredients).map((ing) => {
+  const rawIngredients = customState.ingredients || state.ingredients;
+  const ingredients = rawIngredients.map((ing) => {
     const resolveNutrient = (nutrient) => {
       const p = getPlanningValue(nutrient, ing);
       if (p !== null) return p;
@@ -679,7 +786,7 @@ export function buildDietMilpModel(customState = state, {
     };
     return {
       ...ing,
-      id: ensureIngredientId(ing, customState.ingredients || state.ingredients),
+      id: ensureIngredientId(ing, rawIngredients),
       servingSize: (ing.servingSize === '' || typeof ing.servingSize === 'undefined') ? 100 : Number(ing.servingSize),
       calories: resolveNutrient('calories'),
       protein: resolveNutrient('protein'),
@@ -772,6 +879,13 @@ export function buildDietMilpModel(customState = state, {
     targetModes,
     customFoodPlanningTotals
   );
+  const microOptimization = resolveMicronutrientOptimization(
+    customState?.micronutrientOptimization ?? null,
+    targets,
+    targetModes,
+    customFoodPlanningTotals,
+    rawIngredients
+  );
 
   const hasTotalErrBound = typeof includeTotalErrorConstraint === 'number' &&
     Number.isFinite(includeTotalErrorConstraint) &&
@@ -833,6 +947,24 @@ export function buildDietMilpModel(customState = state, {
       model.variables[mo.devVarName] = { cost: mo.coeff, [mo.constraintName]: 1 };
     }
   });
+
+  // 1a-opt. Optional soft micronutrient optimization (state.micronutrientOptimization.enabled === true)
+  //         Adds zero rows/variables when disabled.
+  if (microOptimization.enabled && microOptimization.participants.length > 0) {
+    microOptimization.participants.forEach(p => {
+      if (p.mode === TARGET_MODES.MIN) {
+        model.constraints[p.constraintName] = { min: p.remainingTarget };
+        model.variables[p.shortVarName] = { cost: p.coeff, [p.constraintName]: 1 };
+      } else if (p.mode === TARGET_MODES.MAX) {
+        model.constraints[p.constraintName] = { max: p.remainingTarget };
+        model.variables[p.excessVarName] = { cost: p.coeff, [p.constraintName]: -1 };
+      } else if (p.mode === TARGET_MODES.EXACT) {
+        model.constraints[p.constraintName] = { equal: p.remainingTarget };
+        model.variables[p.shortVarName] = { cost: p.coeff, [p.constraintName]: 1 };
+        model.variables[p.excessVarName] = { cost: p.coeff, [p.constraintName]: -1 };
+      }
+    });
+  }
 
   // 1b. Macro-calorie soft reconciliation constraints:
   //     -e_macroKcal <= sum_i d_i x_i <= e_macroKcal
@@ -955,6 +1087,14 @@ export function buildDietMilpModel(customState = state, {
             xEntry[mo.constraintName] = val;
           }
         });
+        if (microOptimization.enabled && microOptimization.participants.length > 0) {
+          microOptimization.participants.forEach(p => {
+            const val = microOptimization.valuesByNutrient[p.nutrient]?.[i] ?? 0;
+            if (typeof val === 'number' && Number.isFinite(val) && val !== 0) {
+              xEntry[p.constraintName] = val;
+            }
+          });
+        }
         xEntry[`meal_${j}`] = ing.calories;
         xEntry['macro_reconcile_pos'] = dMacro;
         xEntry['macro_reconcile_neg'] = -dMacro;
@@ -1019,6 +1159,14 @@ export function buildDietMilpModel(customState = state, {
             xEntry[mo.constraintName] = val;
           }
         });
+        if (microOptimization.enabled && microOptimization.participants.length > 0) {
+          microOptimization.participants.forEach(p => {
+            const val = microOptimization.valuesByNutrient[p.nutrient]?.[i] ?? 0;
+            if (typeof val === 'number' && Number.isFinite(val) && val !== 0) {
+              xEntry[p.constraintName] = val;
+            }
+          });
+        }
         xEntry[`meal_${j}`] = ing.calories;
         xEntry['macro_reconcile_pos'] = dMacro;
         xEntry['macro_reconcile_neg'] = -dMacro;
@@ -1110,6 +1258,12 @@ export function buildDietMilpModel(customState = state, {
     remainingTargets,
     errorConstraintByMacro,
     activeMicroObjectives,
+    microOptimization: {
+      enabled: microOptimization.enabled,
+      weight: microOptimization.weight,
+      participants: microOptimization.participants,
+      notices: microOptimization.notices
+    },
     prefCostByVar,
     relaxIntegrality,
     needsBinaries,
@@ -1728,6 +1882,7 @@ export function solveModel(customState = state, {
     noise: cls.noise,
     timeoutMs: effectiveTimeout,
     activeMicroObjectives: built.activeMicroObjectives,
+    microOptimization: built.microOptimization,
     errors: []
   };
 }
@@ -2000,7 +2155,10 @@ export const Optimization = {
         bestBound: outcome.bestBound ?? null,
         absoluteGap: outcome.absoluteGap ?? null,
         relativeGap: outcome.relativeGap ?? null,
-        timeoutMs: outcome.timeoutMs ?? null
+        timeoutMs: outcome.timeoutMs ?? null,
+        microOptimizationEnabled: Boolean(outcome.microOptimization?.enabled),
+        microOptimizationWeight: outcome.microOptimization?.weight ?? null,
+        microNotices: outcome.microOptimization?.notices || []
       }
     };
     return { result: state.result };

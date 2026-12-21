@@ -24,7 +24,8 @@ import {
   DEFAULT_TARGETS,
   DEFAULT_TARGET_MODES,
   DEFAULT_MEALS,
-  DEFAULT_MAX_TOTAL_ERROR
+  DEFAULT_MAX_TOTAL_ERROR,
+  DEFAULT_MICRONUTRIENT_OPTIMIZATION
 } from '../core/state.js';
 import {
   PRIMARY_MACROS,
@@ -51,7 +52,13 @@ export const Persistence = {
         targetWeight: (typeof state.targetWeight === 'number' && Number.isFinite(state.targetWeight) && state.targetWeight > 0)
           ? state.targetWeight
           : null,
-        adaptiveSeverityEnabled: Boolean(state.adaptiveSeverityEnabled)
+        adaptiveSeverityEnabled: Boolean(state.adaptiveSeverityEnabled),
+        micronutrientOptimization: {
+          enabled: state.micronutrientOptimization?.enabled === true,
+          weight: (typeof state.micronutrientOptimization?.weight === 'number' && Number.isFinite(state.micronutrientOptimization.weight) && state.micronutrientOptimization.weight >= 0)
+            ? state.micronutrientOptimization.weight
+            : DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight
+        }
       }));
       localStorage.setItem(TARGETS_KEY, JSON.stringify(state.targets));
       localStorage.setItem(MEALS_KEY, JSON.stringify(state.meals));
@@ -165,6 +172,17 @@ export const Persistence = {
             state.targetModes = nextModes;
           }
           state.adaptiveSeverityEnabled = parsedSettings.adaptiveSeverityEnabled === true;
+          if (parsedSettings.micronutrientOptimization && typeof parsedSettings.micronutrientOptimization === 'object' && !Array.isArray(parsedSettings.micronutrientOptimization)) {
+            const mo = parsedSettings.micronutrientOptimization;
+            state.micronutrientOptimization = {
+              enabled: mo.enabled === true,
+              weight: (typeof mo.weight === 'number' && Number.isFinite(mo.weight) && mo.weight >= 0)
+                ? mo.weight
+                : DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight
+            };
+          } else {
+            state.micronutrientOptimization = { ...DEFAULT_MICRONUTRIENT_OPTIMIZATION };
+          }
         }
       }
 
@@ -375,6 +393,7 @@ export const Persistence = {
     state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT };
     state.maxTotalError = DEFAULT_MAX_TOTAL_ERROR;
     state.adaptiveSeverityEnabled = false;
+    state.micronutrientOptimization = { ...DEFAULT_MICRONUTRIENT_OPTIMIZATION };
     state.actuals = {};
     state.eatenItems = {};
     state.weightHistory = {};

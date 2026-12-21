@@ -1,4 +1,4 @@
-import { resolveAvailability, resolvePreference, DEFAULT_PREFERENCE_WEIGHT, state, generateIngredientId, generateStateFingerprint, ensureIngredientId, findIngredientById, COLLAPSE_KEY, COLLAPSE_KEY_PREFIX, DEFAULT_MAX_TOTAL_ERROR } from '../core/state.js';
+import { resolveAvailability, resolvePreference, DEFAULT_PREFERENCE_WEIGHT, DEFAULT_MICRONUTRIENT_OPTIMIZATION, state, generateIngredientId, generateStateFingerprint, ensureIngredientId, findIngredientById, COLLAPSE_KEY, COLLAPSE_KEY_PREFIX, DEFAULT_MAX_TOTAL_ERROR } from '../core/state.js';
 import { Persistence } from '../io/persistence.js';
 import { Optimization } from '../core/solver.js';
 import { getStatsForNerdsSnapshot } from '../core/solverStats.js';
@@ -129,6 +129,12 @@ export function formatSolveStatusLine(solveInfo) {
     ? (Math.abs(absGap) < 1e-4 && absGap !== 0 ? absGap.toExponential(2) : absGap.toFixed(4))
     : 'unknown';
   if (solveInfo.isOptimal === true) {
+    if (solveInfo.microOptimizationEnabled === true) {
+      return `Optimal for macros + micronutrients within ${PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE} (gap ${gapText})`;
+    }
+    if (solveInfo.microOptimizationEnabled === false) {
+      return `Optimal for macro targets within ${PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE} (micronutrients not optimized)`;
+    }
     return `Optimal within ${PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE} (gap ${gapText})`;
   }
   if (absGap !== null && absGap <= PRECISION.SOLVER_NEAR_OPTIMAL_ABS_GAP) {
@@ -1437,6 +1443,51 @@ export const UI = {
         });
       }
     });
+
+    const microContainer = document.getElementById('micro-opt-controls');
+    if (microContainer) {
+      const mo = state.micronutrientOptimization || DEFAULT_MICRONUTRIENT_OPTIMIZATION;
+      const moEnabled = mo.enabled === true;
+      const moWeight = (typeof mo.weight === 'number' && Number.isFinite(mo.weight) && mo.weight >= 0)
+        ? mo.weight
+        : DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight;
+      microContainer.innerHTML = `
+        <div class="micro-opt-controls">
+          <label class="max-consumption-bounds-toggle" for="setting-micro-opt-enabled">
+            <input type="checkbox" id="setting-micro-opt-enabled" ${moEnabled ? 'checked' : ''} />
+            <span>Optimize Micronutrients (soft)</span>
+          </label>
+          <div class="weight-field">
+            <label for="setting-micro-opt-weight">Micronutrient Weight</label>
+            <input type="number" id="setting-micro-opt-weight"
+                   value="${moWeight}"
+                   min="0" step="0.1" inputmode="decimal" />
+          </div>
+        </div>
+      `;
+      const toggleEl = document.getElementById('setting-micro-opt-enabled');
+      const weightEl = document.getElementById('setting-micro-opt-weight');
+      if (toggleEl) {
+        toggleEl.addEventListener('change', function () {
+          if (!state.micronutrientOptimization || typeof state.micronutrientOptimization !== 'object') {
+            state.micronutrientOptimization = { ...DEFAULT_MICRONUTRIENT_OPTIMIZATION };
+          }
+          state.micronutrientOptimization.enabled = Boolean(this.checked);
+          Persistence.save();
+        });
+      }
+      if (weightEl) {
+        weightEl.addEventListener('input', function () {
+          const val = parseFloat(this.value);
+          const num = isNaN(val) ? 0 : Math.max(0, val);
+          if (!state.micronutrientOptimization || typeof state.micronutrientOptimization !== 'object') {
+            state.micronutrientOptimization = { ...DEFAULT_MICRONUTRIENT_OPTIMIZATION };
+          }
+          state.micronutrientOptimization.weight = num;
+          Persistence.save();
+        });
+      }
+    }
   },
 
   // ── CUSTOM FOODS & MEALS ──
@@ -3220,6 +3271,19 @@ export const UI = {
       } else {
         solveStatusLine.textContent = text;
         solveStatusLine.classList.remove('hidden');
+      }
+    }
+
+    // Micronutrient missing-data notice (only when optimization is enabled and ingredients lack data)
+    const microDataNotice = document.getElementById('micro-data-notice');
+    if (microDataNotice) {
+      const microNotices = Array.isArray(r.solveInfo?.microNotices) ? r.solveInfo.microNotices : [];
+      if (r.solveInfo?.microOptimizationEnabled === true && microNotices.length > 0) {
+        microDataNotice.textContent = microNotices.join('; ');
+        microDataNotice.classList.remove('hidden');
+      } else {
+        microDataNotice.classList.add('hidden');
+        microDataNotice.textContent = '';
       }
     }
 
@@ -6157,6 +6221,7 @@ export const UI = {
           ${kv('Meal Ingredient Cap', `[${mc.minIngredients ?? 1}, ${mc.maxIngredients ?? 4}] / meal`)}
           ${kv('Active Priority Tiers', fmtInt(cfg.activePriorityTiers))}
           ${kv('Error Threshold', cfg.currentErrorThreshold !== undefined ? `${cfg.currentErrorThreshold}%` : null)}
+          ${kv('Micronutrient Opt', cfg.micronutrientOptimization ? `${cfg.micronutrientOptimization.enabled ? 'ON' : 'OFF'} (w=${cfg.micronutrientOptimization.weight})` : null)}
           ${kv('Locks & Custom Foods', `actuals=${cfg.lockedActualsCount ?? 0}, eaten=${cfg.lockedEatenCount ?? 0}, custom=${cfg.customFoodsCount ?? 0}`)}
         </div>
       </div>
