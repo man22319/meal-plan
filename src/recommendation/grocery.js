@@ -8,6 +8,7 @@
 
 import { resolveAvailability } from '../core/state.js';
 import { solveModel } from '../core/solver.js';
+import { compareLexObjectives } from '../core/objectives.js';
 import { PRECISION } from '../core/precision.js';
 
 export const NUTRITIONAL_ROLES = {
@@ -599,7 +600,7 @@ function applyGroceryToState(stateClone, candidate) {
 export function createSolverMarginalEvaluator({ state, solve = solveModel } = {}) {
   let selectedGroceries = [];
   let roundBaselineState = null;
-  let roundBaselineObjective = Infinity;
+  let roundBaselineObjectives = null;
 
   return {
     beginRound(selected) {
@@ -609,9 +610,9 @@ export function createSolverMarginalEvaluator({ state, solve = solveModel } = {}
         applyGroceryToState(roundBaselineState, item);
       }
       const baselineSolve = solve(roundBaselineState, { validate: false });
-      roundBaselineObjective = (baselineSolve && baselineSolve.feasible && Number.isFinite(baselineSolve.objective))
-        ? baselineSolve.objective
-        : Infinity;
+      roundBaselineObjectives = (baselineSolve && baselineSolve.feasible && baselineSolve.objectives)
+        ? baselineSolve.objectives
+        : null;
     },
 
     evaluate(candidate) {
@@ -622,24 +623,34 @@ export function createSolverMarginalEvaluator({ state, solve = solveModel } = {}
       applyGroceryToState(candState, candidate);
       const candSolve = solve(candState, { validate: false });
 
-      if (!candSolve || !candSolve.feasible || !Number.isFinite(candSolve.objective)) {
+      if (!candSolve || !candSolve.feasible || !candSolve.objectives) {
         return {
           status: 'infeasible',
           value: 0,
           rawValue: 0,
-          baselineObjective: roundBaselineObjective,
+          baselineObjectives: roundBaselineObjectives,
+          counterfactualObjectives: null,
+          baselineObjective: roundBaselineObjectives?.stage1 ?? Infinity,
           counterfactualObjective: Infinity,
+          tieBroken: false,
+          marginStage1: null,
+          marginStage2: null,
           feasible: false
         };
       }
 
-      const counterfactualObjective = candSolve.objective;
-      const rawDelta = roundBaselineObjective - counterfactualObjective;
+      const cmp = compareLexObjectives(candSolve.objectives, roundBaselineObjectives, {
+        stage1: PRECISION.NUMERICAL_ZERO_EPS,
+        stage2: PRECISION.NUMERICAL_ZERO_EPS
+      });
+      const rawDelta = cmp.tieBroken
+        ? (cmp.marginStage2 !== null ? -cmp.marginStage2 : 0)
+        : -cmp.marginStage1;
 
       let status = 'neutral';
-      if (rawDelta > PRECISION.NUMERICAL_ZERO_EPS) {
+      if (cmp.winner === 'a') {
         status = 'improves';
-      } else if (rawDelta < -PRECISION.NUMERICAL_ZERO_EPS) {
+      } else if (cmp.winner === 'b') {
         status = 'worsens';
       }
 
@@ -647,37 +658,57 @@ export function createSolverMarginalEvaluator({ state, solve = solveModel } = {}
         status,
         value: Math.max(0, rawDelta),
         rawValue: rawDelta,
-        baselineObjective: roundBaselineObjective,
-        counterfactualObjective,
+        baselineObjectives: roundBaselineObjectives,
+        counterfactualObjectives: candSolve.objectives,
+        baselineObjective: roundBaselineObjectives?.stage1 ?? Infinity,
+        counterfactualObjective: candSolve.objectives?.stage1 ?? Infinity,
+        tieBroken: cmp.tieBroken,
+        marginStage1: -cmp.marginStage1,
+        marginStage2: cmp.marginStage2 !== null ? -cmp.marginStage2 : null,
         feasible: true
       };
     },
 
     normalizeRoundEvaluations(evalMap) {
-      const improvements = [];
+      const s1Improvements = [];
+      const s2Improvements = [];
       for (const evalRes of evalMap.values()) {
-        if (evalRes && evalRes.status === 'improves' && evalRes.rawValue > 0) {
-          improvements.push(evalRes.rawValue);
+        if (!evalRes || evalRes.status !== 'improves') continue;
+        if (evalRes.tieBroken) {
+          if (evalRes.rawValue > 0) s2Improvements.push(evalRes.rawValue);
+        } else if (evalRes.rawValue > 0) {
+          s1Improvements.push(evalRes.rawValue);
         }
       }
 
-      if (!improvements.length) {
+      if (!s1Improvements.length && !s2Improvements.length) {
         for (const evalRes of evalMap.values()) {
           if (evalRes) evalRes.value = 0;
         }
         return;
       }
 
-      const minGain = Math.min(...improvements);
-      const maxGain = Math.max(...improvements);
-      const span = maxGain - minGain;
+      const hasBoth = s1Improvements.length > 0 && s2Improvements.length > 0;
+      const normRange = (arr, v, lo, hi) => {
+        const minG = Math.min(...arr);
+        const maxG = Math.max(...arr);
+        const span = maxG - minG;
+        const frac = span > PRECISION.NUMERICAL_ZERO_EPS ? clamp((v - minG) / span) : 1.0;
+        return lo + frac * (hi - lo);
+      };
 
       for (const evalRes of evalMap.values()) {
         if (!evalRes) continue;
         if (evalRes.status === 'improves' && evalRes.rawValue > 0) {
-          evalRes.value = span > PRECISION.NUMERICAL_ZERO_EPS
-            ? clamp((evalRes.rawValue - minGain) / span)
-            : 1.0;
+          if (!evalRes.tieBroken) {
+            evalRes.value = hasBoth
+              ? normRange(s1Improvements, evalRes.rawValue, 0.5, 1.0)
+              : normRange(s1Improvements, evalRes.rawValue, 0.0, 1.0);
+          } else {
+            evalRes.value = hasBoth
+              ? normRange(s2Improvements, evalRes.rawValue, 0.0, 0.5)
+              : normRange(s2Improvements, evalRes.rawValue, 0.0, 1.0);
+          }
         } else {
           evalRes.value = 0;
         }

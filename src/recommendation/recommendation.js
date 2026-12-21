@@ -35,6 +35,11 @@ function formatResult(ranked, stateFingerprint, baselineSolve, candidateCount, a
       relaxationGap: r.relaxationGap ?? 0,
       integralityGapAbs: r.integralityGapAbs ?? r.relaxationGap ?? 0,
       integralityGapRel: r.integralityGapRel ?? 0,
+      objectivesBefore: r.objectivesBefore || null,
+      objectivesAfter: r.objectivesAfter || null,
+      lexComparison: r.lexComparison || null,
+      stage1Improvement: r.stage1Improvement ?? null,
+      stage2Improvement: r.stage2Improvement ?? null,
       objectiveBefore: r.objectiveBefore,
       objectiveAfter: r.objectiveAfter,
       objectiveImprovement: rawDeltaJ,
@@ -60,17 +65,17 @@ function formatResult(ranked, stateFingerprint, baselineSolve, candidateCount, a
   let winnerExplanation = null;
   if (winningRec) {
     const macroDetails = [];
-    if (Math.abs(winningRec.calorieImprovement || 0) >= 0.5) {
-      macroDetails.push(`${(winningRec.calorieImprovement || 0) > 0 ? 'reduced' : 'shifted'} calorie error by ${Math.abs(winningRec.calorieImprovement || 0).toFixed(1)} kcal`);
+    if (typeof winningRec.calorieImprovement === 'number' && Math.abs(winningRec.calorieImprovement) >= 0.5) {
+      macroDetails.push(`${winningRec.calorieImprovement > 0 ? 'reduced' : 'shifted'} calorie error by ${Math.abs(winningRec.calorieImprovement).toFixed(1)} kcal`);
     }
-    if (Math.abs(winningRec.proteinImprovement || 0) >= 0.1) {
-      macroDetails.push(`${(winningRec.proteinImprovement || 0) > 0 ? 'reduced' : 'shifted'} protein error by ${Math.abs(winningRec.proteinImprovement || 0).toFixed(1)}g`);
+    if (typeof winningRec.proteinImprovement === 'number' && Math.abs(winningRec.proteinImprovement) >= 0.1) {
+      macroDetails.push(`${winningRec.proteinImprovement > 0 ? 'reduced' : 'shifted'} protein error by ${Math.abs(winningRec.proteinImprovement).toFixed(1)}g`);
     }
-    if (Math.abs(winningRec.carbImprovement || 0) >= 0.1) {
-      macroDetails.push(`carb error by ${Math.abs(winningRec.carbImprovement || 0).toFixed(1)}g`);
+    if (typeof winningRec.carbImprovement === 'number' && Math.abs(winningRec.carbImprovement) >= 0.1) {
+      macroDetails.push(`carb error by ${Math.abs(winningRec.carbImprovement).toFixed(1)}g`);
     }
-    if (Math.abs(winningRec.fatImprovement || 0) >= 0.1) {
-      macroDetails.push(`fat error by ${Math.abs(winningRec.fatImprovement || 0).toFixed(1)}g`);
+    if (typeof winningRec.fatImprovement === 'number' && Math.abs(winningRec.fatImprovement) >= 0.1) {
+      macroDetails.push(`fat error by ${Math.abs(winningRec.fatImprovement).toFixed(1)}g`);
     }
     const macroStr = macroDetails.length > 0 ? ` (${macroDetails.join(', ')})` : '';
     const mealStr = winningRec.mealsImproved > 0 ? ` while improving balance across ${winningRec.mealsImproved} meal${winningRec.mealsImproved === 1 ? '' : 's'}` : '';
@@ -146,9 +151,11 @@ function formatResult(ranked, stateFingerprint, baselineSolve, candidateCount, a
     },
     baselineSummary: {
       feasible: baselineSolve.feasible,
-      objective: baselineSolve.objective,
-      totals: baselineSolve.result?.totals || null,
-      deviations: baselineSolve.result?.deviations || null
+      objective: baselineSolve.objectives?.stage1 ?? null,
+      objectives: baselineSolve.objectives || null,
+      totals: baselineSolve.result?.combinedTotals || baselineSolve.result?.totals || null,
+      deviations: baselineSolve.result?.combinedDeviations || baselineSolve.result?.deviations || null,
+      optimizerTotals: baselineSolve.result?.totals || null
     },
     planAdjustments: formattedRecommendations,
     groceryRecommendations: groceryRecs,

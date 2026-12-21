@@ -5,6 +5,7 @@
 // Guarantees 100% immutability of original application state.
 
 import { solveModel } from '../core/solver.js';
+import { compareLexObjectives } from '../core/objectives.js';
 import { PRECISION } from '../core/precision.js';
 
 /**
@@ -70,39 +71,62 @@ export function applyCandidateToState(stateClone, candidate) {
  * @param {number} [minThreshold] - Objective improvement pruning threshold.
  * @returns {object} { feasible, lowerBound, maxPossibleImprovement, pruned, reason, lpSolve, effectiveThreshold }
  */
+function extractMacroErrors(devs) {
+  const out = {};
+  ['calories', 'protein', 'carbs', 'fat'].forEach(m => {
+    const d = devs?.[m];
+    out[m] = (!d || d.evaluable === false || typeof d.absolute !== 'number' || !Number.isFinite(d.absolute))
+      ? null
+      : Math.abs(d.absolute);
+  });
+  return out;
+}
+
 export function simulateCandidateLPBound(baseState, candidate, baseSolve, minThreshold = null) {
   const clonedState = cloneState(baseState);
   applyCandidateToState(clonedState, candidate);
 
+  // Sequential relaxation matching baseline solve mode:
+  // In two-stage mode, solveModel(..., { relaxIntegrality: true }) minimizes Stage 1 -> J1_LP,
+  // constructs candidate's own cap stage1_cap = J1_LP + capTol, then minimizes Stage 2 -> J2_LP.
   const lpSolve = solveModel(clonedState, { validate: false, relaxIntegrality: true });
+
+  const isCapacityType = ['INCREASE_CAPACITY', 'REDUCE_CAPACITY'].includes(candidate?.type);
+  const defaultThreshold = isCapacityType ? PRECISION.OBJECTIVE_CAPACITY_EPS : PRECISION.PRUNING_EPS;
+  const effectiveThreshold = typeof minThreshold === 'number' ? minThreshold : defaultThreshold;
 
   if (!lpSolve || !lpSolve.feasible || !lpSolve.result) {
     return {
       feasible: false,
       lowerBound: Infinity,
       maxPossibleImprovement: -Infinity,
+      objectives: null,
+      lexComparison: null,
       pruned: true,
       reason: 'LP_INFEASIBLE',
-      effectiveThreshold: minThreshold ?? PRECISION.PRUNING_EPS,
+      effectiveThreshold,
       lpSolve: null
     };
   }
 
-  const lowerBound = typeof lpSolve.objective === 'number' ? lpSolve.objective : Infinity;
-  const baseObj = typeof baseSolve.objective === 'number' ? baseSolve.objective : 0;
-  const maxPossibleImprovement = baseObj - lowerBound;
-
-  // Exact mathematical contract: prune only if the theoretical upper bound on improvement
-  // is strictly below the declared minimum meaningful improvement threshold.
-  const isCapacityType = ['INCREASE_CAPACITY', 'REDUCE_CAPACITY'].includes(candidate?.type);
-  const defaultThreshold = isCapacityType ? PRECISION.OBJECTIVE_CAPACITY_EPS : PRECISION.PRUNING_EPS;
-  const effectiveThreshold = typeof minThreshold === 'number' ? minThreshold : defaultThreshold;
-  const pruned = maxPossibleImprovement < effectiveThreshold;
+  const lpObj = lpSolve.objectives;
+  const baseObj = baseSolve.objectives;
+  const cmp = compareLexObjectives(lpObj, baseObj, {
+    stage1: effectiveThreshold,
+    stage2: effectiveThreshold
+  });
+  // Prune only when baseline wins or ties under the shared lexicographic comparator.
+  const pruned = cmp.winner === 'b' || cmp.winner === 'tie';
+  const maxPossibleImprovement = cmp.tieBroken
+    ? (cmp.marginStage2 !== null ? -cmp.marginStage2 : 0)
+    : -cmp.marginStage1;
 
   return {
     feasible: true,
-    lowerBound,
+    lowerBound: lpObj?.stage1 ?? Infinity,
     maxPossibleImprovement,
+    objectives: lpObj,
+    lexComparison: cmp,
     pruned,
     reason: pruned ? 'BOUND_BELOW_THRESHOLD' : null,
     effectiveThreshold,
@@ -169,6 +193,9 @@ export function simulateCandidate(baseState, candidate, baselineSolve = null, op
       details: pruneReasonDetails
     };
 
+    const baseCombinedDevs = baseSolve.result?.combinedDeviations || baseSolve.result?.deviations || {};
+    const baseErr = extractMacroErrors(baseCombinedDevs);
+
     return {
       candidate,
       feasible: lpBound.feasible,
@@ -181,22 +208,36 @@ export function simulateCandidate(baseState, candidate, baselineSolve = null, op
       relaxationGap: 0,
       integralityGapAbs: 0,
       integralityGapRel: 0,
-      objectiveBefore: baseSolve.objective,
+      objectivesBefore: baseSolve.objectives,
+      objectivesAfter: lpBound.objectives,
+      lexComparison: lpBound.lexComparison,
+      stage1Improvement: (typeof baseSolve.objectives?.stage1 === 'number' && typeof lpBound.objectives?.stage1 === 'number')
+        ? baseSolve.objectives.stage1 - lpBound.objectives.stage1
+        : null,
+      stage2Improvement: (typeof baseSolve.objectives?.stage2 === 'number' && typeof lpBound.objectives?.stage2 === 'number')
+        ? baseSolve.objectives.stage2 - lpBound.objectives.stage2
+        : null,
+      objectiveBefore: baseSolve.objectives?.stage1 ?? Infinity,
       objectiveAfter: lpBound.lowerBound,
       objectiveImprovement: lpBound.maxPossibleImprovement,
-      calorieErrorBefore: Math.abs(baseSolve.result?.deviations?.calories?.absolute ?? 0),
-      calorieErrorAfter: Infinity,
-      calorieImprovement: -Infinity,
-      proteinErrorBefore: Math.abs(baseSolve.result?.deviations?.protein?.absolute ?? 0),
-      proteinErrorAfter: Infinity,
-      proteinImprovement: -Infinity,
-      carbErrorBefore: Math.abs(baseSolve.result?.deviations?.carbs?.absolute ?? 0),
-      carbErrorAfter: Infinity,
-      carbImprovement: -Infinity,
-      fatErrorBefore: Math.abs(baseSolve.result?.deviations?.fat?.absolute ?? 0),
-      fatErrorAfter: Infinity,
-      fatImprovement: -Infinity,
-      normalizedMacroImprovements: { calories: -Infinity, protein: -Infinity, carbs: -Infinity, fat: -Infinity },
+      calorieErrorBefore: baseErr.calories,
+      calorieErrorAfter: baseErr.calories === null ? null : Infinity,
+      calorieImprovement: baseErr.calories === null ? null : -Infinity,
+      proteinErrorBefore: baseErr.protein,
+      proteinErrorAfter: baseErr.protein === null ? null : Infinity,
+      proteinImprovement: baseErr.protein === null ? null : -Infinity,
+      carbErrorBefore: baseErr.carbs,
+      carbErrorAfter: baseErr.carbs === null ? null : Infinity,
+      carbImprovement: baseErr.carbs === null ? null : -Infinity,
+      fatErrorBefore: baseErr.fat,
+      fatErrorAfter: baseErr.fat === null ? null : Infinity,
+      fatImprovement: baseErr.fat === null ? null : -Infinity,
+      normalizedMacroImprovements: {
+        calories: baseErr.calories === null ? null : -Infinity,
+        protein: baseErr.protein === null ? null : -Infinity,
+        carbs: baseErr.carbs === null ? null : -Infinity,
+        fat: baseErr.fat === null ? null : -Infinity
+      },
       totalNormalizedMacroImprovement: -Infinity,
       mealsImproved: 0,
       ingredientUsed: false,
@@ -229,6 +270,9 @@ export function simulateCandidate(baseState, candidate, baselineSolve = null, op
       details: 'Stage 3 exact discrete MILP solve was infeasible'
     };
 
+    const baseCombinedDevs = baseSolve.result?.combinedDeviations || baseSolve.result?.deviations || {};
+    const baseErr = extractMacroErrors(baseCombinedDevs);
+
     return {
       candidate,
       feasible: false,
@@ -239,22 +283,32 @@ export function simulateCandidate(baseState, candidate, baselineSolve = null, op
       relaxationGap: Infinity,
       integralityGapAbs: Infinity,
       integralityGapRel: Infinity,
-      objectiveBefore: baseSolve.objective,
+      objectivesBefore: baseSolve.objectives,
+      objectivesAfter: null,
+      lexComparison: null,
+      stage1Improvement: -Infinity,
+      stage2Improvement: null,
+      objectiveBefore: baseSolve.objectives?.stage1 ?? Infinity,
       objectiveAfter: Infinity,
       objectiveImprovement: -Infinity,
-      calorieErrorBefore: Math.abs(baseSolve.result?.deviations?.calories?.absolute ?? 0),
-      calorieErrorAfter: Infinity,
-      calorieImprovement: -Infinity,
-      proteinErrorBefore: Math.abs(baseSolve.result?.deviations?.protein?.absolute ?? 0),
-      proteinErrorAfter: Infinity,
-      proteinImprovement: -Infinity,
-      carbErrorBefore: Math.abs(baseSolve.result?.deviations?.carbs?.absolute ?? 0),
-      carbErrorAfter: Infinity,
-      carbImprovement: -Infinity,
-      fatErrorBefore: Math.abs(baseSolve.result?.deviations?.fat?.absolute ?? 0),
-      fatErrorAfter: Infinity,
-      fatImprovement: -Infinity,
-      normalizedMacroImprovements: { calories: -Infinity, protein: -Infinity, carbs: -Infinity, fat: -Infinity },
+      calorieErrorBefore: baseErr.calories,
+      calorieErrorAfter: baseErr.calories === null ? null : Infinity,
+      calorieImprovement: baseErr.calories === null ? null : -Infinity,
+      proteinErrorBefore: baseErr.protein,
+      proteinErrorAfter: baseErr.protein === null ? null : Infinity,
+      proteinImprovement: baseErr.protein === null ? null : -Infinity,
+      carbErrorBefore: baseErr.carbs,
+      carbErrorAfter: baseErr.carbs === null ? null : Infinity,
+      carbImprovement: baseErr.carbs === null ? null : -Infinity,
+      fatErrorBefore: baseErr.fat,
+      fatErrorAfter: baseErr.fat === null ? null : Infinity,
+      fatImprovement: baseErr.fat === null ? null : -Infinity,
+      normalizedMacroImprovements: {
+        calories: baseErr.calories === null ? null : -Infinity,
+        protein: baseErr.protein === null ? null : -Infinity,
+        carbs: baseErr.carbs === null ? null : -Infinity,
+        fat: baseErr.fat === null ? null : -Infinity
+      },
       totalNormalizedMacroImprovement: -Infinity,
       mealsImproved: 0,
       ingredientUsed: false,
@@ -263,34 +317,61 @@ export function simulateCandidate(baseState, candidate, baselineSolve = null, op
     };
   }
 
-  // Calculate optimization objective delta (ΔJ = J_base - J_cand)
-  const objBefore = baseSolve.objective;
-  const objAfter = candSolve.objective;
-  const objImprovement = objBefore - objAfter;
-  const integralityGapAbs = Math.max(0, objAfter - lpBound.lowerBound);
-  const integralityGapRel = integralityGapAbs / Math.max(Math.abs(objAfter), PRECISION.NUMERICAL_ZERO_EPS);
+  // Compare lexicographically using the shared comparator (never mix Stage 1 and Stage 2).
+  const baseObj = baseSolve.objectives;
+  const candObj = candSolve.objectives;
+  const exactCmp = compareLexObjectives(candObj, baseObj, {
+    stage1: PRECISION.OBJECTIVE_COMPARISON_EPS,
+    stage2: PRECISION.OBJECTIVE_COMPARISON_EPS
+  });
+  const stage1Improvement = (typeof baseObj?.stage1 === 'number' && typeof candObj?.stage1 === 'number')
+    ? baseObj.stage1 - candObj.stage1
+    : 0;
+  const stage2Improvement = (typeof baseObj?.stage2 === 'number' && typeof candObj?.stage2 === 'number')
+    ? baseObj.stage2 - candObj.stage2
+    : null;
+  const objBefore = exactCmp.tieBroken ? (baseObj?.stage2 ?? baseObj?.stage1) : baseObj?.stage1;
+  const objAfter = exactCmp.tieBroken ? (candObj?.stage2 ?? candObj?.stage1) : candObj?.stage1;
+  const objImprovement = exactCmp.tieBroken ? (stage2Improvement ?? 0) : stage1Improvement;
+  const lpStage1 = lpBound.objectives?.stage1 ?? lpBound.lowerBound;
+  const integralityGapAbs = (typeof candObj?.stage1 === 'number' && Number.isFinite(lpStage1))
+    ? Math.max(0, candObj.stage1 - lpStage1)
+    : 0;
+  const integralityGapRel = integralityGapAbs / Math.max(Math.abs(candObj?.stage1 ?? 0), PRECISION.NUMERICAL_ZERO_EPS);
 
   candidate.stage3 = {
     evaluated: true,
     feasible: true,
     objective: objAfter,
+    objectives: candObj,
     exactImprovement: objImprovement,
+    stage1Improvement,
+    stage2Improvement,
+    lexComparison: exactCmp,
     relaxationGap: integralityGapAbs,
     integralityGapAbs,
     integralityGapRel
   };
 
-  // Macro deviations and improvements
-  const baseDevs = baseSolve.result?.deviations || {};
-  const candDevs = candSolve.result?.deviations || {};
+  // Macro deviations and improvements against ORIGINAL full-day targets (combinedDeviations)
+  const baseDevs = baseSolve.result?.combinedDeviations || baseSolve.result?.deviations || {};
+  const candDevs = candSolve.result?.combinedDeviations || candSolve.result?.deviations || {};
+  const baseErr = extractMacroErrors(baseDevs);
+  const candErr = extractMacroErrors(candDevs);
 
   const macroMetrics = {};
   const normImprovements = {};
   let totalNormImprovement = 0;
 
   macros.forEach(m => {
-    const errBefore = Math.abs(baseDevs[m]?.absolute ?? 0);
-    const errAfter = Math.abs(candDevs[m]?.absolute ?? 0);
+    const errBefore = baseErr[m];
+    const errAfter = candErr[m];
+    if (errBefore === null || errAfter === null) {
+      // D5: unevaluable nutrient is never imputed or penalized
+      macroMetrics[m] = { before: errBefore, after: errAfter, improvement: null };
+      normImprovements[m] = null;
+      return;
+    }
     const improvement = errBefore - errAfter;
     const tgt = targets[m] > 0 ? targets[m] : 100;
     const normImp = improvement / tgt;
@@ -332,7 +413,7 @@ export function simulateCandidate(baseState, candidate, baselineSolve = null, op
     });
   });
 
-  const isMeaningful = (objImprovement > PRECISION.OBJECTIVE_CAPACITY_EPS) || (totalNormImprovement > PRECISION.SERVING_MIN_EPS);
+  const isMeaningful = (exactCmp.winner === 'a') || (totalNormImprovement > PRECISION.SERVING_MIN_EPS);
 
   return {
     candidate,
@@ -343,6 +424,11 @@ export function simulateCandidate(baseState, candidate, baselineSolve = null, op
     relaxationGap: integralityGapAbs,
     integralityGapAbs,
     integralityGapRel,
+    objectivesBefore: baseObj,
+    objectivesAfter: candObj,
+    lexComparison: exactCmp,
+    stage1Improvement,
+    stage2Improvement,
     objectiveBefore: objBefore,
     objectiveAfter: objAfter,
     objectiveImprovement: objImprovement,

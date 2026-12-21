@@ -86,9 +86,33 @@ export function extractResidualDeficit(baselineSolve, targets = {}) {
     return residual;
   }
 
-  const totals = baselineSolve.result.totals || {};
+  const combinedTotals = baselineSolve.result.combinedTotals || baselineSolve.result.totals || {};
+  const combinedDevs = baselineSolve.result.combinedDeviations || baselineSolve.result.deviations || {};
   macros.forEach(m => {
-    const actual = typeof totals[m] === 'number' ? totals[m] : 0;
+    const dev = combinedDevs[m];
+    if (dev && dev.evaluable === false) {
+      // D5: never fabricate deficits/excesses from incomplete/unknown intake
+      residual[m] = 0;
+      return;
+    }
+    if (dev && typeof dev.signedDifference === 'number' && Number.isFinite(dev.signedDifference)) {
+      residual[m] = -dev.signedDifference / tgt[m];
+      return;
+    }
+    if (dev && typeof dev.absolute === 'number' && Number.isFinite(dev.absolute)) {
+      // Respect targetModes ('min' shortfall > 0 -> positive deficit; 'max' excess > 0 -> negative residual)
+      if (dev.deviationType === 'shortfall') {
+        residual[m] = dev.absolute / tgt[m];
+        return;
+      }
+      if (dev.deviationType === 'excess') {
+        residual[m] = -dev.absolute / tgt[m];
+        return;
+      }
+      residual[m] = -dev.absolute / tgt[m];
+      return;
+    }
+    const actual = typeof combinedTotals[m] === 'number' ? combinedTotals[m] : 0;
     residual[m] = (tgt[m] - actual) / tgt[m];
   });
 
@@ -113,7 +137,8 @@ export function generateCandidates(state, options = {}) {
   const hasDeficit = Object.values(residualDeficit).some(v => v > PRECISION.MACRO_MATERIALITY_EPS);
   const hasExcess = Object.values(residualDeficit).some(v => v < -PRECISION.MACRO_MATERIALITY_EPS);
   const hasMealDeviations = baselineSolve?.result?.mealResults?.some(m => Math.abs(m.calDeviation || 0) > 0.5) ?? false;
-  const hasObjectiveOpportunity = (baselineSolve?.objective ?? Infinity) > PRECISION.OBJECTIVE_EPS;
+  const baselineStage1 = baselineSolve?.objectives?.stage1;
+  const hasObjectiveOpportunity = (typeof baselineStage1 === 'number' && Number.isFinite(baselineStage1) ? baselineStage1 : Infinity) > PRECISION.OBJECTIVE_EPS;
   const isImprovable = !baselineSolve || !baselineSolve.feasible || hasDeficit || hasExcess || hasMealDeviations || hasObjectiveOpportunity;
 
   const includeRestock = options.includeRestock ?? (options.planOnly ? false : true);

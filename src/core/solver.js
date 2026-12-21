@@ -2544,6 +2544,20 @@ export function solveModel(customState = state, {
   let cls;
   let solverInstance = null;
   let twoStageInfo = null;
+  const stage1Costs = {};
+  const stage2Costs = {};
+  Object.entries(model.variables || {}).forEach(([vName, vObj]) => {
+    const c = typeof vObj?.cost === 'number' ? vObj.cost : 0;
+    if (c === 0) return;
+    if (isStage1NutritionVar(vName)) {
+      stage1Costs[vName] = c;
+    } else {
+      stage2Costs[vName] = c;
+    }
+  });
+  built.stage1Costs = stage1Costs;
+  built.stage2Costs = stage2Costs;
+
   const solveT0 = captureTelemetry ? nowMs() : 0;
   try {
     solverInstance = typeof solver !== 'undefined' ? solver : (typeof window !== 'undefined' ? window.solver : null);
@@ -2552,22 +2566,8 @@ export function solveModel(customState = state, {
     }
 
     if (useTwoStage) {
-      // Split model objective into Stage 1 (nutritional adequacy + bands + worst violation)
-      // and Stage 2 (meal allocation, food preferences/dislikes, simplicity, quantity, boundary excess).
-      const stage1Costs = {};
-      const stage2Costs = {};
-      Object.entries(model.variables || {}).forEach(([vName, vObj]) => {
-        const c = typeof vObj?.cost === 'number' ? vObj.cost : 0;
-        if (c === 0) return;
-        if (isStage1NutritionVar(vName)) {
-          stage1Costs[vName] = c;
-        } else {
-          stage2Costs[vName] = c;
-        }
-      });
-      built.stage1Costs = stage1Costs;
-      built.stage2Costs = stage2Costs;
-
+      // Stage 1: nutritional adequacy + bands + worst violation.
+      // Stage 2: meal allocation, food preferences/dislikes, simplicity, quantity, boundary excess.
       const stage1Model = buildStageModel(model, 'stage1Cost', stage1Costs);
       const t1 = nowMs();
       const raw1 = solverInstance.Solve(stage1Model);
@@ -2792,6 +2792,15 @@ export function solveModel(customState = state, {
       relTolerance: cls.relToleranceUsed,
       remainingOpenNodes: cls.remainingOpenNodes,
       objective: Infinity,
+      objectives: {
+        mode: useTwoStage ? 'two_stage' : 'single_stage',
+        stage1: null,
+        stage2: null,
+        total: null,
+        activeSolveObjective: null,
+        comparableToStage1Cap: false,
+        fellBackToStage1: Boolean(twoStageInfo?.stage2?.fellBackToStage1)
+      },
       raw: (cls.solverStatus === 'TIMEOUT_NO_INCUMBENT' || cls.solverStatus === 'NUMERICAL_FAILURE') ? null : (raw || null),
       result: null,
       timeoutMs: effectiveTimeout,
@@ -2829,11 +2838,28 @@ export function solveModel(customState = state, {
     }));
   }
 
+  const evalStage1 = evaluateLinearCost(stage1Costs, raw);
+  const fellBackToStage1 = Boolean(twoStageInfo?.stage2?.fellBackToStage1);
+  const stage2Skipped = Boolean(twoStageInfo?.stage2?.skipped);
+  const evalStage2 = (useTwoStage && (fellBackToStage1 || stage2Skipped))
+    ? null
+    : evaluateLinearCost(stage2Costs, raw);
+  const objectives = {
+    mode: useTwoStage ? 'two_stage' : 'single_stage',
+    stage1: evalStage1,
+    stage2: evalStage2,
+    total: (evalStage2 !== null) ? (evalStage1 + evalStage2) : evalStage1,
+    activeSolveObjective: raw.result,
+    comparableToStage1Cap: Boolean(useTwoStage && !fellBackToStage1 && !stage2Skipped),
+    fellBackToStage1
+  };
+
   return {
     feasible: true,
     hasFeasibleIncumbent: true,
     isProvenInfeasible: false,
-    objective: raw.result,
+    objective: raw.result, // Deprecated scalar alias — internal callers must use `objectives`
+    objectives,
     raw,
     result,
     ...(cls.terminationReason ? { terminationReason: cls.terminationReason } : {}),

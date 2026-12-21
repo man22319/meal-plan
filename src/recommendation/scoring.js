@@ -3,6 +3,7 @@
 // ══════════════════════════════════════════
 
 import { PRECISION } from '../core/precision.js';
+import { compareLexObjectives } from '../core/objectives.js';
 
 const ACTION_TYPE_PRIORITY = {
   REDUCE_CAPACITY: 1,
@@ -57,35 +58,26 @@ export function isCandidateEligible(simResult) {
     return false;
   }
 
-  // 2. Meaningful threshold: Must provide a real improvement
-  const improvesObjective = (simResult.objectiveImprovement || 0) >= PRECISION.OBJECTIVE_EPS;
+  const isCapType = ['INCREASE_CAPACITY', 'REDUCE_CAPACITY'].includes(simResult.candidate?.type);
+  const objEps = isCapType ? PRECISION.OBJECTIVE_CAPACITY_EPS : PRECISION.OBJECTIVE_EPS;
+  const lexCmp = (simResult.objectivesAfter && simResult.objectivesBefore)
+    ? compareLexObjectives(simResult.objectivesAfter, simResult.objectivesBefore, { stage1: objEps, stage2: objEps })
+    : null;
+  const improvesObjective = lexCmp ? lexCmp.winner === 'a' : false;
   const improvesMacros = (simResult.totalNormalizedMacroImprovement || 0) >= PRECISION.SERVING_MIN_EPS;
 
-  // Also check if any single macro deviation improved directly
+  // D5: null improvements (unevaluable nutrients) are incomparable — never trigger eligibility.
   const improvesAnyMacroDirect =
-    (simResult.calorieImprovement || 0) >= PRECISION.CALORIE_DIRECT_IMP_EPS ||
-    (simResult.proteinImprovement || 0) >= PRECISION.MACRO_DIRECT_IMP_EPS ||
-    (simResult.carbImprovement || 0) >= PRECISION.MACRO_DIRECT_IMP_EPS ||
-    (simResult.fatImprovement || 0) >= PRECISION.MACRO_DIRECT_IMP_EPS;
-
-  // For capacity modifications, use capacity threshold
-  if (['INCREASE_CAPACITY', 'REDUCE_CAPACITY'].includes(simResult.candidate?.type)) {
-    const improvesObjectiveCapacity = (simResult.objectiveImprovement || 0) >= PRECISION.OBJECTIVE_CAPACITY_EPS;
-    const eligibleCap = improvesObjectiveCapacity || improvesMacros || improvesAnyMacroDirect;
-    if (!eligibleCap && simResult.candidate && !simResult.candidate.rejectionReason) {
-      simResult.candidate.rejectionReason = {
-        code: 'SUB_THRESHOLD',
-        details: `Objective improvement ΔJ = ${(simResult.objectiveImprovement || 0).toFixed(6)} < capacity threshold ${PRECISION.OBJECTIVE_CAPACITY_EPS}`
-      };
-    }
-    return eligibleCap;
-  }
+    (typeof simResult.calorieImprovement === 'number' && simResult.calorieImprovement >= PRECISION.CALORIE_DIRECT_IMP_EPS) ||
+    (typeof simResult.proteinImprovement === 'number' && simResult.proteinImprovement >= PRECISION.MACRO_DIRECT_IMP_EPS) ||
+    (typeof simResult.carbImprovement === 'number' && simResult.carbImprovement >= PRECISION.MACRO_DIRECT_IMP_EPS) ||
+    (typeof simResult.fatImprovement === 'number' && simResult.fatImprovement >= PRECISION.MACRO_DIRECT_IMP_EPS);
 
   const eligible = improvesObjective || improvesMacros || improvesAnyMacroDirect;
   if (!eligible && simResult.candidate && !simResult.candidate.rejectionReason) {
     simResult.candidate.rejectionReason = {
       code: 'SUB_THRESHOLD',
-      details: `Objective improvement ΔJ = ${(simResult.objectiveImprovement || 0).toFixed(6)} < threshold ${PRECISION.OBJECTIVE_EPS}`
+      details: `Objective improvement ΔJ = ${(simResult.objectiveImprovement || 0).toFixed(6)} < threshold ${objEps}`
     };
   }
   return eligible;
@@ -108,44 +100,50 @@ export function isCandidateDominated(simA, simB) {
     return false;
   }
 
-  const deltaJ_A = simA.objectiveImprovement;
-  const deltaJ_B = simB.objectiveImprovement;
-
-  // Condition 1: ΔJ_B >= ΔJ_A
-  if (deltaJ_B < deltaJ_A - PRECISION.DOMINANCE_TOL_EPS) {
+  // Condition 1: Candidate B must win or tie lexicographically vs Candidate A
+  const objCmp = (simA.objectivesAfter && simB.objectivesAfter)
+    ? compareLexObjectives(simB.objectivesAfter, simA.objectivesAfter, {
+        stage1: PRECISION.DOMINANCE_TOL_EPS,
+        stage2: PRECISION.DOMINANCE_TOL_EPS
+      })
+    : { winner: 'tie' };
+  if (objCmp.winner === 'b') {
     return false;
   }
 
-  // Condition 2: I_{m, B} >= I_{m, A} for all tracked macros
-  const macros = ['calories', 'protein', 'carbs', 'fat'];
+  // Condition 2: I_{m, B} >= I_{m, A} across all comparable (non-null) macros
   const impA = [
-    simA.calorieImprovement || 0,
-    simA.proteinImprovement || 0,
-    simA.carbImprovement || 0,
-    simA.fatImprovement || 0
+    simA.calorieImprovement,
+    simA.proteinImprovement,
+    simA.carbImprovement,
+    simA.fatImprovement
   ];
   const impB = [
-    simB.calorieImprovement || 0,
-    simB.proteinImprovement || 0,
-    simB.carbImprovement || 0,
-    simB.fatImprovement || 0
+    simB.calorieImprovement,
+    simB.proteinImprovement,
+    simB.carbImprovement,
+    simB.fatImprovement
   ];
 
-  for (let i = 0; i < macros.length; i++) {
+  let strictMacro = false;
+  for (let i = 0; i < impA.length; i++) {
+    // D5: null improvement (unevaluable nutrient) is excluded from dominance math
+    if (typeof impA[i] !== 'number' || typeof impB[i] !== 'number') continue;
     if (impB[i] < impA[i] - PRECISION.DOMINANCE_TOL_EPS) {
       return false;
+    }
+    if (impB[i] > impA[i] + PRECISION.DOMINANCE_TOL_EPS) {
+      strictMacro = true;
     }
   }
 
   // Condition 3: At least one strict inequality
-  const strictObj = deltaJ_B > deltaJ_A + PRECISION.OBJECTIVE_EPS;
-  let strictMacro = false;
-  for (let i = 0; i < macros.length; i++) {
-    if (impB[i] > impA[i] + PRECISION.DOMINANCE_TOL_EPS) {
-      strictMacro = true;
-      break;
-    }
-  }
+  const strictObj = (simA.objectivesAfter && simB.objectivesAfter)
+    ? compareLexObjectives(simB.objectivesAfter, simA.objectivesAfter, {
+        stage1: PRECISION.OBJECTIVE_EPS,
+        stage2: PRECISION.OBJECTIVE_EPS
+      }).winner === 'a'
+    : false;
 
   return strictObj || strictMacro;
 }
@@ -198,12 +196,18 @@ export function pruneDominatedCandidates(eligibleResults) {
  */
 function resultDeduplicationKey(sim) {
   const ingId = sim.candidate?.ingredientId || sim.candidate?.ingredientName || '';
-  const dj = Math.round(sim.objectiveImprovement * 1e4);
-  const dc = Math.round((sim.calorieImprovement || 0) * 10);
-  const dp = Math.round((sim.proteinImprovement || 0) * 10);
-  const dk = Math.round((sim.carbImprovement || 0) * 10);
-  const df = Math.round((sim.fatImprovement || 0) * 10);
-  return `${ingId}|${dj}|${dc}|${dp}|${dk}|${df}`;
+  const s1 = typeof sim.objectivesAfter?.stage1 === 'number' && Number.isFinite(sim.objectivesAfter.stage1)
+    ? Math.round(sim.objectivesAfter.stage1 * 1e4)
+    : 'null';
+  const s2 = typeof sim.objectivesAfter?.stage2 === 'number' && Number.isFinite(sim.objectivesAfter.stage2)
+    ? Math.round(sim.objectivesAfter.stage2 * 1e4)
+    : 'null';
+  const fmtM = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 10) : 'null');
+  const dc = fmtM(sim.calorieImprovement);
+  const dp = fmtM(sim.proteinImprovement);
+  const dk = fmtM(sim.carbImprovement);
+  const df = fmtM(sim.fatImprovement);
+  return `${ingId}|${s1}|${s2}|${dc}|${dp}|${dk}|${df}`;
 }
 
 /**
@@ -270,10 +274,14 @@ export function rankRecommendations(simulationResults, options = {}) {
 
   // 4. Sort by deterministic tie-breakers
   const ranked = [...deduplicated].sort((a, b) => {
-    // 1. Primary: Objective improvement (ΔJ) descending
-    const diffObj = b.objectiveImprovement - a.objectiveImprovement;
-    if (Math.abs(diffObj) > PRECISION.OBJECTIVE_COMPARISON_EPS) {
-      return diffObj;
+    // 1. Primary: Lexicographic objective comparison via shared compareLexObjectives
+    if (a.objectivesAfter && b.objectivesAfter) {
+      const cmp = compareLexObjectives(a.objectivesAfter, b.objectivesAfter, {
+        stage1: PRECISION.OBJECTIVE_COMPARISON_EPS,
+        stage2: PRECISION.OBJECTIVE_COMPARISON_EPS
+      });
+      if (cmp.winner === 'a') return -1;
+      if (cmp.winner === 'b') return 1;
     }
 
     // 2. Secondary: Total normalized macro improvement descending
