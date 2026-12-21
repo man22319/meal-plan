@@ -2133,6 +2133,50 @@ export function classifyMilpOutcome({
         error: intCheck.error
       };
     }
+
+    // BUG-020 guard: only applies to termination paths that replay applyCuts(n.cuts) restoration.
+    const reachedRestoration = tab?.hasIncumbent === true
+      && rawTermReason !== 'ROOT_INTEGRAL'
+      && rawTermReason !== 'UNBOUNDED'
+      && rawTermReason !== 'CYCLE_DETECTED';
+    const incVal = tab?.incumbentValue;
+    if (reachedRestoration && typeof incVal === 'number' && Number.isFinite(incVal)) {
+      const restoreTol = 1e-6 * Math.max(1, Math.abs(incVal));
+      const restoreDiff = Math.abs(raw.result - incVal);
+      if (restoreDiff > restoreTol) {
+        return {
+          ok: false,
+          feasible: false,
+          hasFeasibleIncumbent: true,
+          isProvenInfeasible: false,
+          bounded: true,
+          isOptimal: false,
+          isProvenOptimal: false,
+          certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
+          status: 'solver_failure',
+          solverStatus: 'NUMERICAL_FAILURE',
+          terminationReason: rawTermReason,
+          restorationMismatch: true,
+          incumbentValue: incVal,
+          restoredObjective: raw.result,
+          restorationDiff: restoreDiff,
+          restorationTolerance: restoreTol,
+          bestBound: (typeof tab?.bestBound === 'number' && Number.isFinite(tab.bestBound)) ? tab.bestBound : null,
+          absoluteGap: (typeof tab?.absoluteGap === 'number' && Number.isFinite(tab.absoluteGap)) ? tab.absoluteGap : null,
+          relativeGap: (typeof tab?.relativeGap === 'number' && Number.isFinite(tab.relativeGap)) ? tab.relativeGap : null,
+          relativeGapSym: (typeof tab?.relativeGapSym === 'number' && Number.isFinite(tab.relativeGapSym)) ? tab.relativeGapSym : null,
+          relGapDenom: (typeof tab?.relGapDenom === 'number' && Number.isFinite(tab.relGapDenom)) ? tab.relGapDenom : null,
+          denomSym: null,
+          gapTrigger: null,
+          absToleranceUsed: effAbsTol,
+          relToleranceUsed: effTol,
+          remainingOpenNodes,
+          noise: false,
+          gapInverted: false,
+          error: `Numerical failure: restored objective (${raw.result}) diverged from accepted incumbent (${incVal}) by ${restoreDiff.toExponential(3)} > ${restoreTol.toExponential(3)}.`
+        };
+      }
+    }
   }
 
   const bestBound = (typeof tab?.bestBound === 'number' && Number.isFinite(tab.bestBound))
@@ -2801,7 +2845,8 @@ export function solveModel(customState = state, {
         comparableToStage1Cap: false,
         fellBackToStage1: Boolean(twoStageInfo?.stage2?.fellBackToStage1)
       },
-      raw: (cls.solverStatus === 'TIMEOUT_NO_INCUMBENT' || cls.solverStatus === 'NUMERICAL_FAILURE') ? null : (raw || null),
+      raw: (!cls.restorationMismatch && (cls.solverStatus === 'TIMEOUT_NO_INCUMBENT' || cls.solverStatus === 'NUMERICAL_FAILURE')) ? null : (raw || null),
+      ...(cls.restorationMismatch ? { restorationMismatch: true, incumbentValue: cls.incumbentValue, restorationDiff: cls.restorationDiff } : {}),
       result: null,
       timeoutMs: effectiveTimeout,
       ...(twoStageInfo ? { twoStage: twoStageInfo } : {}),
