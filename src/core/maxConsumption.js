@@ -453,7 +453,15 @@ function evaluateCandidateQuantity(qtyInUnit, {
         return { verified: false, feasible: false, totalError: Infinity, exec };
       }
       const result = extractResults(exec.raw, built);
-      outcome = { feasible: true, raw: exec.raw, result };
+      outcome = {
+        feasible: true,
+        raw: exec.raw,
+        result,
+        isOptimal: exec.isOptimal,
+        solverStatus: exec.solverStatus,
+        certification: exec.certification,
+        terminationReason: exec.terminationReason
+      };
     } else {
       const cloneState = JSON.parse(JSON.stringify(baseState));
       if (!Array.isArray(cloneState.customFoods)) cloneState.customFoods = [];
@@ -489,7 +497,11 @@ function evaluateCandidateQuantity(qtyInUnit, {
         feasible: true,
         totalError,
         result: outcome.result,
-        raw: outcome.raw
+        raw: outcome.raw,
+        isOptimal: outcome.isOptimal !== false,
+        solverStatus: outcome.solverStatus ?? null,
+        certification: outcome.certification ?? null,
+        terminationReason: outcome.terminationReason ?? null
       };
     }
 
@@ -952,6 +964,10 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
       limitingConstraints: limiting,
       hasEstimates: macroCheck.hasEstimates,
       estimatedNutrients,
+      isOptimal: evalZero.isOptimal !== false,
+      solverStatus: evalZero.solverStatus ?? null,
+      certification: evalZero.certification ?? null,
+      terminationReason: evalZero.terminationReason ?? null,
       optimizedResult: evalZero.result
     });
   }
@@ -1182,11 +1198,20 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     fallbackMealMode
   });
 
+  const isOptimalResult = exec.isOptimal !== false && verifiedOutcome.isOptimal !== false;
+  const optMetaSource = exec.isOptimal === false
+    ? exec
+    : (verifiedOutcome.isOptimal === false ? verifiedOutcome : exec);
+
   return withRequestedCheck({
     success: true,
     status: 'FEASIBLE',
     feasible: true,
     compatible: true,
+    isOptimal: isOptimalResult,
+    solverStatus: optMetaSource.solverStatus ?? null,
+    certification: optMetaSource.certification ?? null,
+    terminationReason: optMetaSource.terminationReason ?? null,
     ingredientId: ingredient.id,
     ingredientName: ingredient.name,
     measurementMode: meta.mode,

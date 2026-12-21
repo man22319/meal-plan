@@ -1358,9 +1358,7 @@ export const UI = {
           if (removed.id && appraisalServingsByIngId[removed.id] !== undefined) {
             delete appraisalServingsByIngId[removed.id];
           }
-          const matchKey = (key) =>
-            (removed.id && key.endsWith(`_${removed.id}`)) ||
-            (removed.name && key.endsWith(`_${removed.name}`));
+          const matchKey = (key) => Boolean(removed.id && key.endsWith(`_${removed.id}`));
 
           if (state.eatenItems) {
             Object.keys(state.eatenItems).forEach(key => {
@@ -1372,6 +1370,13 @@ export const UI = {
               if (matchKey(key)) delete state.actuals[key];
             });
           }
+          if (removed.id && state.ateSoFar && Object.prototype.hasOwnProperty.call(state.ateSoFar, removed.id)) {
+            delete state.ateSoFar[removed.id];
+          }
+        }
+        if (state.result) {
+          state.result = null;
+          UI.hideResults();
         }
         Persistence.save();
         UI.renderIngredients();
@@ -5873,9 +5878,13 @@ export const UI = {
         const badgeText = rc
           ? (rc.compatible ? 'YES — CHECKED AMOUNT IS SAFE' : 'NO — CHECKED AMOUNT EXCEEDS LIMIT')
           : 'YES — MAXIMUM FEASIBLE QUANTITY';
+        const nonOptimalWarningHtml = outcome.isOptimal === false
+          ? `<div class="max-consumption-note mc-warning">Warning: Solver did not prove optimality (${esc(outcome.solverStatus || outcome.certification || 'NON_OPTIMAL')}). The reported maximum may be below the true feasible limit.</div>`
+          : '';
 
         resultEl.innerHTML = `
           <div class="mc-result-badge ${isOverallPass ? 'badge-yes' : 'badge-no'}">${badgeText}</div>
+          ${nonOptimalWarningHtml}
           <div class="table-responsive">
             <table class="max-consumption-table">
               <thead><tr><th>Metric</th><th>Result</th></tr></thead>

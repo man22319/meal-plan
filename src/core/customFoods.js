@@ -662,6 +662,54 @@ export function updateCustomFood(id, patch) {
     }
   };
 
+  // Reconcile consumption accounting when amount changes without explicit consumption fields.
+  const amountChanged = typeof patch?.amount === 'number'
+    && Number.isFinite(patch.amount)
+    && patch.amount !== existing.amount;
+  const hasExplicitAmountLogged = patch
+    && Object.prototype.hasOwnProperty.call(patch, 'amountLogged')
+    && typeof patch.amountLogged === 'number';
+  const hasExplicitAmountEaten = patch && (
+    (Object.prototype.hasOwnProperty.call(patch, 'amountEaten') && typeof patch.amountEaten === 'number')
+    || (Object.prototype.hasOwnProperty.call(patch, 'eatenQuantity') && typeof patch.eatenQuantity === 'number')
+  );
+  const hasExplicitAmountRemaining = patch
+    && Object.prototype.hasOwnProperty.call(patch, 'amountRemaining')
+    && typeof patch.amountRemaining === 'number';
+  const hasExplicitIsEaten = patch
+    && Object.prototype.hasOwnProperty.call(patch, 'isEaten')
+    && typeof patch.isEaten === 'boolean';
+  const hasExplicitServings = patch
+    && Object.prototype.hasOwnProperty.call(patch, 'servings')
+    && typeof patch.servings === 'number';
+
+  if (amountChanged && !hasExplicitAmountLogged) {
+    merged.amountLogged = patch.amount;
+    if (!hasExplicitAmountEaten) {
+      const prevEaten = typeof existing.amountEaten === 'number' && Number.isFinite(existing.amountEaten)
+        ? existing.amountEaten
+        : (typeof existing.eatenQuantity === 'number' && Number.isFinite(existing.eatenQuantity) ? existing.eatenQuantity : 0);
+      // Default policy: clamp amountEaten to the new amount if it exceeds it, otherwise keep it.
+      const clampedEaten = Math.min(Math.max(0, prevEaten), Math.max(0, patch.amount));
+      merged.amountEaten = clampedEaten;
+      merged.eatenQuantity = clampedEaten;
+    } else if (typeof patch.amountEaten !== 'number' && typeof patch.eatenQuantity === 'number') {
+      merged.amountEaten = patch.eatenQuantity;
+    }
+    if (!hasExplicitAmountRemaining) {
+      delete merged.amountRemaining;
+    }
+    if (!hasExplicitIsEaten) {
+      const effectiveEaten = hasExplicitAmountEaten
+        ? (typeof patch.amountEaten === 'number' ? patch.amountEaten : patch.eatenQuantity)
+        : merged.amountEaten;
+      merged.isEaten = (patch.amount - effectiveEaten) < 1e-6;
+    }
+    if (!hasExplicitServings) {
+      delete merged.servings;
+    }
+  }
+
   const errors = validateCustomFood(merged);
   if (errors.length > 0) return { errors };
 

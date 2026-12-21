@@ -414,10 +414,7 @@ function setupEventListeners() {
     if (state.meals.length > 1) {
       const removed = state.meals.pop();
       if (removed) {
-        const matchKey = (key) =>
-          (removed.id && key.startsWith(`${removed.id}_`)) ||
-          (removed.name && key.startsWith(`${removed.name}_`)) ||
-          key.startsWith(`${state.meals.length}_`);
+        const matchKey = (key) => Boolean(removed.id && key.startsWith(`${removed.id}_`));
 
         if (state.eatenItems) {
           Object.keys(state.eatenItems).forEach(key => {
@@ -429,6 +426,10 @@ function setupEventListeners() {
             if (matchKey(key)) delete state.actuals[key];
           });
         }
+      }
+      if (state.result) {
+        state.result = null;
+        UI.hideResults();
       }
       Persistence.save();
       UI.renderMeals();

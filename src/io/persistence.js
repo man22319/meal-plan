@@ -449,6 +449,15 @@ export const ImportExport = {
           : DEFAULT_PREFERENCE_WEIGHT
       },
       maxTotalError: state.maxTotalError ?? DEFAULT_MAX_TOTAL_ERROR,
+      targets: JSON.parse(JSON.stringify(state.targets || DEFAULT_TARGETS)),
+      targetModes: { ...DEFAULT_TARGET_MODES, ...(state.targetModes || {}) },
+      meals: JSON.parse(JSON.stringify(state.meals || DEFAULT_MEALS)),
+      micronutrientOptimization: {
+        enabled: state.micronutrientOptimization?.enabled === true,
+        weight: (typeof state.micronutrientOptimization?.weight === 'number' && Number.isFinite(state.micronutrientOptimization.weight) && state.micronutrientOptimization.weight >= 0)
+          ? state.micronutrientOptimization.weight
+          : DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight
+      },
       targetWeight: (typeof state.targetWeight === 'number' && Number.isFinite(state.targetWeight) && state.targetWeight > 0)
         ? state.targetWeight
         : null,
@@ -527,6 +536,62 @@ export const ImportExport = {
           state.maxTotalError = parsed.maxTotalError;
         }
 
+        if (parsed.targetModes && typeof parsed.targetModes === 'object' && !Array.isArray(parsed.targetModes)) {
+          const nextModes = { ...DEFAULT_TARGET_MODES };
+          ALL_NUTRIENTS.forEach(k => {
+            const m = parsed.targetModes[k];
+            if ((SUPPORTED_TARGET_MODES[k] || ['exact']).includes(m)) {
+              nextModes[k] = m;
+            }
+          });
+          state.targetModes = nextModes;
+        }
+
+        if (parsed.targets && typeof parsed.targets === 'object' && !Array.isArray(parsed.targets)) {
+          ALL_NUTRIENTS.forEach(k => {
+            if (!Object.prototype.hasOwnProperty.call(parsed.targets, k)) {
+              if (!PRIMARY_MACROS.includes(k)) {
+                delete state.targets[k];
+              }
+              return;
+            }
+            const rawVal = parsed.targets[k];
+            if (rawVal === null || rawVal === '') {
+              state.targets[k] = null;
+              return;
+            }
+            if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal >= 0) {
+              state.targets[k] = rawVal;
+              return;
+            }
+            if (rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)) {
+              const cfg = normalizeTargetConfig(k, rawVal, state.targetModes);
+              if (cfg.configured && cfg.valid) {
+                state.targets[k] = JSON.parse(JSON.stringify(rawVal));
+              }
+            }
+          });
+        }
+
+        if (Array.isArray(parsed.meals) && parsed.meals.length >= 1 && parsed.meals.length <= 6) {
+          state.meals = parsed.meals.map((m, i) => {
+            const id = (typeof m.id === 'string' && m.id.trim() !== '') ? m.id.trim() : ensureId(m, `meal_${i}`);
+            const name = typeof m.name === 'string' ? m.name : `Meal ${i + 1}`;
+            const pct = typeof m.pct === 'number' && !isNaN(m.pct) && m.pct >= 0 ? m.pct : 0;
+            return { id, name, pct };
+          });
+        }
+
+        if (parsed.micronutrientOptimization && typeof parsed.micronutrientOptimization === 'object' && !Array.isArray(parsed.micronutrientOptimization)) {
+          const mo = parsed.micronutrientOptimization;
+          state.micronutrientOptimization = {
+            enabled: mo.enabled === true,
+            weight: (typeof mo.weight === 'number' && Number.isFinite(mo.weight) && mo.weight >= 0)
+              ? mo.weight
+              : DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight
+          };
+        }
+
         if (parsed.targetWeight === null) {
           state.targetWeight = null;
         } else if (typeof parsed.targetWeight === 'number' && Number.isFinite(parsed.targetWeight) && parsed.targetWeight > 0) {
@@ -545,17 +610,12 @@ export const ImportExport = {
         }
 
         if (Array.isArray(parsed.customFoods)) {
-          state.customFoods = parsed.customFoods.filter(isValidCustomFoodEntry);
+          state.customFoods = parsed.customFoods.filter(isValidCustomFoodEntry).map(normalizeCustomFood);
         } else {
           state.customFoods = [];
         }
 
-        if (parsed.ateSoFar && typeof parsed.ateSoFar === 'object' && !Array.isArray(parsed.ateSoFar)) {
-          state.ateSoFar = parsed.ateSoFar;
-        } else {
-          state.ateSoFar = {};
-        }
-
+        state.ateSoFar = {};
         state.eatenItems = {};
         state.result = null;
         if (state.intakeHistory && Object.keys(state.intakeHistory).length > 0) {
@@ -709,6 +769,86 @@ export const ImportExport = {
     if (typeof data.maxTotalError !== 'undefined') {
       if (typeof data.maxTotalError !== 'number' || !Number.isFinite(data.maxTotalError) || data.maxTotalError < 0) {
         errors.push('maxTotalError must be a non-negative number.');
+      }
+    }
+
+    let effectiveModes = { ...DEFAULT_TARGET_MODES };
+    if (typeof data.targetModes !== 'undefined') {
+      if (!data.targetModes || typeof data.targetModes !== 'object' || Array.isArray(data.targetModes)) {
+        errors.push('targetModes must be an object.');
+      } else {
+        ALL_NUTRIENTS.forEach(k => {
+          if (typeof data.targetModes[k] !== 'undefined') {
+            const allowed = SUPPORTED_TARGET_MODES[k] || ['exact'];
+            if (!allowed.includes(data.targetModes[k])) {
+              errors.push(`targetModes.${k} must be one of: ${allowed.join(', ')}.`);
+            } else {
+              effectiveModes[k] = data.targetModes[k];
+            }
+          }
+        });
+      }
+    }
+
+    if (typeof data.targets !== 'undefined') {
+      if (!data.targets || typeof data.targets !== 'object' || Array.isArray(data.targets)) {
+        errors.push('targets must be an object.');
+      } else {
+        ALL_NUTRIENTS.forEach(k => {
+          if (!Object.prototype.hasOwnProperty.call(data.targets, k)) return;
+          const v = data.targets[k];
+          if (v === null || v === '') return;
+          if (typeof v === 'number') {
+            if (!Number.isFinite(v) || v < 0) {
+              errors.push(`targets.${k} must be a non-negative number, null, or valid target config.`);
+            }
+            return;
+          }
+          if (v && typeof v === 'object' && !Array.isArray(v)) {
+            const cfg = normalizeTargetConfig(k, v, effectiveModes);
+            if (!cfg.valid) {
+              errors.push(`targets.${k} is not a valid target config.`);
+            }
+            return;
+          }
+          errors.push(`targets.${k} must be a non-negative number, null, or valid target config.`);
+        });
+      }
+    }
+
+    if (typeof data.meals !== 'undefined') {
+      if (!Array.isArray(data.meals) || data.meals.length < 1 || data.meals.length > 6) {
+        errors.push('meals must be an array of 1 to 6 meal objects.');
+      } else {
+        data.meals.forEach((m, idx) => {
+          if (!m || typeof m !== 'object' || Array.isArray(m)) {
+            errors.push(`meals[${idx}] must be an object.`);
+            return;
+          }
+          if (typeof m.id !== 'undefined' && (typeof m.id !== 'string' || m.id.trim() === '')) {
+            errors.push(`meals[${idx}].id must be a non-empty string when provided.`);
+          }
+          if (typeof m.name !== 'string') {
+            errors.push(`meals[${idx}].name must be a string.`);
+          }
+          if (typeof m.pct !== 'number' || !Number.isFinite(m.pct) || m.pct < 0) {
+            errors.push(`meals[${idx}].pct must be a non-negative number.`);
+          }
+        });
+      }
+    }
+
+    if (typeof data.micronutrientOptimization !== 'undefined') {
+      if (!data.micronutrientOptimization || typeof data.micronutrientOptimization !== 'object' || Array.isArray(data.micronutrientOptimization)) {
+        errors.push('micronutrientOptimization must be an object.');
+      } else {
+        const mo = data.micronutrientOptimization;
+        if (typeof mo.enabled !== 'undefined' && typeof mo.enabled !== 'boolean') {
+          errors.push('micronutrientOptimization.enabled must be a boolean.');
+        }
+        if (typeof mo.weight !== 'undefined' && (typeof mo.weight !== 'number' || !Number.isFinite(mo.weight) || mo.weight < 0)) {
+          errors.push('micronutrientOptimization.weight must be a non-negative number.');
+        }
       }
     }
 
