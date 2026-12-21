@@ -575,3 +575,238 @@ export function evaluateAllNutrientTargets(totals, targets, options = {}) {
 
   return evaluations;
 }
+
+/**
+ * Classifies a nutrient target evaluation upstream of presentation color mapping
+ * so `deviationColor.js` never performs nutritional classification.
+ *
+ * - In-band and favorable deviations return `adverseMagnitudePct: 0` (neutral color)
+ *   while preserving the signed physical and percentage deviations for display.
+ * - Adverse lower-bound deviations return `classification: 'adverse_low'` and
+ *   positive `adverseMagnitudePct` (unless `isInProgress` gates a reversible shortfall).
+ * - Adverse upper-bound deviations return `classification: 'adverse_high'` and
+ *   positive `adverseMagnitudePct` (even when `isInProgress` is true).
+ * - Missing, incomplete, or zero-bound-undefined deviations return `unavailable`.
+ *
+ * @param {object|null|undefined} evaluation - Output of `evaluateNutrientTarget()`.
+ * @param {object} [options={}]
+ * @param {boolean} [options.isInProgress=false] - Whether intake represents a reversible in-progress day.
+ * @returns {{
+ *   classification: 'in_band'|'favorable'|'adverse_low'|'adverse_high'|'in_progress'|'unavailable'|'unconfigured',
+ *   adverseMagnitudePct: number|null,
+ *   signedDeviationPct: number|null,
+ *   signedDifference: number|null,
+ *   colorOptions: { unavailable: boolean, inProgress: boolean }
+ * }}
+ */
+export function classifyNutrientDeviationForColor(evaluation, options = {}) {
+  const isInProgress = Boolean(options.isInProgress);
+
+  if (!evaluation || typeof evaluation !== 'object' || !evaluation.configured || evaluation.state === 'unconfigured') {
+    return {
+      classification: 'unconfigured',
+      adverseMagnitudePct: null,
+      signedDeviationPct: null,
+      signedDifference: null,
+      colorOptions: { unavailable: true, inProgress: false }
+    };
+  }
+
+  if (evaluation.state === 'unevaluable' || evaluation.actual === null || typeof evaluation.actual !== 'number' || !Number.isFinite(evaluation.actual)) {
+    return {
+      classification: 'unavailable',
+      adverseMagnitudePct: null,
+      signedDeviationPct: null,
+      signedDifference: null,
+      colorOptions: { unavailable: true, inProgress: false }
+    };
+  }
+
+  const actual = evaluation.actual;
+  const mode = evaluation.mode;
+  const hasSignedDiff = typeof evaluation.signedDifference === 'number' && Number.isFinite(evaluation.signedDifference);
+
+  if (mode === TARGET_MODES.RANGE && evaluation.targetRange) {
+    const { min, max } = evaluation.targetRange;
+    if (min !== null && actual < min - CONSTRAINT_ZERO_EPS) {
+      if (min <= 0) {
+        return {
+          classification: 'unavailable',
+          adverseMagnitudePct: null,
+          signedDeviationPct: null,
+          signedDifference: actual - min,
+          colorOptions: { unavailable: true, inProgress: false }
+        };
+      }
+      const signedPct = ((actual - min) / min) * 100;
+      if (isInProgress) {
+        return {
+          classification: 'in_progress',
+          adverseMagnitudePct: 0,
+          signedDeviationPct: signedPct,
+          signedDifference: actual - min,
+          colorOptions: { unavailable: false, inProgress: true }
+        };
+      }
+      return {
+        classification: 'adverse_low',
+        adverseMagnitudePct: Math.abs(signedPct),
+        signedDeviationPct: signedPct,
+        signedDifference: actual - min,
+        colorOptions: { unavailable: false, inProgress: false }
+      };
+    }
+    if (max !== null && actual > max + CONSTRAINT_ZERO_EPS) {
+      if (max <= 0) {
+        return {
+          classification: 'unavailable',
+          adverseMagnitudePct: null,
+          signedDeviationPct: null,
+          signedDifference: actual - max,
+          colorOptions: { unavailable: true, inProgress: false }
+        };
+      }
+      const signedPct = ((actual - max) / max) * 100;
+      return {
+        classification: 'adverse_high',
+        adverseMagnitudePct: Math.abs(signedPct),
+        signedDeviationPct: signedPct,
+        signedDifference: actual - max,
+        colorOptions: { unavailable: false, inProgress: false }
+      };
+    }
+    return {
+      classification: 'in_band',
+      adverseMagnitudePct: 0,
+      signedDeviationPct: 0,
+      signedDifference: 0,
+      colorOptions: { unavailable: false, inProgress: false }
+    };
+  }
+
+  const target = evaluation.target;
+  if (typeof target !== 'number' || !Number.isFinite(target)) {
+    return {
+      classification: 'unavailable',
+      adverseMagnitudePct: null,
+      signedDeviationPct: null,
+      signedDifference: null,
+      colorOptions: { unavailable: true, inProgress: false }
+    };
+  }
+
+  const signedDiff = hasSignedDiff ? evaluation.signedDifference : (actual - target);
+  const signedPct = target > 0 ? ((actual - target) / target) * 100 : null;
+
+  if (mode === TARGET_MODES.MIN) {
+    if (actual < target - CONSTRAINT_ZERO_EPS) {
+      if (signedPct === null) {
+        return {
+          classification: 'unavailable',
+          adverseMagnitudePct: null,
+          signedDeviationPct: null,
+          signedDifference: signedDiff,
+          colorOptions: { unavailable: true, inProgress: false }
+        };
+      }
+      if (isInProgress) {
+        return {
+          classification: 'in_progress',
+          adverseMagnitudePct: 0,
+          signedDeviationPct: signedPct,
+          signedDifference: signedDiff,
+          colorOptions: { unavailable: false, inProgress: true }
+        };
+      }
+      return {
+        classification: 'adverse_low',
+        adverseMagnitudePct: Math.abs(signedPct),
+        signedDeviationPct: signedPct,
+        signedDifference: signedDiff,
+        colorOptions: { unavailable: false, inProgress: false }
+      };
+    }
+    // At or above lower bound with no upper bound: favorable (neutral color, signed value preserved)
+    return {
+      classification: Math.abs(signedDiff) <= CONSTRAINT_ZERO_EPS ? 'in_band' : 'favorable',
+      adverseMagnitudePct: 0,
+      signedDeviationPct: signedPct ?? 0,
+      signedDifference: Math.abs(signedDiff) <= CONSTRAINT_ZERO_EPS ? 0 : signedDiff,
+      colorOptions: { unavailable: false, inProgress: false }
+    };
+  }
+
+  if (mode === TARGET_MODES.MAX) {
+    if (actual > target + CONSTRAINT_ZERO_EPS) {
+      if (signedPct === null) {
+        return {
+          classification: 'unavailable',
+          adverseMagnitudePct: null,
+          signedDeviationPct: null,
+          signedDifference: signedDiff,
+          colorOptions: { unavailable: true, inProgress: false }
+        };
+      }
+      return {
+        classification: 'adverse_high',
+        adverseMagnitudePct: Math.abs(signedPct),
+        signedDeviationPct: signedPct,
+        signedDifference: signedDiff,
+        colorOptions: { unavailable: false, inProgress: false }
+      };
+    }
+    // At or below upper bound with no lower bound: favorable (neutral color, signed value preserved)
+    return {
+      classification: Math.abs(signedDiff) <= CONSTRAINT_ZERO_EPS ? 'in_band' : 'favorable',
+      adverseMagnitudePct: 0,
+      signedDeviationPct: signedPct ?? 0,
+      signedDifference: Math.abs(signedDiff) <= CONSTRAINT_ZERO_EPS ? 0 : signedDiff,
+      colorOptions: { unavailable: false, inProgress: false }
+    };
+  }
+
+  // Exact target
+  if (signedPct === null) {
+    return {
+      classification: 'unavailable',
+      adverseMagnitudePct: null,
+      signedDeviationPct: null,
+      signedDifference: signedDiff,
+      colorOptions: { unavailable: true, inProgress: false }
+    };
+  }
+  if (evaluation.met) {
+    return {
+      classification: 'in_band',
+      adverseMagnitudePct: 0,
+      signedDeviationPct: signedPct,
+      signedDifference: signedDiff,
+      colorOptions: { unavailable: false, inProgress: false }
+    };
+  }
+  if (signedDiff < 0) {
+    if (isInProgress) {
+      return {
+        classification: 'in_progress',
+        adverseMagnitudePct: 0,
+        signedDeviationPct: signedPct,
+        signedDifference: signedDiff,
+        colorOptions: { unavailable: false, inProgress: true }
+      };
+    }
+    return {
+      classification: 'adverse_low',
+      adverseMagnitudePct: Math.abs(signedPct),
+      signedDeviationPct: signedPct,
+      signedDifference: signedDiff,
+      colorOptions: { unavailable: false, inProgress: false }
+    };
+  }
+  return {
+    classification: 'adverse_high',
+    adverseMagnitudePct: Math.abs(signedPct),
+    signedDeviationPct: signedPct,
+    signedDifference: signedDiff,
+    colorOptions: { unavailable: false, inProgress: false }
+  };
+}

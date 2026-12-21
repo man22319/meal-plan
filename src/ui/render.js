@@ -2955,8 +2955,8 @@ export const UI = {
       .map(ev => {
         const meta = NUTRIENT_META[ev.nutrient];
         const fmt = formatNutrientEvaluation(ev);
-        const isUnavailable = ev.state === 'unevaluable' || fmt.signedViolationPct === null;
-        const color = getDeviationColor(fmt.signedViolationPct, { unavailable: isUnavailable });
+        const isUnavailable = ev.state === 'unevaluable' || fmt.adverseMagnitudePct === null;
+        const color = getDeviationColor(fmt.adverseMagnitudePct, fmt.colorOptions || { unavailable: isUnavailable });
         const pctText = isUnavailable ? '—' : formatSignedDeviationPercent(fmt.signedViolationPct, 1);
         const titleAttr = isUnavailable ? ` title="${escAttr(fmt.statusText || 'Unavailable')}"` : '';
         return `

@@ -80,8 +80,8 @@ export function runMultiNutrientF1TestSuite() {
     }
   }
 
-  // 1. F1 configuration values
-  test('1. F1 preset defines validated weights, targets, timeout, and preserves preference 3.8', () => {
+  // 1. F1 configuration values (updated to two-segment band schema without invented opposite bounds)
+  test('1. F1 preset defines band weights, bounds, timeout, and preserves preference 3.8', () => {
     assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.id, 'F1');
     assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.enabledByDefault, false);
     assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.timeoutMs, 3000);
@@ -99,14 +99,17 @@ export function runMultiNutrientF1TestSuite() {
       fiber: 25
     });
     assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.sodium.enabled, true);
-    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.sodium.weight, 0.25);
-    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.sodium.target, 2300);
+    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.sodium.lower, null);
+    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.sodium.upper, 2300);
+    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.sodium.wU, 0.25);
     assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.potassium.enabled, true);
-    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.potassium.weight, 0.25);
-    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.potassium.target, 3400);
+    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.potassium.lower, 3400);
+    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.potassium.upper, null);
+    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.potassium.wL, 0.25);
     assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.fiber.enabled, true);
-    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.fiber.weight, 0.25);
-    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.fiber.target, 25);
+    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.fiber.lower, 25);
+    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.fiber.upper, null);
+    assert.strictEqual(MICRO_OBJECTIVE_PRESET_F1.config.fiber.wL, 0.25);
 
     const real = loadRealDatasetState();
     assert.strictEqual(real.weights.preference, 3.8, 'Production preference weight 3.8 must remain preserved');
@@ -117,9 +120,12 @@ export function runMultiNutrientF1TestSuite() {
     assert.strictEqual(DEFAULT_MICRO_OBJECTIVE_CONFIG.sodium.enabled, false);
     assert.strictEqual(DEFAULT_MICRO_OBJECTIVE_CONFIG.potassium.enabled, false);
     assert.strictEqual(DEFAULT_MICRO_OBJECTIVE_CONFIG.fiber.enabled, false);
-    assert.strictEqual(DEFAULT_MICRO_OBJECTIVE_CONFIG.sodium.weight, 0);
-    assert.strictEqual(DEFAULT_MICRO_OBJECTIVE_CONFIG.potassium.weight, 0);
-    assert.strictEqual(DEFAULT_MICRO_OBJECTIVE_CONFIG.fiber.weight, 0);
+    assert.strictEqual(DEFAULT_MICRO_OBJECTIVE_CONFIG.sodium.wL, 0);
+    assert.strictEqual(DEFAULT_MICRO_OBJECTIVE_CONFIG.sodium.wU, 0);
+    assert.strictEqual(DEFAULT_MICRO_OBJECTIVE_CONFIG.potassium.wL, 0);
+    assert.strictEqual(DEFAULT_MICRO_OBJECTIVE_CONFIG.potassium.wU, 0);
+    assert.strictEqual(DEFAULT_MICRO_OBJECTIVE_CONFIG.fiber.wL, 0);
+    assert.strictEqual(DEFAULT_MICRO_OBJECTIVE_CONFIG.fiber.wU, 0);
 
     assert.strictEqual(hasActiveMicroObjectives(null), false);
     assert.strictEqual(hasActiveMicroObjectives(undefined), false);
@@ -164,9 +170,9 @@ export function runMultiNutrientF1TestSuite() {
   test('4. Each nutrient enforces 3-state isolation (disabled+posW, enabled+0W, enabled+posW) without coupling others', () => {
     const s = loadRealDatasetState();
     const specs = [
-      { key: 'sodium', cons: 'daily_sodium', dev: 'dP_sodium', oppDev: 'dM_sodium', target: 2300, mode: 'max', coeff: 0.25 / 2300 },
-      { key: 'potassium', cons: 'daily_potassium', dev: 'dM_potassium', oppDev: 'dP_potassium', target: 3400, mode: 'min', coeff: 0.25 / 3400 },
-      { key: 'fiber', cons: 'daily_fiber', dev: 'dM_fiber', oppDev: 'dP_fiber', target: 25, mode: 'min', coeff: 0.25 / 25 }
+      { key: 'sodium', cons: 'band_U_sodium', dev: 'band_e1_sodium', oppDev: 'band_s1_sodium', target: 2300, mode: 'max', coeff: 0.25 },
+      { key: 'potassium', cons: 'band_L_potassium', dev: 'band_s1_potassium', oppDev: 'band_e1_potassium', target: 3400, mode: 'min', coeff: 0.25 },
+      { key: 'fiber', cons: 'band_L_fiber', dev: 'band_s1_fiber', oppDev: 'band_e1_fiber', target: 25, mode: 'min', coeff: 0.25 }
     ];
 
     const baseBuilt = buildDietMilpModel(s, { relaxIntegrality: true });
@@ -246,8 +252,8 @@ export function runMultiNutrientF1TestSuite() {
     }
   });
 
-  // 5. Correct one-sided penalty behavior
-  test('5. One-sided penalties apply only to sodium excess and potassium/fiber shortfall', () => {
+  // 5. Correct one-sided two-segment band penalty behavior
+  test('5. One-sided band penalties apply only to sodium excess and potassium/fiber shortfall', () => {
     const toyState = {
       targets: { calories: 200, protein: 20, carbs: 20, fat: 5 },
       targetModes: { ...DEFAULT_TARGET_MODES },
@@ -264,30 +270,32 @@ export function runMultiNutrientF1TestSuite() {
       eatenItems: {}
     };
     const cfg = {
-      sodium: { enabled: true, weight: 0.25, target: 500 },
-      potassium: { enabled: true, weight: 0.25, target: 1000 },
-      fiber: { enabled: true, weight: 0.25, target: 10 }
+      rho: 0,
+      k: 3.0,
+      sodium: { enabled: true, lower: null, upper: 500, dU: 50, wU: 0.25 },
+      potassium: { enabled: true, lower: 1000, upper: null, dL: 100, wL: 0.25 },
+      fiber: { enabled: true, lower: 10, upper: null, dL: 1, wL: 0.25 }
     };
     const builtGood = buildDietMilpModel(toyState, { microObjectives: cfg });
-    assert.strictEqual(builtGood.model.variables.dM_sodium, undefined, 'No under-sodium penalty variable');
-    assert.strictEqual(builtGood.model.variables.dP_potassium, undefined, 'No over-potassium penalty variable');
-    assert.strictEqual(builtGood.model.variables.dP_fiber, undefined, 'No over-fiber penalty variable');
-    const outGood = solveModel(toyState, { microObjectives: cfg });
+    assert.strictEqual(builtGood.model.variables.band_s1_sodium, undefined, 'No under-sodium penalty variable');
+    assert.strictEqual(builtGood.model.variables.band_e1_potassium, undefined, 'No over-potassium penalty variable');
+    assert.strictEqual(builtGood.model.variables.band_e1_fiber, undefined, 'No over-fiber penalty variable');
+    const outGood = solveModel(toyState, { microObjectives: cfg, twoStage: false });
     const bdGood = computeObjectiveBreakdown(builtGood, outGood.raw);
     assert.strictEqual(bdGood.sodium, 0);
     assert.strictEqual(bdGood.potassium, 0);
     assert.strictEqual(bdGood.fiber, 0);
 
-    // Violate all 3: Na 700 > 500 (+200), K 600 < 1000 (-400), Fib 4 < 10 (-6)
+    // Violate all 3: Na 700 > 500 (+200 = 4*dU -> 1 + 3*3 = 10), K 600 < 1000 (-400 = 4*dL -> 10), Fib 4 < 10 (-6 = 6*dL -> 1 + 3*5 = 16)
     toyState.ingredients[0].sodium = 700;
     toyState.ingredients[0].potassium = 600;
     toyState.ingredients[0].fiber = 4;
     const builtBad = buildDietMilpModel(toyState, { microObjectives: cfg });
-    const outBad = solveModel(toyState, { microObjectives: cfg });
+    const outBad = solveModel(toyState, { microObjectives: cfg, twoStage: false });
     const bdBad = computeObjectiveBreakdown(builtBad, outBad.raw);
-    assert.ok(Math.abs(bdBad.sodium - (0.25 * 200 / 500)) < 1e-8, `Expected Na penalty 0.1, got ${bdBad.sodium}`);
-    assert.ok(Math.abs(bdBad.potassium - (0.25 * 400 / 1000)) < 1e-8, `Expected K penalty 0.1, got ${bdBad.potassium}`);
-    assert.ok(Math.abs(bdBad.fiber - (0.25 * 6 / 10)) < 1e-8, `Expected Fib penalty 0.15, got ${bdBad.fiber}`);
+    assert.ok(Math.abs(bdBad.sodium - (0.25 * (1 + 3 * 3))) < 1e-8, `Expected Na penalty 2.5, got ${bdBad.sodium}`);
+    assert.ok(Math.abs(bdBad.potassium - (0.25 * (1 + 3 * 3))) < 1e-8, `Expected K penalty 2.5, got ${bdBad.potassium}`);
+    assert.ok(Math.abs(bdBad.fiber - (0.25 * (1 + 3 * 5))) < 1e-8, `Expected Fib penalty 4.0, got ${bdBad.fiber}`);
   });
 
   // 6. Objective component summation
@@ -295,7 +303,7 @@ export function runMultiNutrientF1TestSuite() {
     const s = loadRealDatasetState();
     for (const mo of [null, { sodium: { enabled: true, weight: 0.25, target: 2300 } }, MICRO_OBJECTIVE_PRESET_F1.config]) {
       const built = buildDietMilpModel(s, { microObjectives: mo, relaxIntegrality: true });
-      const out = solveModel(s, { microObjectives: mo, relaxIntegrality: true });
+      const out = solveModel(s, { microObjectives: mo, relaxIntegrality: true, twoStage: false });
       assert.ok(out.feasible);
       const bd = computeObjectiveBreakdown(built, out.raw);
       assert.ok(
@@ -358,7 +366,7 @@ export function runMultiNutrientF1TestSuite() {
     assert.strictEqual(base1s.isOptimal, false, 'Timed-out incumbent must never be reported as optimal');
 
     // Explicit timeout override takes precedence over F1 default
-    const f1Short = solveModel(s, { microObjectives: MICRO_OBJECTIVE_PRESET_F1.config, timeout: 1000 });
+    const f1Short = solveModel(s, { microObjectives: MICRO_OBJECTIVE_PRESET_F1.config, twoStage: false, timeout: 1000 });
     assert.ok(f1Short.feasible);
     assert.strictEqual(f1Short.hasFeasibleIncumbent, true);
     assert.strictEqual(f1Short.isProvenInfeasible, false);
@@ -368,7 +376,7 @@ export function runMultiNutrientF1TestSuite() {
     assert.strictEqual(f1Short.isOptimal, false);
 
     // Default F1 uses 3000 ms timeout, satisfies integrality, and improves micros substantially vs baseline
-    const f1Default = solveModel(s, { microObjectives: MICRO_OBJECTIVE_PRESET_F1.config });
+    const f1Default = solveModel(s, { microObjectives: MICRO_OBJECTIVE_PRESET_F1.config, twoStage: false });
     assert.ok(f1Default.feasible);
     assert.strictEqual(f1Default.hasFeasibleIncumbent, true);
     assert.strictEqual(f1Default.isProvenInfeasible, false);

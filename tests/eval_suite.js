@@ -54,6 +54,7 @@ import { runNutrientTargetsTestSuite } from './nutrient_targets.test.js';
 import { runSeverityTestSuite } from './severity.test.js';
 import { runDeviationColorTestSuite } from './deviation_color.test.js';
 import { runMultiNutrientF1TestSuite } from './multi_nutrient_f1.test.js';
+import { runNutrientBandsTestSuite } from './nutrient_bands.test.js';
 
 runSolverTestSuite();
 runCustomFoodsTestSuite();
@@ -76,6 +77,7 @@ runNutrientTargetsTestSuite();
 runSeverityTestSuite();
 runDeviationColorTestSuite();
 runMultiNutrientF1TestSuite();
+runNutrientBandsTestSuite();
 
 // Base nutritional target
 export const DAILY_TARGET = {

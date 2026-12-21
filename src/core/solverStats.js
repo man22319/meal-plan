@@ -589,20 +589,30 @@ export function collectSolveTelemetry({
     const microDevs = {};
     microParticipants.forEach(p => {
       const ev = devs[p.nutrient];
+      const s1 = typeof raw?.[`band_s1_${p.nutrient}`] === 'number' ? raw[`band_s1_${p.nutrient}`] : 0;
+      const s2 = typeof raw?.[`band_s2_${p.nutrient}`] === 'number' ? raw[`band_s2_${p.nutrient}`] : 0;
+      const e1 = typeof raw?.[`band_e1_${p.nutrient}`] === 'number' ? raw[`band_e1_${p.nutrient}`] : 0;
+      const e2 = typeof raw?.[`band_e2_${p.nutrient}`] === 'number' ? raw[`band_e2_${p.nutrient}`] : 0;
+      const bandShortfall = p.hasLower ? ((s1 + s2) * p.dL) : null;
+      const bandExcess = p.hasUpper ? ((e1 + e2) * p.dU) : null;
       microDevs[p.nutrient] = {
         mode: p.mode,
-        target: p.target,
-        remainingTarget: p.remainingTarget,
+        lower: p.lower ?? null,
+        upper: p.upper ?? null,
+        remainingLower: p.remainingLower ?? null,
+        remainingUpper: p.remainingUpper ?? null,
+        target: p.hasLower && !p.hasUpper ? p.lower : (p.hasUpper && !p.hasLower ? p.upper : (p.lower === p.upper ? p.lower : null)),
+        remainingTarget: p.hasLower && !p.hasUpper ? p.remainingLower : (p.hasUpper && !p.hasLower ? p.remainingUpper : (p.remainingLower === p.remainingUpper ? p.remainingLower : null)),
         actual: ev?.actual ?? null,
         signedDifference: ev?.signedDifference ?? null,
         deviation: ev?.absolute ?? null,
         deviationType: ev?.deviationType ?? null,
-        shortfall: typeof raw?.[`micro_short_${p.nutrient}`] === 'number'
-          ? raw[`micro_short_${p.nutrient}`]
-          : (ev?.deviationType === 'shortfall' ? ev.absolute : null),
-        excess: typeof raw?.[`micro_excess_${p.nutrient}`] === 'number'
-          ? raw[`micro_excess_${p.nutrient}`]
-          : (ev?.deviationType === 'excess' ? ev.absolute : null),
+        shortfall: p.hasLower ? bandShortfall : (ev?.deviationType === 'shortfall' ? ev.absolute : null),
+        excess: p.hasUpper ? bandExcess : (ev?.deviationType === 'excess' ? ev.absolute : null),
+        s1: p.hasLower ? s1 : null,
+        s2: p.hasLower ? s2 : null,
+        e1: p.hasUpper ? e1 : null,
+        e2: p.hasUpper ? e2 : null,
         percentage: ev?.percentage ?? null,
         met: ev?.met ?? null,
         status: ev?.status ?? null

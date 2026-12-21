@@ -495,24 +495,37 @@ function computeCombinedDeviationsAndApprox(combinedTotals, targets, targetModes
 }
 
 export const DEFAULT_MICRO_OBJECTIVE_CONFIG = Object.freeze({
-  sodium: Object.freeze({ enabled: false, weight: 0 }),
-  potassium: Object.freeze({ enabled: false, weight: 0 }),
-  fiber: Object.freeze({ enabled: false, weight: 0 })
+  sodium: Object.freeze({ enabled: false, lower: null, upper: null, wL: 0, wU: 0 }),
+  potassium: Object.freeze({ enabled: false, lower: null, upper: null, wL: 0, wU: 0 }),
+  fiber: Object.freeze({ enabled: false, lower: null, upper: null, wL: 0, wU: 0 })
 });
 
 /**
- * Validated opt-in F1 multi-nutrient optimization preset.
+ * Default parameters for two-segment piecewise-linear nutrient bands.
+ * These are configurable product preferences — NOT clinical safety limits
+ * and NOT population standard deviations.
+ */
+export const DEFAULT_BAND_PARAMS = Object.freeze({
+  k: 3.0,                 // Second-segment slope multiplier (must satisfy k > 1)
+  rho: 0.5,               // Weight on worst normalized violation z (>= 0)
+  defaultScaleRatio: 0.1  // Fallback deviation scale as fraction of bound when dL/dU omitted
+});
+
+/**
+ * Validated opt-in F1 multi-nutrient band preset.
  * Disabled by default; pass `MICRO_OBJECTIVE_PRESET_F1.config` explicitly as
- * `microObjectives` to `solveModel()` / `buildDietMilpModel()` / `Optimization.solve()`.
+ * `nutrientBands` or `microObjectives` to `solveModel()` / `buildDietMilpModel()` / `Optimization.solve()`.
  *
- * Uses one-sided target-normalized penalties:
- *   - sodium:    max 2,300 mg (penalizes excess only)
- *   - potassium: min 3,400 mg (penalizes shortfall only)
- *   - fiber:     min 25 g     (penalizes shortfall only)
+ * Uses two-segment piecewise-linear band penalties with zero directional reward
+ * inside configured bounds. Missing opposite bounds are intentionally omitted
+ * (not invented) — all values are configurable product preferences, not clinical limits:
+ *   - sodium:    upper 2,300 mg (lower intentionally omitted)
+ *   - potassium: lower 3,400 mg (upper intentionally omitted)
+ *   - fiber:     lower 25 g     (upper intentionally omitted)
  */
 export const MICRO_OBJECTIVE_PRESET_F1 = Object.freeze({
   id: 'F1',
-  name: 'Multi-Nutrient Balanced (F1)',
+  name: 'Multi-Nutrient Band (F1)',
   enabledByDefault: false,
   timeoutMs: PRECISION.F1_SOLVER_TIMEOUT_MS,
   targets: Object.freeze({
@@ -525,24 +538,58 @@ export const MICRO_OBJECTIVE_PRESET_F1 = Object.freeze({
     potassium: 0.25,
     fiber: 0.25
   }),
+  rho: 0.25,
+  k: 3.0,
   config: Object.freeze({
-    sodium: Object.freeze({ enabled: true, weight: 0.25, target: 2300 }),
-    potassium: Object.freeze({ enabled: true, weight: 0.25, target: 3400 }),
-    fiber: Object.freeze({ enabled: true, weight: 0.25, target: 25 })
+    rho: 0.25,
+    k: 3.0,
+    sodium: Object.freeze({ enabled: true, lower: null, upper: 2300, dU: 230, wL: 0, wU: 0.25, k: 3.0 }),
+    potassium: Object.freeze({ enabled: true, lower: 3400, upper: null, dL: 340, wL: 0.25, wU: 0, k: 3.0 }),
+    fiber: Object.freeze({ enabled: true, lower: 25, upper: null, dL: 2.5, wL: 0.25, wU: 0, k: 3.0 })
   })
 });
 
+const BAND_META_KEYS = new Set(['rho', 'k', 'twoStage', 'stage1Tolerance', 'stage1AbsTolerance']);
+
+function isFiniteNonNeg(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
+function isFinitePos(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0;
+}
+
+function parseOptionalBound(v) {
+  if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+  const num = Number(v);
+  if (!Number.isFinite(num) || num < 0) return NaN;
+  return num;
+}
+
+function resolveDefaultScale(bound) {
+  if (typeof bound === 'number' && Number.isFinite(bound) && bound > 0) {
+    return bound * DEFAULT_BAND_PARAMS.defaultScaleRatio;
+  }
+  return 1.0;
+}
+
 export function hasActiveMicroObjectives(rawConfig) {
   if (!rawConfig || typeof rawConfig !== 'object') return false;
-  return ADDITIONAL_NUTRIENTS.some(k => {
-    const entry = rawConfig[k];
-    return Boolean(
-      entry &&
-      entry.enabled === true &&
-      typeof entry.weight === 'number' &&
-      Number.isFinite(entry.weight) &&
-      entry.weight > 0
+  return Object.entries(rawConfig).some(([k, entry]) => {
+    if (BAND_META_KEYS.has(k) || !entry || typeof entry !== 'object') return false;
+    if (entry.enabled === false) return false;
+    const hasExplicitBound = (
+      (entry.lower !== undefined && entry.lower !== null && entry.lower !== '') ||
+      (entry.min !== undefined && entry.min !== null && entry.min !== '') ||
+      (entry.upper !== undefined && entry.upper !== null && entry.upper !== '') ||
+      (entry.max !== undefined && entry.max !== null && entry.max !== '') ||
+      (entry.target !== undefined && entry.target !== null && entry.target !== '')
     );
+    if (!hasExplicitBound) return false;
+    const wL = entry.wL ?? entry.weight ?? 0;
+    const wU = entry.wU ?? entry.weight ?? 0;
+    const hasWeight = (isFinitePos(wL) || isFinitePos(wU));
+    return entry.enabled === true && hasWeight;
   });
 }
 
@@ -554,7 +601,8 @@ export function resolveMicroObjectiveTimeout(rawConfig, fallbackTimeout = PRECIS
 
 /**
  * Decomposes a solved MILP/LP objective value into individual additive components.
- * The sum of components matches `raw.result` up to floating-point precision.
+ * In single-stage mode, `total` matches `raw.result` up to floating-point precision.
+ * In two-stage mode, `stage1Total` matches Stage 1 objective and `stage2Total` matches Stage 2.
  */
 export function computeObjectiveBreakdown(built, raw) {
   const comps = {
@@ -567,6 +615,8 @@ export function computeObjectiveBreakdown(built, raw) {
     sodium: 0,
     potassium: 0,
     fiber: 0,
+    otherMicro: 0,
+    worstViolation: 0,
     preference: 0,
     simplicity: 0,
     quantity: 0,
@@ -574,17 +624,29 @@ export function computeObjectiveBreakdown(built, raw) {
     other: 0,
     macroTotal: 0,
     microTotal: 0,
+    stage1Total: 0,
+    stage2Total: 0,
     total: 0
   };
   if (!built?.model?.variables || !raw || typeof raw !== 'object') return comps;
 
+  const useStageCosts = Boolean(built.stage1Costs || built.stage2Costs);
   let total = 0;
   for (const [vName, vObj] of Object.entries(built.model.variables)) {
     const val = typeof raw[vName] === 'number' ? raw[vName] : 0;
-    const cost = typeof vObj?.cost === 'number' ? vObj.cost : 0;
-    if (val === 0 || cost === 0) continue;
+    if (val === 0) continue;
+
+    const cost = useStageCosts
+      ? ((built.stage1Costs?.[vName] || 0) + (built.stage2Costs?.[vName] || 0))
+      : (typeof vObj?.cost === 'number' ? vObj.cost : 0);
+    if (cost === 0) continue;
     const contrib = val * cost;
     total += contrib;
+
+    if (useStageCosts) {
+      if (built.stage1Costs?.[vName]) comps.stage1Total += val * built.stage1Costs[vName];
+      if (built.stage2Costs?.[vName]) comps.stage2Total += val * built.stage2Costs[vName];
+    }
 
     if (vName === 'dP_calories' || vName === 'dM_calories') comps.calories += contrib;
     else if (vName === 'dP_protein' || vName === 'dM_protein') comps.protein += contrib;
@@ -592,10 +654,11 @@ export function computeObjectiveBreakdown(built, raw) {
     else if (vName === 'dP_fat' || vName === 'dM_fat') comps.fat += contrib;
     else if (vName === 'e_macroKcal') comps.macroReconciliation += contrib;
     else if (vName.startsWith('mdP_') || vName.startsWith('mdM_')) comps.mealAllocation += contrib;
-    else if (vName === 'dP_sodium' || vName === 'micro_excess_sodium' || vName === 'micro_short_sodium') comps.sodium += contrib;
-    else if (vName === 'dM_potassium' || vName === 'micro_short_potassium' || vName === 'micro_excess_potassium') comps.potassium += contrib;
-    else if (vName === 'dM_fiber' || vName === 'micro_short_fiber' || vName === 'micro_excess_fiber') comps.fiber += contrib;
-    else if (vName.startsWith('micro_short_') || vName.startsWith('micro_excess_')) comps.microTotal += contrib;
+    else if (vName === 'band_z') comps.worstViolation += contrib;
+    else if (/^band_(s1|s2|e1|e2)_sodium$/.test(vName)) comps.sodium += contrib;
+    else if (/^band_(s1|s2|e1|e2)_potassium$/.test(vName)) comps.potassium += contrib;
+    else if (/^band_(s1|s2|e1|e2)_fiber$/.test(vName)) comps.fiber += contrib;
+    else if (/^band_(s1|s2|e1|e2)_/.test(vName)) comps.otherMicro += contrib;
     else if (vName.startsWith('z_')) comps.simplicity += contrib;
     else if (vName.startsWith('excess_')) comps.boundaryExcess += contrib;
     else if (vName.startsWith('x_')) {
@@ -608,142 +671,324 @@ export function computeObjectiveBreakdown(built, raw) {
   }
 
   comps.macroTotal = comps.calories + comps.protein + comps.carbs + comps.fat;
-  comps.microTotal = comps.microTotal + comps.sodium + comps.potassium + comps.fiber;
+  comps.microTotal = comps.sodium + comps.potassium + comps.fiber + comps.otherMicro + comps.worstViolation;
   comps.total = total;
+  if (!useStageCosts) {
+    comps.stage1Total = comps.macroTotal + comps.macroReconciliation + comps.microTotal;
+    comps.stage2Total = comps.mealAllocation + comps.preference + comps.simplicity + comps.quantity + comps.boundaryExcess + comps.other;
+  }
   return comps;
 }
 
-function resolveActiveMicroObjectives(rawConfig, targets, targetModes, customFoodPlanningTotals) {
-  if (!rawConfig || typeof rawConfig !== 'object') return [];
-  const active = [];
-  ADDITIONAL_NUTRIENTS.forEach(k => {
-    const entry = rawConfig[k];
-    if (!entry || entry.enabled !== true) return;
-    const weight = (typeof entry.weight === 'number' && Number.isFinite(entry.weight) && entry.weight > 0)
-      ? entry.weight
-      : 0;
-    if (weight <= 0) return;
+/**
+ * Resolves unified two-segment piecewise-linear nutrient bands from explicit
+ * `nutrientBands` / `microObjectives` config and/or opt-in
+ * `state.micronutrientOptimization` targets.
+ *
+ * Guarantees:
+ * - Zero stacking: each nutrient appears at most once (explicit band config overrides targets-derived band).
+ * - Zero invented bounds: omitting `lower` or `upper` omits that side's constraints and variables entirely.
+ * - Zero silent zero-imputation: missing ingredient nutrient values stay `null` and are tracked
+ *   in `excludedIngredientIndices` / `missingDataByNutrient` / `notices`.
+ * - Measured `0` remains strictly distinguished from missing data.
+ */
+function resolveNutrientBands({
+  explicitConfig = null,
+  legacyOptConfig = null,
+  targets = {},
+  targetModes = {},
+  customFoodPlanningTotals = {},
+  rawIngredients = []
+} = {}) {
+  const hasExplicit = Boolean(explicitConfig && typeof explicitConfig === 'object');
+  const hasLegacyOpt = Boolean(legacyOptConfig && legacyOptConfig.enabled === true);
 
-    const rawTarget = entry.target !== undefined ? entry.target : targets?.[k];
-    const cfg = normalizeTargetConfig(k, rawTarget, targetModes);
-    if (!cfg.configured || !cfg.valid || typeof cfg.value !== 'number' || !Number.isFinite(cfg.value)) return;
-    if (cfg.mode !== TARGET_MODES.MAX && cfg.mode !== TARGET_MODES.MIN) return;
-
-    const cfUnknown = Boolean(customFoodPlanningTotals?.[`${k}Unknown`]);
-    const cfConsumed = (!cfUnknown && typeof customFoodPlanningTotals?.[k] === 'number' && Number.isFinite(customFoodPlanningTotals[k]))
-      ? customFoodPlanningTotals[k]
-      : 0;
-    const constraintTarget = cfUnknown ? cfg.value : (cfg.value - cfConsumed);
-    const coeff = cfg.value > 0 ? (weight / cfg.value) : 1.0;
-
-    active.push({
-      nutrient: k,
-      mode: cfg.mode,
-      weight,
-      target: cfg.value,
-      consumedByCustomFoods: cfUnknown ? null : cfConsumed,
-      customFoodUnknown: cfUnknown,
-      constraintTarget,
-      constraintName: `daily_${k}`,
-      devVarName: cfg.mode === TARGET_MODES.MAX ? `dP_${k}` : `dM_${k}`,
-      coeff
-    });
-  });
-  return active;
-}
-
-function resolveMicronutrientOptimization(rawConfig, targets, targetModes, customFoodPlanningTotals, rawIngredients) {
   const defaultWeight = DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight;
-  const weight = (rawConfig && typeof rawConfig.weight === 'number' && Number.isFinite(rawConfig.weight) && rawConfig.weight >= 0)
-    ? rawConfig.weight
+  const legacyWeight = (legacyOptConfig && isFiniteNonNeg(legacyOptConfig.weight))
+    ? legacyOptConfig.weight
     : defaultWeight;
 
-  if (!rawConfig || rawConfig.enabled !== true) {
+  if (!hasExplicit && !hasLegacyOpt) {
     return {
       enabled: false,
-      weight,
+      weight: legacyWeight,
+      rho: 0,
+      k: DEFAULT_BAND_PARAMS.k,
       participants: [],
       notices: [],
-      valuesByNutrient: {}
+      valuesByNutrient: {},
+      missingDataByNutrient: {},
+      excludedIngredientIndices: new Set(),
+      hasWorstViolation: false
     };
   }
 
-  const candidateKeys = [...ADDITIONAL_NUTRIENTS];
-  if (targets && typeof targets === 'object') {
-    Object.keys(targets).forEach(k => {
-      if (!PRIMARY_MACROS.includes(k) && !candidateKeys.includes(k)) {
-        const hasMode = targetModes && typeof targetModes === 'object' &&
-          (targetModes[k] === TARGET_MODES.MIN || targetModes[k] === TARGET_MODES.MAX || targetModes[k] === TARGET_MODES.EXACT);
-        const objMode = targets[k] && typeof targets[k] === 'object' && !Array.isArray(targets[k]) &&
-          (targets[k].mode === TARGET_MODES.MIN || targets[k].mode === TARGET_MODES.MAX || targets[k].mode === TARGET_MODES.EXACT);
-        if (hasMode || objMode) {
-          candidateKeys.push(k);
+  const globalRho = (hasExplicit && isFiniteNonNeg(explicitConfig.rho))
+    ? explicitConfig.rho
+    : (hasLegacyOpt && isFiniteNonNeg(legacyOptConfig.rho) ? legacyOptConfig.rho : DEFAULT_BAND_PARAMS.rho);
+  const globalK = (hasExplicit && typeof explicitConfig.k === 'number' && Number.isFinite(explicitConfig.k) && explicitConfig.k > 1)
+    ? explicitConfig.k
+    : (hasLegacyOpt && typeof legacyOptConfig.k === 'number' && Number.isFinite(legacyOptConfig.k) && legacyOptConfig.k > 1
+      ? legacyOptConfig.k
+      : DEFAULT_BAND_PARAMS.k);
+
+  // Merge nutrient specs per key WITHOUT stacking (explicit overrides targets-derived)
+  const specMap = new Map();
+
+  if (hasLegacyOpt) {
+    const candidateKeys = [...ADDITIONAL_NUTRIENTS];
+    if (targets && typeof targets === 'object') {
+      Object.keys(targets).forEach(key => {
+        if (!PRIMARY_MACROS.includes(key) && !candidateKeys.includes(key)) {
+          const hasMode = targetModes && typeof targetModes === 'object' &&
+            (targetModes[key] === TARGET_MODES.MIN || targetModes[key] === TARGET_MODES.MAX || targetModes[key] === TARGET_MODES.EXACT || targetModes[key] === TARGET_MODES.RANGE);
+          const objMode = targets[key] && typeof targets[key] === 'object' && !Array.isArray(targets[key]) &&
+            (targets[key].mode || targets[key].type || targets[key].min !== undefined || targets[key].max !== undefined || targets[key].lower !== undefined || targets[key].upper !== undefined);
+          if (hasMode || objMode) {
+            candidateKeys.push(key);
+          }
+        }
+      });
+    }
+
+    candidateKeys.forEach(key => {
+      const rawTarget = targets?.[key];
+      const cfg = normalizeTargetConfig(key, rawTarget, targetModes);
+      if (!cfg.configured || !cfg.valid) return;
+      const rawExplicitMode = (rawTarget && typeof rawTarget === 'object' && !Array.isArray(rawTarget) && (rawTarget.mode || rawTarget.type))
+        ? (rawTarget.mode || rawTarget.type)
+        : targetModes?.[key];
+      const mode = (!(key in DEFAULT_MODE_KNOWN) && (rawExplicitMode === TARGET_MODES.MIN || rawExplicitMode === TARGET_MODES.MAX || rawExplicitMode === TARGET_MODES.EXACT || rawExplicitMode === TARGET_MODES.RANGE))
+        ? rawExplicitMode
+        : cfg.mode;
+
+      let lower = null;
+      let upper = null;
+      if (mode === TARGET_MODES.RANGE) {
+        lower = cfg.min;
+        upper = cfg.max;
+      } else if (mode === TARGET_MODES.MIN) {
+        if (!isFiniteNonNeg(cfg.value)) return;
+        lower = cfg.value;
+      } else if (mode === TARGET_MODES.MAX) {
+        if (!isFiniteNonNeg(cfg.value)) return;
+        upper = cfg.value;
+      } else if (mode === TARGET_MODES.EXACT) {
+        if (!isFiniteNonNeg(cfg.value)) return;
+        lower = cfg.value;
+        upper = cfg.value;
+      } else {
+        return;
+      }
+
+      if (lower === null && upper === null) return;
+      specMap.set(key, {
+        source: 'targets',
+        lower,
+        upper,
+        wL: lower !== null ? legacyWeight : 0,
+        wU: upper !== null ? legacyWeight : 0,
+        dL: null,
+        dU: null,
+        k: globalK
+      });
+    });
+  }
+
+  if (hasExplicit) {
+    Object.entries(explicitConfig).forEach(([key, entry]) => {
+      if (BAND_META_KEYS.has(key)) return;
+      if (!entry || typeof entry !== 'object') return;
+      if (entry.enabled === false) {
+        specMap.delete(key);
+        return;
+      }
+
+      // Accept explicit band fields (`lower`/`min`, `upper`/`max`) OR legacy `target`
+      let lower = null;
+      let upper = null;
+      const hasBandLower = entry.lower !== undefined || entry.min !== undefined;
+      const hasBandUpper = entry.upper !== undefined || entry.max !== undefined;
+
+      if (hasBandLower || hasBandUpper) {
+        const parsedL = parseOptionalBound(entry.lower !== undefined ? entry.lower : entry.min);
+        const parsedU = parseOptionalBound(entry.upper !== undefined ? entry.upper : entry.max);
+        if (Number.isNaN(parsedL) || Number.isNaN(parsedU)) {
+          throw new Error(`Invalid band bounds for nutrient "${key}": bounds must be non-negative numbers or omitted.`);
+        }
+        lower = parsedL;
+        upper = parsedU;
+      } else if (entry.target !== undefined) {
+        const cfg = normalizeTargetConfig(key, entry.target, targetModes);
+        if (!cfg.configured || !cfg.valid) return;
+        if (cfg.mode === TARGET_MODES.RANGE) {
+          lower = cfg.min;
+          upper = cfg.max;
+        } else if (cfg.mode === TARGET_MODES.MIN) {
+          lower = cfg.value;
+        } else if (cfg.mode === TARGET_MODES.MAX) {
+          upper = cfg.value;
+        } else if (cfg.mode === TARGET_MODES.EXACT) {
+          lower = cfg.value;
+          upper = cfg.value;
+        }
+      } else if (targets?.[key] !== undefined && entry.enabled === true) {
+        const cfg = normalizeTargetConfig(key, targets[key], targetModes);
+        if (!cfg.configured || !cfg.valid) return;
+        if (cfg.mode === TARGET_MODES.RANGE) {
+          lower = cfg.min;
+          upper = cfg.max;
+        } else if (cfg.mode === TARGET_MODES.MIN) {
+          lower = cfg.value;
+        } else if (cfg.mode === TARGET_MODES.MAX) {
+          upper = cfg.value;
+        } else if (cfg.mode === TARGET_MODES.EXACT) {
+          lower = cfg.value;
+          upper = cfg.value;
         }
       }
+
+      if (lower !== null && upper !== null && lower > upper) {
+        throw new Error(`Invalid band for nutrient "${key}": lower (${lower}) cannot exceed upper (${upper}).`);
+      }
+      if (lower === null && upper === null) {
+        specMap.delete(key);
+        return;
+      }
+
+      const baseWeight = isFiniteNonNeg(entry.weight) ? entry.weight : null;
+      const wL = lower !== null
+        ? (isFiniteNonNeg(entry.wL) ? entry.wL : (baseWeight !== null ? baseWeight : 0))
+        : 0;
+      const wU = upper !== null
+        ? (isFiniteNonNeg(entry.wU) ? entry.wU : (baseWeight !== null ? baseWeight : 0))
+        : 0;
+
+      if (wL <= 0 && wU <= 0) {
+        specMap.delete(key);
+        return;
+      }
+
+      if (entry.dL !== undefined && entry.dL !== null && !isFinitePos(entry.dL)) {
+        throw new Error(`Invalid dL for nutrient "${key}": must be a positive finite number.`);
+      }
+      if (entry.dU !== undefined && entry.dU !== null && !isFinitePos(entry.dU)) {
+        throw new Error(`Invalid dU for nutrient "${key}": must be a positive finite number.`);
+      }
+      if (entry.k !== undefined && entry.k !== null && !(typeof entry.k === 'number' && Number.isFinite(entry.k) && entry.k > 1)) {
+        throw new Error(`Invalid slope multiplier k for nutrient "${key}": must satisfy k > 1.`);
+      }
+
+      const kVal = (typeof entry.k === 'number' && Number.isFinite(entry.k) && entry.k > 1)
+        ? entry.k
+        : globalK;
+
+      specMap.set(key, {
+        source: 'explicit',
+        lower,
+        upper,
+        wL,
+        wU,
+        dL: isFinitePos(entry.dL) ? entry.dL : null,
+        dU: isFinitePos(entry.dU) ? entry.dU : null,
+        k: kVal
+      });
     });
   }
 
   const participants = [];
   const notices = [];
   const valuesByNutrient = {};
+  const missingDataByNutrient = {};
+  const excludedIngredientIndices = new Set();
 
-  candidateKeys.forEach(k => {
-    const rawTarget = targets?.[k];
-    const cfg = normalizeTargetConfig(k, rawTarget, targetModes);
-    if (!cfg.configured || !cfg.valid) return;
-    const rawExplicitMode = (rawTarget && typeof rawTarget === 'object' && !Array.isArray(rawTarget) && (rawTarget.mode || rawTarget.type))
-      ? (rawTarget.mode || rawTarget.type)
-      : targetModes?.[k];
-    const mode = (!(k in DEFAULT_MODE_KNOWN) && (rawExplicitMode === TARGET_MODES.MIN || rawExplicitMode === TARGET_MODES.MAX || rawExplicitMode === TARGET_MODES.EXACT))
-      ? rawExplicitMode
-      : cfg.mode;
-    if (mode !== TARGET_MODES.MIN && mode !== TARGET_MODES.MAX && mode !== TARGET_MODES.EXACT) return;
-    if (typeof cfg.value !== 'number' || !Number.isFinite(cfg.value) || cfg.value <= 0) return;
+  specMap.forEach((spec, key) => {
+    const hasLower = spec.lower !== null && (spec.wL > 0 || globalRho > 0);
+    const hasUpper = spec.upper !== null && (spec.wU > 0 || globalRho > 0);
+    if (!hasLower && !hasUpper) return;
 
-    const cfUnknown = Boolean(customFoodPlanningTotals?.[`${k}Unknown`]);
-    const cfConsumed = (!cfUnknown && typeof customFoodPlanningTotals?.[k] === 'number' && Number.isFinite(customFoodPlanningTotals[k]))
-      ? customFoodPlanningTotals[k]
+    const dL = hasLower ? (spec.dL ?? resolveDefaultScale(spec.lower)) : null;
+    const dU = hasUpper ? (spec.dU ?? resolveDefaultScale(spec.upper)) : null;
+
+    const cfUnknown = Boolean(customFoodPlanningTotals?.[`${key}Unknown`]);
+    const cfConsumed = (!cfUnknown && typeof customFoodPlanningTotals?.[key] === 'number' && Number.isFinite(customFoodPlanningTotals[key]))
+      ? customFoodPlanningTotals[key]
       : 0;
-    const remainingTarget = cfUnknown ? cfg.value : (cfg.value - cfConsumed);
-    const coeff = weight / cfg.value;
+    const remainingLower = hasLower ? (cfUnknown ? spec.lower : (spec.lower - cfConsumed)) : null;
+    const remainingUpper = hasUpper ? (cfUnknown ? spec.upper : (spec.upper - cfConsumed)) : null;
 
-    let missingCount = 0;
-    const values = rawIngredients.map(rawIng => {
-      const pv = getPlanningValue(k, rawIng);
+    const missingIds = [];
+    const values = rawIngredients.map((rawIng, idx) => {
+      const pv = getPlanningValue(key, rawIng);
       if (pv !== null && Number.isFinite(pv) && pv >= 0) return pv;
-      const parsed = parseOptionalNutrient(rawIng?.[k]);
+      const parsed = parseOptionalNutrient(rawIng?.[key]);
       if (parsed !== null) return parsed;
-      missingCount++;
-      return 0;
+      // Do NOT coerce missing to 0 — keep null and exclude unrecorded ingredient from selection
+      missingIds.push(rawIng?.id || rawIng?.name || `ing_${idx}`);
+      excludedIngredientIndices.add(idx);
+      return null;
     });
 
-    if (missingCount > 0) {
-      notices.push(`${missingCount} ingredients lack ${k} data`);
+    if (missingIds.length > 0) {
+      notices.push(`${missingIds.length} ingredients lack ${key} data (excluded from free selection; not imputed as 0)`);
+    }
+    if (cfUnknown) {
+      notices.push(`Custom foods have incomplete ${key} data`);
     }
 
-    valuesByNutrient[k] = values;
+    valuesByNutrient[key] = values;
+    missingDataByNutrient[key] = missingIds;
+
+    const mode = (hasLower && hasUpper)
+      ? (spec.lower === spec.upper ? TARGET_MODES.EXACT : TARGET_MODES.RANGE)
+      : (hasLower ? TARGET_MODES.MIN : TARGET_MODES.MAX);
+
     participants.push({
-      nutrient: k,
+      nutrient: key,
+      source: spec.source,
       mode,
-      target: cfg.value,
-      remainingTarget,
+      hasLower,
+      hasUpper,
+      lower: hasLower ? spec.lower : null,
+      upper: hasUpper ? spec.upper : null,
+      remainingLower,
+      remainingUpper,
+      dL,
+      dU,
+      wL: hasLower ? spec.wL : 0,
+      wU: hasUpper ? spec.wU : 0,
+      k: spec.k,
       consumedByCustomFoods: cfUnknown ? null : cfConsumed,
       customFoodUnknown: cfUnknown,
-      weight,
-      coeff,
-      constraintName: `micro_${k}`,
-      shortVarName: (mode === TARGET_MODES.MIN || mode === TARGET_MODES.EXACT) ? `micro_short_${k}` : null,
-      excessVarName: (mode === TARGET_MODES.MAX || mode === TARGET_MODES.EXACT) ? `micro_excess_${k}` : null,
-      missingIngredientCount: missingCount
+      lowerConstraintName: hasLower ? `band_L_${key}` : null,
+      upperConstraintName: hasUpper ? `band_U_${key}` : null,
+      s1VarName: hasLower ? `band_s1_${key}` : null,
+      s2VarName: hasLower ? `band_s2_${key}` : null,
+      s1CapName: hasLower ? `band_s1cap_${key}` : null,
+      zLowerConstraintName: (hasLower && globalRho > 0) ? `band_zL_${key}` : null,
+      e1VarName: hasUpper ? `band_e1_${key}` : null,
+      e2VarName: hasUpper ? `band_e2_${key}` : null,
+      e1CapName: hasUpper ? `band_e1cap_${key}` : null,
+      zUpperConstraintName: (hasUpper && globalRho > 0) ? `band_zU_${key}` : null,
+      missingIngredientCount: missingIds.length,
+      missingIngredientIds: missingIds,
+      incompleteLockedData: cfUnknown
     });
   });
 
+  const hasWorstViolation = globalRho > 0 && participants.length > 0;
+
   return {
-    enabled: true,
-    weight,
+    enabled: participants.length > 0,
+    weight: legacyWeight,
+    rho: hasWorstViolation ? globalRho : 0,
+    k: globalK,
     participants,
     notices,
-    valuesByNutrient
+    valuesByNutrient,
+    missingDataByNutrient,
+    excludedIngredientIndices,
+    hasWorstViolation
   };
 }
 
@@ -763,6 +1008,7 @@ export function buildDietMilpModel(customState = state, {
   excludeVars = null,
   includeTotalErrorConstraint = null,
   microObjectives = null,
+  nutrientBands = null,
   timeout = PRECISION.SOLVER_TIMEOUT_MS,
   tolerance = PRECISION.SOLVER_MIP_GAP_TOLERANCE,
   absTolerance = undefined
@@ -873,19 +1119,15 @@ export function buildDietMilpModel(customState = state, {
   const remainingTargets = getRemainingTargets(targets, customFoods);
   const customFoodTotals = summarizeCustomFoodTotals(customFoods, { meals });
   const customFoodPlanningTotals = summarizeCustomFoodTotals(customFoods, { meals, usePlanning: true });
-  const activeMicroObjectives = resolveActiveMicroObjectives(
-    microObjectives ?? customState?.microObjectives ?? null,
-    targets,
-    targetModes,
-    customFoodPlanningTotals
-  );
-  const microOptimization = resolveMicronutrientOptimization(
-    customState?.micronutrientOptimization ?? null,
+  const nutrientBandModel = resolveNutrientBands({
+    explicitConfig: nutrientBands ?? customState?.nutrientBands ?? microObjectives ?? customState?.microObjectives ?? null,
+    legacyOptConfig: customState?.micronutrientOptimization ?? null,
     targets,
     targetModes,
     customFoodPlanningTotals,
     rawIngredients
-  );
+  });
+  const activeMicroObjectives = nutrientBandModel.participants.filter(p => p.source === 'explicit');
 
   const hasTotalErrBound = typeof includeTotalErrorConstraint === 'number' &&
     Number.isFinite(includeTotalErrorConstraint) &&
@@ -934,36 +1176,68 @@ export function buildDietMilpModel(customState = state, {
     model.variables[`dM_${m}`] = dM;
   });
 
-  // 1a. Optional experimental one-sided micronutrient objective components
-  //     (sodium: max upper-bound excess dP_sodium; potassium/fiber: min lower-bound shortfall dM_*)
-  //     Normalized using original target: coeff = weight / target (dimensionless per unit fraction).
-  //     Disabled by default; adds zero constraints/variables when inactive.
-  activeMicroObjectives.forEach(mo => {
-    if (mo.mode === TARGET_MODES.MAX) {
-      model.constraints[mo.constraintName] = { max: mo.constraintTarget };
-      model.variables[mo.devVarName] = { cost: mo.coeff, [mo.constraintName]: -1 };
-    } else {
-      model.constraints[mo.constraintName] = { min: mo.constraintTarget };
-      model.variables[mo.devVarName] = { cost: mo.coeff, [mo.constraintName]: 1 };
+  // 1a. Unified two-segment piecewise-linear nutrient bands (no directional rewards, no stacking).
+  //     Lower side (when configured):
+  //       x/dL + s1 + s2 >= L_rem/dL,   0 <= s1 <= 1,  s2 >= 0,  cost = wL*(s1 + k*s2)
+  //     Upper side (when configured):
+  //       x/dU - e1 - e2 <= U_rem/dU,   0 <= e1 <= 1,  e2 >= 0,  cost = wU*(e1 + k*e2)
+  //     Worst normalized violation (when rho > 0):
+  //       z >= s1 + s2  and  z >= e1 + e2,  cost = rho * z
+  if (nutrientBandModel.enabled && nutrientBandModel.participants.length > 0) {
+    let worstVar = null;
+    if (nutrientBandModel.hasWorstViolation) {
+      worstVar = { cost: nutrientBandModel.rho };
     }
-  });
 
-  // 1a-opt. Optional soft micronutrient optimization (state.micronutrientOptimization.enabled === true)
-  //         Adds zero rows/variables when disabled.
-  if (microOptimization.enabled && microOptimization.participants.length > 0) {
-    microOptimization.participants.forEach(p => {
-      if (p.mode === TARGET_MODES.MIN) {
-        model.constraints[p.constraintName] = { min: p.remainingTarget };
-        model.variables[p.shortVarName] = { cost: p.coeff, [p.constraintName]: 1 };
-      } else if (p.mode === TARGET_MODES.MAX) {
-        model.constraints[p.constraintName] = { max: p.remainingTarget };
-        model.variables[p.excessVarName] = { cost: p.coeff, [p.constraintName]: -1 };
-      } else if (p.mode === TARGET_MODES.EXACT) {
-        model.constraints[p.constraintName] = { equal: p.remainingTarget };
-        model.variables[p.shortVarName] = { cost: p.coeff, [p.constraintName]: 1 };
-        model.variables[p.excessVarName] = { cost: p.coeff, [p.constraintName]: -1 };
+    nutrientBandModel.participants.forEach(p => {
+      if (p.hasLower) {
+        model.constraints[p.lowerConstraintName] = { min: p.remainingLower / p.dL };
+        model.constraints[p.s1CapName] = { max: 1 };
+        const s1Entry = {
+          cost: p.wL,
+          [p.lowerConstraintName]: 1,
+          [p.s1CapName]: 1
+        };
+        const s2Entry = {
+          cost: p.wL * p.k,
+          [p.lowerConstraintName]: 1
+        };
+        if (p.zLowerConstraintName && worstVar) {
+          model.constraints[p.zLowerConstraintName] = { min: 0 };
+          s1Entry[p.zLowerConstraintName] = -1;
+          s2Entry[p.zLowerConstraintName] = -1;
+          worstVar[p.zLowerConstraintName] = 1;
+        }
+        model.variables[p.s1VarName] = s1Entry;
+        model.variables[p.s2VarName] = s2Entry;
+      }
+
+      if (p.hasUpper) {
+        model.constraints[p.upperConstraintName] = { max: p.remainingUpper / p.dU };
+        model.constraints[p.e1CapName] = { max: 1 };
+        const e1Entry = {
+          cost: p.wU,
+          [p.upperConstraintName]: -1,
+          [p.e1CapName]: 1
+        };
+        const e2Entry = {
+          cost: p.wU * p.k,
+          [p.upperConstraintName]: -1
+        };
+        if (p.zUpperConstraintName && worstVar) {
+          model.constraints[p.zUpperConstraintName] = { min: 0 };
+          e1Entry[p.zUpperConstraintName] = -1;
+          e2Entry[p.zUpperConstraintName] = -1;
+          worstVar[p.zUpperConstraintName] = 1;
+        }
+        model.variables[p.e1VarName] = e1Entry;
+        model.variables[p.e2VarName] = e2Entry;
       }
     });
+
+    if (worstVar) {
+      model.variables['band_z'] = worstVar;
+    }
   }
 
   // 1b. Macro-calorie soft reconciliation constraints:
@@ -1081,17 +1355,21 @@ export function buildDietMilpModel(customState = state, {
             xEntry[errorConstraintByMacro[m]] = ing[m];
           }
         });
-        activeMicroObjectives.forEach(mo => {
-          const val = ing[mo.nutrient];
-          if (typeof val === 'number' && Number.isFinite(val)) {
-            xEntry[mo.constraintName] = val;
-          }
-        });
-        if (microOptimization.enabled && microOptimization.participants.length > 0) {
-          microOptimization.participants.forEach(p => {
-            const val = microOptimization.valuesByNutrient[p.nutrient]?.[i] ?? 0;
-            if (typeof val === 'number' && Number.isFinite(val) && val !== 0) {
-              xEntry[p.constraintName] = val;
+        if (nutrientBandModel.enabled && nutrientBandModel.participants.length > 0) {
+          nutrientBandModel.participants.forEach(p => {
+            const val = nutrientBandModel.valuesByNutrient[p.nutrient]?.[i];
+            if (val === null || val === undefined || !Number.isFinite(val)) {
+              // Recorded observation lacks data for an active band nutrient: do not coerce to 0.
+              p.incompleteLockedData = true;
+              return;
+            }
+            if (val !== 0) {
+              if (p.hasLower && p.lowerConstraintName) {
+                xEntry[p.lowerConstraintName] = val / p.dL;
+              }
+              if (p.hasUpper && p.upperConstraintName) {
+                xEntry[p.upperConstraintName] = val / p.dU;
+              }
             }
           });
         }
@@ -1126,7 +1404,7 @@ export function buildDietMilpModel(customState = state, {
         }
 
         model.variables[v_x] = xEntry;
-      } else if (ing.availability === 'out' || isMeasuredEaten || isTargetExcluded || (excludedVarSet && excludedVarSet.has(v_x))) {
+      } else if (ing.availability === 'out' || isMeasuredEaten || isTargetExcluded || nutrientBandModel.excludedIngredientIndices.has(i) || (excludedVarSet && excludedVarSet.has(v_x))) {
         // Unrecorded item for an OUT ingredient, already-consumed measured ingredient, or target override cannot receive additional planned allocations
         const fixBnd = `fix_${i}_${j}`;
         model.constraints[fixBnd] = { equal: 0 };
@@ -1153,17 +1431,16 @@ export function buildDietMilpModel(customState = state, {
             xEntry[errorConstraintByMacro[m]] = ing[m];
           }
         });
-        activeMicroObjectives.forEach(mo => {
-          const val = ing[mo.nutrient];
-          if (typeof val === 'number' && Number.isFinite(val)) {
-            xEntry[mo.constraintName] = val;
-          }
-        });
-        if (microOptimization.enabled && microOptimization.participants.length > 0) {
-          microOptimization.participants.forEach(p => {
-            const val = microOptimization.valuesByNutrient[p.nutrient]?.[i] ?? 0;
+        if (nutrientBandModel.enabled && nutrientBandModel.participants.length > 0) {
+          nutrientBandModel.participants.forEach(p => {
+            const val = nutrientBandModel.valuesByNutrient[p.nutrient]?.[i];
             if (typeof val === 'number' && Number.isFinite(val) && val !== 0) {
-              xEntry[p.constraintName] = val;
+              if (p.hasLower && p.lowerConstraintName) {
+                xEntry[p.lowerConstraintName] = val / p.dL;
+              }
+              if (p.hasUpper && p.upperConstraintName) {
+                xEntry[p.upperConstraintName] = val / p.dU;
+              }
             }
           });
         }
@@ -1258,11 +1535,22 @@ export function buildDietMilpModel(customState = state, {
     remainingTargets,
     errorConstraintByMacro,
     activeMicroObjectives,
+    nutrientBands: {
+      enabled: nutrientBandModel.enabled,
+      weight: nutrientBandModel.weight,
+      rho: nutrientBandModel.rho,
+      k: nutrientBandModel.k,
+      participants: nutrientBandModel.participants,
+      notices: nutrientBandModel.notices,
+      missingDataByNutrient: nutrientBandModel.missingDataByNutrient,
+      excludedIngredientIndices: Array.from(nutrientBandModel.excludedIngredientIndices),
+      hasWorstViolation: nutrientBandModel.hasWorstViolation
+    },
     microOptimization: {
-      enabled: microOptimization.enabled,
-      weight: microOptimization.weight,
-      participants: microOptimization.participants,
-      notices: microOptimization.notices
+      enabled: nutrientBandModel.enabled,
+      weight: nutrientBandModel.weight,
+      participants: nutrientBandModel.participants,
+      notices: nutrientBandModel.notices
     },
     prefCostByVar,
     relaxIntegrality,
@@ -1383,6 +1671,28 @@ export function classifyMilpOutcome({
       noise: false,
       gapInverted: false,
       error: 'Simplex cycle guard terminated the solve before a solution was proven.'
+    };
+  }
+
+  if (rawTermReason === 'TIMEOUT_NO_INCUMBENT') {
+    const tLabel = typeof timeoutMs === 'number' && timeoutMs > 0 ? ` after ${timeoutMs} ms` : '';
+    return {
+      ok: false,
+      feasible: false,
+      hasFeasibleIncumbent: false,
+      isProvenInfeasible: false,
+      bounded: true,
+      isOptimal: false,
+      status: 'solver_failure',
+      solverStatus: 'TIMEOUT_NO_INCUMBENT',
+      terminationReason: rawTermReason,
+      bestBound: (typeof tab?.bestBound === 'number' && Number.isFinite(tab.bestBound)) ? tab.bestBound : null,
+      absoluteGap: null,
+      relativeGap: null,
+      relativeGapSym: null,
+      noise: false,
+      gapInverted: false,
+      error: `Optimization timed out${tLabel} before locating any integer-feasible solution. No meal plan was generated; the previous valid solution (if any) was preserved.`
     };
   }
 
@@ -1710,6 +2020,59 @@ export function executeMilpSolve(model) {
   };
 }
 
+function isStage1NutritionVar(vName) {
+  return (
+    vName === 'dP_calories' || vName === 'dM_calories' ||
+    vName === 'dP_protein' || vName === 'dM_protein' ||
+    vName === 'dP_carbs' || vName === 'dM_carbs' ||
+    vName === 'dP_fat' || vName === 'dM_fat' ||
+    vName === 'e_macroKcal' ||
+    vName === 'band_z' ||
+    /^band_(s1|s2|e1|e2)_/.test(vName)
+  );
+}
+
+function buildStageModel(baseModel, objectiveKey, costMap, extraCap = null) {
+  const constraints = {};
+  Object.entries(baseModel.constraints || {}).forEach(([k, v]) => {
+    constraints[k] = { ...v };
+  });
+  const variables = {};
+  Object.entries(baseModel.variables || {}).forEach(([vName, vObj]) => {
+    const next = { ...vObj };
+    delete next.cost;
+    const c = costMap[vName] || 0;
+    next[objectiveKey] = c !== 0 ? c : 0;
+    if (extraCap && extraCap.coeffs[vName]) {
+      next[extraCap.name] = extraCap.coeffs[vName];
+    }
+    variables[vName] = next;
+  });
+  if (extraCap) {
+    constraints[extraCap.name] = { max: extraCap.max };
+  }
+  const staged = {
+    optimize: objectiveKey,
+    opType: 'min',
+    constraints,
+    variables,
+    options: { ...(baseModel.options || {}) }
+  };
+  if (baseModel.binaries) staged.binaries = { ...baseModel.binaries };
+  if (baseModel.ints) staged.ints = { ...baseModel.ints };
+  return staged;
+}
+
+function evaluateLinearCost(costMap, raw) {
+  let sum = 0;
+  for (const [vName, coeff] of Object.entries(costMap)) {
+    if (!coeff) continue;
+    const val = typeof raw?.[vName] === 'number' ? raw[vName] : 0;
+    sum += val * coeff;
+  }
+  return sum;
+}
+
 export function solveModel(customState = state, {
   validate = false,
   relaxIntegrality = false,
@@ -1717,16 +2080,20 @@ export function solveModel(customState = state, {
   excludeVars = null,
   includeTotalErrorConstraint = null,
   microObjectives = null,
+  nutrientBands = null,
+  twoStage = undefined,
+  stage1Tolerance = 1e-4,
+  stage1AbsTolerance = 1e-5,
   timeout = undefined,
   tolerance = PRECISION.SOLVER_MIP_GAP_TOLERANCE,
   captureTelemetry = false
 } = {}) {
-  const effectiveMicroObjectives = microObjectives ?? customState?.microObjectives ?? null;
+  const effectiveBandConfig = nutrientBands ?? customState?.nutrientBands ?? microObjectives ?? customState?.microObjectives ?? null;
   const effectiveTimeout = (typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0)
     ? timeout
     : ((typeof customState?.solverTimeoutMs === 'number' && customState.solverTimeoutMs > 0)
       ? customState.solverTimeoutMs
-      : resolveMicroObjectiveTimeout(effectiveMicroObjectives, PRECISION.SOLVER_TIMEOUT_MS));
+      : resolveMicroObjectiveTimeout(effectiveBandConfig, PRECISION.SOLVER_TIMEOUT_MS));
 
   const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function'
     ? performance.now()
@@ -1749,28 +2116,218 @@ export function solveModel(customState = state, {
   }
 
   const buildT0 = captureTelemetry ? nowMs() : 0;
-  const built = buildDietMilpModel(customState, {
-    relaxIntegrality,
-    excludeUnrecordedIngredientId,
-    excludeVars,
-    includeTotalErrorConstraint,
-    microObjectives: effectiveMicroObjectives,
-    timeout: effectiveTimeout,
-    tolerance
-  });
+  let built;
+  try {
+    built = buildDietMilpModel(customState, {
+      relaxIntegrality,
+      excludeUnrecordedIngredientId,
+      excludeVars,
+      includeTotalErrorConstraint,
+      microObjectives: effectiveBandConfig,
+      nutrientBands: effectiveBandConfig,
+      timeout: effectiveTimeout,
+      tolerance
+    });
+  } catch (e) {
+    const errMsg = e.message || 'Invalid optimization model configuration.';
+    if (captureTelemetry) {
+      recordSolveCompleted(collectSolveTelemetry({
+        phase: 'validation_error',
+        errors: [errMsg],
+        timings: { totalMs: nowMs() - totalT0 },
+        customState
+      }));
+    }
+    return { feasible: false, objective: Infinity, raw: null, result: null, errors: [errMsg] };
+  }
   const modelBuildMs = captureTelemetry ? (nowMs() - buildT0) : 0;
   const { model, targets, meals, ingredients, actuals, eatenItems, customFoods } = built;
+  const useTwoStage = twoStage !== undefined ? Boolean(twoStage) : Boolean(built.nutrientBands?.enabled);
 
   // Invoke solver
   let raw;
+  let cls;
   let solverInstance = null;
+  let twoStageInfo = null;
   const solveT0 = captureTelemetry ? nowMs() : 0;
   try {
     solverInstance = typeof solver !== 'undefined' ? solver : (typeof window !== 'undefined' ? window.solver : null);
     if (!solverInstance || typeof solverInstance.Solve !== 'function') {
       throw new Error('LP Solver library is not loaded. Please ensure solver.js is included.');
     }
-    raw = solverInstance.Solve(model);
+
+    if (useTwoStage) {
+      // Split model objective into Stage 1 (nutritional adequacy + bands + worst violation)
+      // and Stage 2 (meal allocation, food preferences/dislikes, simplicity, quantity, boundary excess).
+      const stage1Costs = {};
+      const stage2Costs = {};
+      Object.entries(model.variables || {}).forEach(([vName, vObj]) => {
+        const c = typeof vObj?.cost === 'number' ? vObj.cost : 0;
+        if (c === 0) return;
+        if (isStage1NutritionVar(vName)) {
+          stage1Costs[vName] = c;
+        } else {
+          stage2Costs[vName] = c;
+        }
+      });
+      built.stage1Costs = stage1Costs;
+      built.stage2Costs = stage2Costs;
+
+      const stage1Model = buildStageModel(model, 'stage1Cost', stage1Costs);
+      const t1 = nowMs();
+      const raw1 = solverInstance.Solve(stage1Model);
+      const s1Ms = nowMs() - t1;
+      const cls1 = classifyMilpOutcome({
+        model: stage1Model,
+        raw: raw1,
+        solverInstance,
+        tolerance,
+        absTolerance: stage1Model?.options?.absTolerance ?? 0,
+        timeoutMs: effectiveTimeout,
+        elapsedMs: s1Ms
+      });
+
+      if (!cls1.ok) {
+        raw = raw1;
+        cls = cls1;
+        twoStageInfo = {
+          enabled: true,
+          stage1: {
+            ok: false,
+            solverStatus: cls1.solverStatus,
+            terminationReason: cls1.terminationReason,
+            isOptimal: false,
+            objective: null,
+            elapsedMs: s1Ms
+          },
+          stage2: null
+        };
+      } else {
+        const j1 = evaluateLinearCost(stage1Costs, raw1);
+        const relTol = (typeof stage1Tolerance === 'number' && Number.isFinite(stage1Tolerance) && stage1Tolerance >= 0)
+          ? stage1Tolerance
+          : 1e-4;
+        const absTol = (typeof stage1AbsTolerance === 'number' && Number.isFinite(stage1AbsTolerance) && stage1AbsTolerance >= 0)
+          ? stage1AbsTolerance
+          : 1e-5;
+        const capTol = Math.max(absTol, relTol * Math.max(1, Math.abs(j1)));
+
+        const hasStage2Terms = Object.keys(stage2Costs).length > 0;
+        if (!hasStage2Terms) {
+          raw = raw1;
+          cls = cls1;
+          twoStageInfo = {
+            enabled: true,
+            stage1Tolerance: capTol,
+            stage1: {
+              ok: true,
+              solverStatus: cls1.solverStatus,
+              terminationReason: cls1.terminationReason,
+              isOptimal: cls1.isOptimal,
+              relativeGap: cls1.relativeGap,
+              objective: j1,
+              elapsedMs: s1Ms
+            },
+            stage2: { skipped: true, fellBackToStage1: false, reason: 'no_stage2_terms' }
+          };
+        } else {
+          const stage2Model = buildStageModel(model, 'stage2Cost', stage2Costs, {
+            name: 'stage1_cap',
+            coeffs: stage1Costs,
+            max: j1 + capTol
+          });
+          const t2 = nowMs();
+          const raw2 = solverInstance.Solve(stage2Model);
+          const s2Ms = nowMs() - t2;
+          const cls2 = classifyMilpOutcome({
+            model: stage2Model,
+            raw: raw2,
+            solverInstance,
+            tolerance,
+            absTolerance: stage2Model?.options?.absTolerance ?? 0,
+            timeoutMs: effectiveTimeout,
+            elapsedMs: s2Ms
+          });
+
+          const j1After = cls2.ok ? evaluateLinearCost(stage1Costs, raw2) : Infinity;
+          const j2After = cls2.ok ? evaluateLinearCost(stage2Costs, raw2) : null;
+          const preservedStage1 = cls2.ok && (j1After <= j1 + capTol + 1e-4);
+
+          if (preservedStage1) {
+            raw = raw2;
+            cls = {
+              ...cls2,
+              isOptimal: Boolean(cls1.isOptimal && cls2.isOptimal)
+            };
+            twoStageInfo = {
+              enabled: true,
+              stage1Tolerance: capTol,
+              stage1: {
+                ok: true,
+                solverStatus: cls1.solverStatus,
+                terminationReason: cls1.terminationReason,
+                isOptimal: cls1.isOptimal,
+                relativeGap: cls1.relativeGap,
+                objective: j1,
+                elapsedMs: s1Ms
+              },
+              stage2: {
+                ok: true,
+                fellBackToStage1: false,
+                solverStatus: cls2.solverStatus,
+                terminationReason: cls2.terminationReason,
+                isOptimal: cls2.isOptimal,
+                relativeGap: cls2.relativeGap,
+                stage1ObjectiveAfter: j1After,
+                stage1Drift: j1After - j1,
+                objective: j2After,
+                elapsedMs: s2Ms
+              }
+            };
+          } else {
+            // Preserve the verified Stage 1 nutritional solution when Stage 2 fails/times out/drifts
+            raw = raw1;
+            cls = cls1;
+            twoStageInfo = {
+              enabled: true,
+              stage1Tolerance: capTol,
+              stage1: {
+                ok: true,
+                solverStatus: cls1.solverStatus,
+                terminationReason: cls1.terminationReason,
+                isOptimal: cls1.isOptimal,
+                relativeGap: cls1.relativeGap,
+                objective: j1,
+                elapsedMs: s1Ms
+              },
+              stage2: {
+                ok: false,
+                fellBackToStage1: true,
+                solverStatus: cls2.solverStatus,
+                terminationReason: cls2.terminationReason,
+                isOptimal: false,
+                stage1ObjectiveAfter: Number.isFinite(j1After) ? j1After : null,
+                stage1Drift: Number.isFinite(j1After) ? (j1After - j1) : null,
+                objective: null,
+                elapsedMs: s2Ms,
+                reason: cls2.ok ? 'stage1_cap_drift' : cls2.solverStatus
+              }
+            };
+          }
+        }
+      }
+    } else {
+      raw = solverInstance.Solve(model);
+      cls = classifyMilpOutcome({
+        model,
+        raw,
+        solverInstance,
+        tolerance,
+        absTolerance: model?.options?.absTolerance ?? 0,
+        timeoutMs: effectiveTimeout,
+        elapsedMs: nowMs() - solveT0
+      });
+    }
   } catch (e) {
     const errMsg = 'Solver error: ' + (e.message || 'unknown failure.');
     if (captureTelemetry) {
@@ -1790,16 +2347,6 @@ export function solveModel(customState = state, {
     return { feasible: false, objective: Infinity, raw: null, result: null, errors: [errMsg] };
   }
   const solveMs = captureTelemetry ? (nowMs() - solveT0) : 0;
-
-  const cls = classifyMilpOutcome({
-    model,
-    raw,
-    solverInstance,
-    tolerance,
-    absTolerance: model?.options?.absTolerance ?? 0,
-    timeoutMs: effectiveTimeout,
-    elapsedMs: solveMs
-  });
 
   if (!cls.ok) {
     const errors = [cls.error];
@@ -1834,6 +2381,7 @@ export function solveModel(customState = state, {
       raw: (cls.solverStatus === 'TIMEOUT_NO_INCUMBENT' || cls.solverStatus === 'NUMERICAL_FAILURE') ? null : (raw || null),
       result: null,
       timeoutMs: effectiveTimeout,
+      ...(twoStageInfo ? { twoStage: twoStageInfo } : {}),
       errors
     };
   }
@@ -1882,7 +2430,9 @@ export function solveModel(customState = state, {
     noise: cls.noise,
     timeoutMs: effectiveTimeout,
     activeMicroObjectives: built.activeMicroObjectives,
+    nutrientBands: built.nutrientBands,
     microOptimization: built.microOptimization,
+    ...(twoStageInfo ? { twoStage: twoStageInfo } : {}),
     errors: []
   };
 }
@@ -2088,7 +2638,7 @@ export const Optimization = {
    * Runs validation, builds MILP model, solves, and writes state.result.
    * preserveActuals: whether to keep recorded actual portion constraints (default: false).
    */
-  solve({ preserveActuals = false, timeout = undefined, tolerance = undefined, microObjectives = undefined } = {}) {
+  solve({ preserveActuals = false, timeout = undefined, tolerance = undefined, microObjectives = undefined, nutrientBands = undefined, twoStage = undefined } = {}) {
     recordSolveStarted();
     const errors = Validation.validateAll();
     if (errors.length > 0) {
@@ -2132,8 +2682,13 @@ export const Optimization = {
     };
 
     const solveOpts = { validate: false, captureTelemetry: true };
-    if (microObjectives !== undefined) {
+    if (nutrientBands !== undefined) {
+      solveOpts.nutrientBands = nutrientBands;
+    } else if (microObjectives !== undefined) {
       solveOpts.microObjectives = microObjectives;
+    }
+    if (twoStage !== undefined) {
+      solveOpts.twoStage = twoStage;
     }
     if (typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0) {
       solveOpts.timeout = timeout;
@@ -2158,7 +2713,8 @@ export const Optimization = {
         timeoutMs: outcome.timeoutMs ?? null,
         microOptimizationEnabled: Boolean(outcome.microOptimization?.enabled),
         microOptimizationWeight: outcome.microOptimization?.weight ?? null,
-        microNotices: outcome.microOptimization?.notices || []
+        microNotices: outcome.microOptimization?.notices || [],
+        twoStage: outcome.twoStage || null
       }
     };
     return { result: state.result };

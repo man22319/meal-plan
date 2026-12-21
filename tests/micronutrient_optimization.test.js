@@ -195,7 +195,7 @@ export function runMicronutrientOptimizationTestSuite() {
       targets: { calories: 400, protein: 30, carbs: 30, fat: 10, fiber: 50, sodium: 100, potassium: 500, calcium: 1000 },
       targetModes: { ...DEFAULT_TARGET_MODES, calcium: 'exact' },
       meals: [{ id: 'm1', name: 'All', pct: 100 }],
-      mealConstraints: { minIngredients: 0, maxIngredients: 2 },
+      mealConstraints: { minIngredients: 1, maxIngredients: 2 },
       weights: { calories: 10, protein: 10, carbs: 10, fat: 10, mealAllocation: 0, macroReconciliation: 0, preference: 0 },
       penalties: { simplicity: 0, quantity: 0, boundaryExcess: 0 },
       actuals: {},
@@ -211,39 +211,41 @@ export function runMicronutrientOptimizationTestSuite() {
     };
 
     const built = buildDietMilpModel(toy);
-    assert.deepStrictEqual(built.model.constraints.micro_fiber, { min: 50 });
-    assert.deepStrictEqual(built.model.constraints.micro_sodium, { max: 100 });
-    assert.deepStrictEqual(built.model.constraints.micro_potassium, { min: 500 });
-    assert.deepStrictEqual(built.model.constraints.micro_calcium, { equal: 1000 });
+    assert.deepStrictEqual(built.model.constraints.band_L_fiber, { min: 50 / 5 });
+    assert.deepStrictEqual(built.model.constraints.band_U_sodium, { max: 100 / 10 });
+    assert.deepStrictEqual(built.model.constraints.band_L_potassium, { min: 500 / 50 });
+    assert.deepStrictEqual(built.model.constraints.band_L_calcium, { min: 1000 / 100 });
+    assert.deepStrictEqual(built.model.constraints.band_U_calcium, { max: 1000 / 100 });
 
-    assert.strictEqual(built.model.variables.micro_short_fiber.cost, 2.0 / 50);
-    assert.strictEqual(built.model.variables.micro_short_fiber.micro_fiber, 1);
-    assert.strictEqual(built.model.variables.micro_excess_sodium.cost, 2.0 / 100);
-    assert.strictEqual(built.model.variables.micro_excess_sodium.micro_sodium, -1);
-    assert.strictEqual(built.model.variables.micro_short_potassium.cost, 2.0 / 500);
-    assert.strictEqual(built.model.variables.micro_short_calcium.cost, 2.0 / 1000);
-    assert.strictEqual(built.model.variables.micro_excess_calcium.cost, 2.0 / 1000);
+    assert.strictEqual(built.model.variables.band_s1_fiber.cost, 2.0);
+    assert.strictEqual(built.model.variables.band_s2_fiber.cost, 6.0);
+    assert.strictEqual(built.model.variables.band_s1_fiber.band_L_fiber, 1);
+    assert.strictEqual(built.model.variables.band_e1_sodium.cost, 2.0);
+    assert.strictEqual(built.model.variables.band_e1_sodium.band_U_sodium, -1);
+    assert.strictEqual(built.model.variables.band_s1_potassium.cost, 2.0);
+    assert.strictEqual(built.model.variables.band_s1_calcium.cost, 2.0);
+    assert.strictEqual(built.model.variables.band_e1_calcium.cost, 2.0);
 
     // Ensure variables are continuous (not in ints or binaries)
-    for (const v of ['micro_short_fiber', 'micro_excess_sodium', 'micro_short_potassium', 'micro_short_calcium', 'micro_excess_calcium']) {
+    for (const v of ['band_s1_fiber', 'band_s2_fiber', 'band_e1_sodium', 'band_e2_sodium', 'band_s1_potassium', 'band_s1_calcium', 'band_e1_calcium', 'band_z']) {
       assert.ok(!built.model.ints?.[v], `${v} must be continuous (not int)`);
       assert.ok(!built.model.binaries?.[v], `${v} must be continuous (not binary)`);
     }
 
     // Missing data notices
-    assert.ok(built.microOptimization.notices.includes('1 ingredients lack fiber data'));
-    assert.ok(built.microOptimization.notices.includes('1 ingredients lack sodium data'));
-    assert.ok(built.microOptimization.notices.includes('1 ingredients lack potassium data'));
-    assert.ok(built.microOptimization.notices.includes('1 ingredients lack calcium data'));
+    assert.ok(built.microOptimization.notices.some(n => n.includes('1 ingredients lack fiber data')));
+    assert.ok(built.microOptimization.notices.some(n => n.includes('1 ingredients lack sodium data')));
+    assert.ok(built.microOptimization.notices.some(n => n.includes('1 ingredients lack potassium data')));
+    assert.ok(built.microOptimization.notices.some(n => n.includes('1 ingredients lack calcium data')));
 
     // Unreachable for hard targets (fiber=50 vs max 5, sodium=100 vs min 500, calcium=1000 vs 800) MUST remain feasible (soft)
-    const out = solveModel(toy);
+    const out = solveModel(toy, { twoStage: false });
     assert.ok(out.feasible, 'Model with unreachable micronutrient targets must stay feasible (soft)');
-    assert.ok(Math.abs(out.raw.micro_short_fiber - 45) < 1e-6, `Expected fiber shortfall 45, got ${out.raw.micro_short_fiber}`);
-    assert.ok(Math.abs(out.raw.micro_excess_sodium - 400) < 1e-6, `Expected sodium excess 400, got ${out.raw.micro_excess_sodium}`);
-    assert.ok(Math.abs((out.raw.micro_short_potassium || 0)) < 1e-6, `Expected potassium shortfall 0, got ${out.raw.micro_short_potassium}`);
-    assert.ok(Math.abs(out.raw.micro_short_calcium - 200) < 1e-6, `Expected calcium shortfall 200, got ${out.raw.micro_short_calcium}`);
-    assert.ok(Math.abs((out.raw.micro_excess_calcium || 0)) < 1e-6, `Expected calcium excess 0, got ${out.raw.micro_excess_calcium}`);
+    assert.ok(Math.abs(((out.raw.band_s1_fiber || 0) + (out.raw.band_s2_fiber || 0)) * 5 - 45) < 1e-6, `Expected fiber shortfall 45`);
+    assert.ok(Math.abs(((out.raw.band_e1_sodium || 0) + (out.raw.band_e2_sodium || 0)) * 10 - 400) < 1e-6, `Expected sodium excess 400`);
+    assert.ok(Math.abs((out.raw.band_s1_potassium || 0) + (out.raw.band_s2_potassium || 0)) < 1e-6, `Expected potassium shortfall 0`);
+    assert.ok(Math.abs(((out.raw.band_s1_calcium || 0) + (out.raw.band_s2_calcium || 0)) * 100 - 200) < 1e-6, `Expected calcium shortfall 200`);
+    assert.ok(Math.abs((out.raw.band_e1_calcium || 0) + (out.raw.band_e2_calcium || 0)) < 1e-6, `Expected calcium excess 0`);
 
     // Objective breakdown matches raw result
     const breakdown = computeObjectiveBreakdown(built, out.raw);
@@ -270,10 +272,10 @@ export function runMicronutrientOptimizationTestSuite() {
       ]
     };
     const built = buildDietMilpModel(toy);
-    assert.deepStrictEqual(built.model.constraints.micro_fiber, { min: 20 });
-    assert.deepStrictEqual(built.model.constraints.micro_sodium, { max: 1500 });
-    assert.strictEqual(built.model.variables.micro_short_fiber.cost, 1.0 / 30);
-    assert.strictEqual(built.model.variables.micro_excess_sodium.cost, 1.0 / 2000);
+    assert.deepStrictEqual(built.model.constraints.band_L_fiber, { min: 20 / 3 });
+    assert.deepStrictEqual(built.model.constraints.band_U_sodium, { max: 1500 / 200 });
+    assert.strictEqual(built.model.variables.band_s1_fiber.cost, 1.0);
+    assert.strictEqual(built.model.variables.band_e1_sodium.cost, 1.0);
   });
 
   // 5. Persistence default and backward compatibility
@@ -366,7 +368,7 @@ export function runMicronutrientOptimizationTestSuite() {
     state.targets = { calories: 400, protein: 30, carbs: 30, fat: 10, fiber: 30, sodium: 300 };
     state.targetModes = { ...DEFAULT_TARGET_MODES };
     state.meals = [{ id: 'm1', name: 'All', pct: 100 }];
-    state.mealConstraints = { minIngredients: 0, maxIngredients: 2 };
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 2 };
     state.weights = { calories: 1, protein: 1, carbs: 1, fat: 1, mealAllocation: 0, macroReconciliation: 0, preference: 0 };
     state.customFoods = [];
     state.actuals = {};

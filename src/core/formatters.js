@@ -18,7 +18,8 @@ import {
   NUTRIENT_META,
   TARGET_MODES,
   formatCleanNutrient,
-  evaluateAllNutrientTargets
+  evaluateAllNutrientTargets,
+  classifyNutrientDeviationForColor
 } from './nutrients.js';
 import {
   getUnassignedCustomFoods,
@@ -269,7 +270,11 @@ export function formatNutrientEvaluation(evaluation, options = {}) {
       severityLabel: '',
       severityIcon: '',
       signedViolationPct: null,
-      signedPercentText: ''
+      signedPercentText: '',
+      deviationClassification: 'unconfigured',
+      adverseMagnitudePct: null,
+      signedDifference: null,
+      colorOptions: { unavailable: true, inProgress: false }
     };
   }
 
@@ -301,7 +306,11 @@ export function formatNutrientEvaluation(evaluation, options = {}) {
       severityLabel: '',
       severityIcon: '',
       signedViolationPct: null,
-      signedPercentText: ''
+      signedPercentText: '',
+      deviationClassification: 'unconfigured',
+      adverseMagnitudePct: null,
+      signedDifference: null,
+      colorOptions: { unavailable: true, inProgress: false }
     };
   }
 
@@ -316,9 +325,18 @@ export function formatNutrientEvaluation(evaluation, options = {}) {
       severityLabel: SEVERITY_LABELS.unavailable,
       severityIcon: SEVERITY_ICONS.unavailable,
       signedViolationPct: null,
-      signedPercentText: ''
+      signedPercentText: '',
+      deviationClassification: 'unavailable',
+      adverseMagnitudePct: null,
+      signedDifference: null,
+      colorOptions: { unavailable: true, inProgress: false }
     };
   }
+
+  // Upstream lower-/upper-bound classification for deviationColor.js
+  const colorClassification = classifyNutrientDeviationForColor(evaluation, {
+    isInProgress: Boolean(options.isInProgress)
+  });
 
   // Compute graduated severity via single shared violation() implementation
   const rawTargetForSeverity = evaluation.mode === TARGET_MODES.RANGE
@@ -339,7 +357,11 @@ export function formatNutrientEvaluation(evaluation, options = {}) {
     severityLabel: sevEval.statusLabel,
     severityIcon: sevEval.icon,
     signedViolationPct,
-    signedPercentText
+    signedPercentText,
+    deviationClassification: colorClassification.classification,
+    adverseMagnitudePct: colorClassification.adverseMagnitudePct,
+    signedDifference: colorClassification.signedDifference,
+    colorOptions: colorClassification.colorOptions
   };
 
   // Evaluable
@@ -361,7 +383,11 @@ export function formatNutrientEvaluation(evaluation, options = {}) {
           severityLabel: SEVERITY_LABELS.none,
           severityIcon: SEVERITY_ICONS.none,
           signedViolationPct: signedViolationPct ?? 0,
-          signedPercentText: signedPercentText || '0.0%'
+          signedPercentText: signedPercentText || '0.0%',
+          deviationClassification: 'in_band',
+          adverseMagnitudePct: 0,
+          signedDifference: colorClassification.signedDifference,
+          colorOptions: { unavailable: false, inProgress: false }
         };
       }
       const sign = evaluation.absolute > 0 ? '+' : '-';
@@ -390,7 +416,11 @@ export function formatNutrientEvaluation(evaluation, options = {}) {
         severityLabel: SEVERITY_LABELS.none,
         severityIcon: SEVERITY_ICONS.none,
         signedViolationPct: signedViolationPct ?? 0,
-        signedPercentText: signedPercentText || '0.0%'
+        signedPercentText: signedPercentText || '0.0%',
+        deviationClassification: 'in_band',
+        adverseMagnitudePct: 0,
+        signedDifference: colorClassification.signedDifference,
+        colorOptions: { unavailable: false, inProgress: false }
       };
     }
     const sign = evaluation.absolute > 0 ? '+' : '-';
@@ -416,7 +446,11 @@ export function formatNutrientEvaluation(evaluation, options = {}) {
         severityLabel: SEVERITY_LABELS.none,
         severityIcon: SEVERITY_ICONS.none,
         signedViolationPct: 0,
-        signedPercentText: '0.0%'
+        signedPercentText: '0.0%',
+        deviationClassification: colorClassification.classification,
+        adverseMagnitudePct: 0,
+        signedDifference: colorClassification.signedDifference,
+        colorOptions: { unavailable: false, inProgress: false }
       };
     }
     const pctShort = evaluation.percentage !== null && Number.isFinite(evaluation.percentage)
@@ -444,7 +478,11 @@ export function formatNutrientEvaluation(evaluation, options = {}) {
         severityLabel: SEVERITY_LABELS.none,
         severityIcon: SEVERITY_ICONS.none,
         signedViolationPct: 0,
-        signedPercentText: '0.0%'
+        signedPercentText: '0.0%',
+        deviationClassification: colorClassification.classification,
+        adverseMagnitudePct: 0,
+        signedDifference: colorClassification.signedDifference,
+        colorOptions: { unavailable: false, inProgress: false }
       };
     }
     const pctExc = evaluation.percentage !== null && Number.isFinite(evaluation.percentage)
@@ -471,7 +509,11 @@ export function formatNutrientEvaluation(evaluation, options = {}) {
     severityLabel: SEVERITY_LABELS.none,
     severityIcon: SEVERITY_ICONS.none,
     signedViolationPct: 0,
-    signedPercentText: '0.0%'
+    signedPercentText: '0.0%',
+    deviationClassification: 'in_band',
+    adverseMagnitudePct: 0,
+    signedDifference: 0,
+    colorOptions: { unavailable: false, inProgress: false }
   };
 }
 
