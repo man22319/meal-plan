@@ -411,8 +411,16 @@ export function runSolverTestSuite() {
 
     // Step 2: Mark FoodA EATEN with quantity 100g (1 serv instead of 3 serv)
     Optimization.markIngredientEaten('meal_0', 'ing_carb');
-    state.eatenItems['meal_0_ing_carb'] = { quantity: 100, eatenQuantity: 100, servings: 1, plannedQuantity: 300 };
-    state.ateSoFar = { ing_carb: 100 };
+    state.eatenItems['meal_0_ing_carb'] = {
+      plannedQuantity: 300,
+      eatenQuantity: 100,
+      lockQuantity: 100,
+      eatenServings: 1,
+      plannedServings: 3,
+      remainingServings: 2,
+      isCompleted: false,
+      isLocked: true
+    };
 
     // Record an un-eaten actual portion on FoodB to test preserveActuals semantics:
     Optimization.recordActual('meal_0', 'ing_pro', 150, 200);
@@ -420,8 +428,8 @@ export function runSolverTestSuite() {
     // Step 3: Re-solve with preserveActuals = false
     // Invariants:
     // 1. FoodA is frozen to 100g (x_carb = 1.0)
-    // 2. FoodA remains isEaten === true
-    // 3. state.eatenItems and state.ateSoFar remain intact
+    // 2. FoodA remains isLocked === true (partial: isCompleted === false)
+    // 3. state.eatenItems remains intact
     // 4. FoodB un-eaten actual was cleared because preserveActuals: false
     // 5. FoodB and FoodC remain free optimization variables conditioned on FoodA = 100g.
     const resFalse = Optimization.solve({ preserveActuals: false });
@@ -431,10 +439,9 @@ export function runSolverTestSuite() {
 
     assert('Test 13B: EATEN FoodA quantity exactly frozen to 100g on preserveActuals: false',
       Math.abs(postA.quantity - 100) < 0.001, `Got ${postA?.quantity}`);
-    assert('Test 13B: EATEN FoodA remains isEaten === true', postA.isEaten === true);
+    assert('Test 13B: EATEN FoodA remains isLocked === true and isCompleted === false', postA.isLocked === true && postA.isCompleted === false);
     assert('Test 13B: state.eatenItems preserved across solve({ preserveActuals: false })',
-      Boolean(state.eatenItems['meal_0_ing_carb']) && state.eatenItems['meal_0_ing_carb'].quantity === 100);
-    assert('Test 13B: state.ateSoFar preserved across solve', state.ateSoFar.ing_carb === 100);
+      Boolean(state.eatenItems['meal_0_ing_carb']) && state.eatenItems['meal_0_ing_carb'].lockQuantity === 100);
     assert('Test 13B: Un-eaten actual on FoodB was cleared when preserveActuals is false',
       postB.isActual === false && !state.actuals['meal_0_ing_pro']);
 
@@ -444,7 +451,16 @@ export function runSolverTestSuite() {
 
     // Step 4: Test multiple eaten items frozen simultaneously and preserveActuals: true
     Optimization.markIngredientEaten('meal_0', 'ing_pro');
-    state.eatenItems['meal_0_ing_pro'] = { quantity: 250, eatenQuantity: 250, servings: 2.5, plannedQuantity: 200 };
+    state.eatenItems['meal_0_ing_pro'] = {
+      plannedQuantity: 200,
+      eatenQuantity: 250,
+      lockQuantity: 250,
+      eatenServings: 2.5,
+      plannedServings: 2,
+      remainingServings: 0,
+      isCompleted: true,
+      isLocked: true
+    };
 
     const resTrue = Optimization.solve({ preserveActuals: true });
     const meal0True = resTrue.result.mealResults[0];
@@ -452,8 +468,8 @@ export function runSolverTestSuite() {
     const postB2 = meal0True.items.find(i => i.id === 'ing_pro');
 
     assert('Test 13D: Multiple eaten items remain frozen (FoodA=100g, FoodB=250g)',
-      Math.abs(postA2.quantity - 100) < 0.001 && postA2.isEaten === true &&
-      Math.abs(postB2.quantity - 250) < 0.001 && postB2.isEaten === true);
+      Math.abs(postA2.quantity - 100) < 0.001 && postA2.isLocked === true &&
+      Math.abs(postB2.quantity - 250) < 0.001 && postB2.isCompleted === true);
   }
 
   // ── TEST 14: Minimum Meaningful Solver Servings & Quantities ──

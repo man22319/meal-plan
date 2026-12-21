@@ -335,7 +335,9 @@ export function runMeasuredFoodsTestSuite() {
     assert.strictEqual(cf.foodDefinitionId, '1234', 'foodDefinitionId must match source ingredient ID');
     assert.strictEqual(cf.amount, 34, 'amount must equal measured amount');
     assert.strictEqual(cf.unit, 'g', 'unit must equal canonical unit');
-    assert.strictEqual(cf.isEaten, true, 'isEaten must be automatically true');
+    assert.strictEqual(cf.isCompleted, true, 'isCompleted must be automatically true');
+    assert.strictEqual(cf.isLocked, true);
+    assert.strictEqual(cf.lockQuantity, 34);
     assert.strictEqual(cf.eatenQuantity, 34, 'eatenQuantity must equal measured amount');
     assert.strictEqual(cf.confidence.calories, 'known');
     assert.strictEqual(cf.confidence.protein, 'known');
@@ -471,8 +473,9 @@ export function runMeasuredFoodsTestSuite() {
     const cf = state.customFoods[0];
     assert.strictEqual(cf.foodDefId, '1234');
 
-    // 2. Measured food remains eaten
-    assert.strictEqual(cf.isEaten, true);
+    // 2. Measured food remains completed and locked
+    assert.strictEqual(cf.isCompleted, true);
+    assert.strictEqual(cf.isLocked, true);
 
     // 3. Measured amount remains unchanged (34 g)
     assert.strictEqual(cf.amount, 34);
@@ -594,7 +597,7 @@ export function runMeasuredFoodsTestSuite() {
     assert.strictEqual(food.amountLogged, 100, 'Initial amountLogged is 100');
     assert.strictEqual(food.amountEaten, 100, 'Initial amountEaten is 100');
     assert.strictEqual(food.amountRemaining, 0, 'Initial amountRemaining is 0');
-    assert.strictEqual(food.isEaten, true, 'Initial isEaten is true');
+    assert.strictEqual(food.isCompleted, true, 'Initial isCompleted is true');
 
     // Partial consumption: 40 g eaten
     const partRes = recordPartialConsumption(food.id, 40, state);
@@ -603,7 +606,9 @@ export function runMeasuredFoodsTestSuite() {
     assert.strictEqual(food.amountEaten, 40, 'amountEaten becomes 40');
     assert.strictEqual(food.amountRemaining, 60, 'amountRemaining becomes 60');
     assert.strictEqual(food.eatenQuantity, 40, 'eatenQuantity is 40');
-    assert.strictEqual(food.isEaten, false, 'isEaten becomes false');
+    assert.strictEqual(food.isCompleted, false, 'isCompleted becomes false');
+    assert.strictEqual(food.isLocked, true);
+    assert.strictEqual(food.lockQuantity, 40);
 
     // Cumulative update: 40 g -> 70 g (replaces cumulative, NOT 110 g)
     const updateRes = recordPartialConsumption(food.id, 70, state);
@@ -612,7 +617,9 @@ export function runMeasuredFoodsTestSuite() {
     assert.strictEqual(food.amountEaten, 70, 'amountEaten is 70 (not 110)');
     assert.strictEqual(food.amountRemaining, 30, 'amountRemaining is 30');
     assert.strictEqual(food.eatenQuantity, 70, 'eatenQuantity is 70');
-    assert.strictEqual(food.isEaten, false, 'isEaten is false');
+    assert.strictEqual(food.isCompleted, false, 'isCompleted is false');
+    assert.strictEqual(food.isLocked, true);
+    assert.strictEqual(food.lockQuantity, 70);
 
     // Negative / invalid eaten amounts rejected
     const badRes = recordPartialConsumption(food.id, -10, state);

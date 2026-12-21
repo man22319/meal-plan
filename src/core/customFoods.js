@@ -286,9 +286,12 @@ export function normalizeCustomFood(rawFood) {
     ? rawFood.amountRemaining
     : synced.remainingPhysical;
   normalized.eatenQuantity = synced.eatenPhysical;
-  normalized.isEaten = rawFood.isEaten === true
-    ? true
-    : (synced.remainingPhysical <= 0 ? (rawFood.isEaten !== false || synced.eatenPhysical > 0) : false);
+  normalized.lockQuantity = synced.eatenPhysical > 0 ? synced.eatenPhysical : null;
+  normalized.isLocked = normalized.lockQuantity !== null;
+  normalized.isCompleted = synced.plannedPhysical > 0
+    ? (synced.plannedPhysical - synced.eatenPhysical) < 1e-6
+    : (synced.eatenPhysical > 0);
+  delete normalized.isEaten;
 
   return normalized;
 }
@@ -635,7 +638,9 @@ export function addCustomFood(food) {
     servings: typeof norm.servings === 'number' ? norm.servings : null,
     eatenServings: typeof norm.eatenServings === 'number' ? norm.eatenServings : null,
     remainingServings: typeof norm.remainingServings === 'number' ? norm.remainingServings : null,
-    isEaten: norm.isEaten,
+    lockQuantity: norm.lockQuantity,
+    isLocked: norm.isLocked,
+    isCompleted: norm.isCompleted,
     eatenQuantity: norm.eatenQuantity
   };
 
@@ -676,9 +681,6 @@ export function updateCustomFood(id, patch) {
   const hasExplicitAmountRemaining = patch
     && Object.prototype.hasOwnProperty.call(patch, 'amountRemaining')
     && typeof patch.amountRemaining === 'number';
-  const hasExplicitIsEaten = patch
-    && Object.prototype.hasOwnProperty.call(patch, 'isEaten')
-    && typeof patch.isEaten === 'boolean';
   const hasExplicitServings = patch
     && Object.prototype.hasOwnProperty.call(patch, 'servings')
     && typeof patch.servings === 'number';
@@ -698,12 +700,6 @@ export function updateCustomFood(id, patch) {
     }
     if (!hasExplicitAmountRemaining) {
       delete merged.amountRemaining;
-    }
-    if (!hasExplicitIsEaten) {
-      const effectiveEaten = hasExplicitAmountEaten
-        ? (typeof patch.amountEaten === 'number' ? patch.amountEaten : patch.eatenQuantity)
-        : merged.amountEaten;
-      merged.isEaten = (patch.amount - effectiveEaten) < 1e-6;
     }
     if (!hasExplicitServings) {
       delete merged.servings;
@@ -738,7 +734,10 @@ export function updateCustomFood(id, patch) {
   if (norm.servings !== undefined) existing.servings = norm.servings;
   if (norm.eatenServings !== undefined) existing.eatenServings = norm.eatenServings;
   if (norm.remainingServings !== undefined) existing.remainingServings = norm.remainingServings;
-  existing.isEaten = norm.isEaten;
+  existing.lockQuantity = norm.lockQuantity;
+  existing.isLocked = norm.isLocked;
+  existing.isCompleted = norm.isCompleted;
+  delete existing.isEaten;
   existing.eatenQuantity = norm.eatenQuantity;
 
   return { entry: existing };
@@ -747,7 +746,7 @@ export function updateCustomFood(id, patch) {
 /**
  * Records cumulative partial consumption for a custom food / measured ingredient.
  * Updates amountEaten, derives amountRemaining = max(0, amountLogged - amountEaten),
- * and syncs eatenQuantity and isEaten.
+ * and syncs eatenQuantity, lockQuantity, isLocked, and isCompleted.
  *
  * Repeated updates overwrite the current cumulative amountEaten rather than adding to it.
  *
@@ -787,7 +786,12 @@ export function recordPartialConsumption(id, amountEaten, customState = state) {
   entry.amountEaten = synced.eatenPhysical;
   entry.amountRemaining = synced.remainingPhysical;
   entry.eatenQuantity = synced.eatenPhysical;
-  entry.isEaten = synced.remainingPhysical <= 0;
+  entry.lockQuantity = synced.eatenPhysical > 0 ? synced.eatenPhysical : null;
+  entry.isLocked = entry.lockQuantity !== null;
+  entry.isCompleted = synced.plannedPhysical > 0
+    ? (synced.plannedPhysical - synced.eatenPhysical) < 1e-6
+    : (synced.eatenPhysical > 0);
+  delete entry.isEaten;
   if (servingSize && servingSize > 0) {
     entry.servingSize = servingSize;
     entry.servings = synced.plannedServings;
@@ -1213,7 +1217,9 @@ export function createCustomFoodFromIngredient(foodDefId, actualQuantity, unit, 
     },
     ranges: scaledRanges,
     meal: null,
-    isEaten: true,
+    lockQuantity: physicalAmount > 0 ? physicalAmount : null,
+    isLocked: physicalAmount > 0,
+    isCompleted: true,
     eatenQuantity: physicalAmount
   };
 

@@ -310,6 +310,7 @@ export function runConsumptionTestSuite() {
         carbsPerServing: 0,
         fatPerServing: 3.6,
         plannedAmount: 135,
+        consolidatedEaten: 50,
         totalServings: 1.35,
         density: {
           caloriesPerUnit: 1.65,
@@ -329,6 +330,7 @@ export function runConsumptionTestSuite() {
         carbsPerServing: 28.2,
         fatPerServing: 0.3,
         plannedAmount: 200,
+        consolidatedEaten: 75,
         totalServings: 2,
         density: {
           caloriesPerUnit: 1.30,
@@ -348,6 +350,7 @@ export function runConsumptionTestSuite() {
         carbsPerServing: 12,
         fatPerServing: 8,
         plannedAmount: 300,
+        consolidatedEaten: 300,
         totalServings: 1.25,
         density: {
           caloriesPerUnit: 150 / 240,
@@ -359,13 +362,7 @@ export function runConsumptionTestSuite() {
       }
     ];
 
-    const ateSoFar = {
-      chicken: 50,
-      rice: 75,
-      milk: 300
-    };
-
-    const consumption = calculateConsumption(mockFoods, ateSoFar);
+    const consumption = calculateConsumption(mockFoods);
     const cItem = consumption.items.find(i => i.foodDefinitionId === 'chicken');
     assert.strictEqual(cItem.plannedAmount, 135);
     assert.strictEqual(cItem.eatenAmount, 50);
@@ -384,12 +381,13 @@ export function runConsumptionTestSuite() {
         name: 'Beef',
         unit: 'g',
         plannedAmount: 100,
+        consolidatedEaten: 125,
         servingSize: 100,
         density: { caloriesPerUnit: 2.0, proteinPerUnit: 0.25, carbsPerUnit: 0, fatPerUnit: 0.1 },
         meals: []
       }
     ];
-    const overeatenConsumption = calculateConsumption(overeatenFoods, { beef: 125 });
+    const overeatenConsumption = calculateConsumption(overeatenFoods);
     const beefItem = overeatenConsumption.items[0];
     assert.strictEqual(beefItem.remainingAmount, 0, 'Remaining must be 0 when eaten > planned, never negative');
 
@@ -409,6 +407,7 @@ export function runConsumptionTestSuite() {
         carbsPerServing: 0,
         fatPerServing: 3.6,
         plannedAmount: 135,
+        consolidatedEaten: 50,
         density: {
           caloriesPerUnit: 1.65,
           proteinPerUnit: 0.31,
@@ -419,7 +418,7 @@ export function runConsumptionTestSuite() {
       }
     ];
 
-    const consumption = calculateConsumption(mockFoods, { chicken: 50 });
+    const consumption = calculateConsumption(mockFoods);
     const item = consumption.items[0];
     // Remaining = 85g
     // Canonical density: 1.65 kcal/g, 0.31 P/g, 0.036 F/g
@@ -447,13 +446,13 @@ export function runConsumptionTestSuite() {
         unit: 'g',
         servingSize: 100,
         plannedAmount: 110,
+        consolidatedEaten: 50,
         density: { caloriesPerUnit: 1.65, proteinPerUnit: 0.31, carbsPerUnit: 0, fatPerUnit: 0.036 },
         meals: []
       }
     ];
 
-    const eatenHistory = { chicken: 50 };
-    const res1 = calculateConsumption(updatedPlanFoods, eatenHistory);
+    const res1 = calculateConsumption(updatedPlanFoods);
     assert.strictEqual(res1.items[0].remainingAmount, 60, '110 - 50 = 60g remaining after solver reallocation');
 
     // Case 2: Solver removes chicken entirely: Planned = 0, Ate = 50 -> Remaining = 0, unplanned record preserved
@@ -461,13 +460,14 @@ export function runConsumptionTestSuite() {
     const knownIngredients = [
       { id: 'chicken', name: 'Chicken', unit: 'g', servingSize: 100, calories: 165, protein: 31, carbs: 0, fat: 3.6 }
     ];
+    const eatenHistory = { m0_chicken: { plannedQuantity: 0, eatenQuantity: 50, lockQuantity: 50, isLocked: true, isCompleted: true } };
 
     const aggregatedUnplanned = aggregateIngredients(solverRemovedResult, [], eatenHistory, knownIngredients);
     assert.strictEqual(aggregatedUnplanned.length, 1, 'Preserves eaten food as unplanned record when planned is 0');
     assert.strictEqual(aggregatedUnplanned[0].plannedAmount, 0);
     assert.strictEqual(aggregatedUnplanned[0].unplanned, true);
 
-    const res2 = calculateConsumption(aggregatedUnplanned, eatenHistory);
+    const res2 = calculateConsumption(aggregatedUnplanned);
     assert.strictEqual(res2.items[0].eatenAmount, 50, 'Historical eaten amount preserved');
     assert.strictEqual(res2.items[0].remainingAmount, 0, 'Remaining is 0 when planned is 0');
     assert.strictEqual(res2.items[0].unplanned, true);
@@ -475,29 +475,42 @@ export function runConsumptionTestSuite() {
     console.log('[CS-8] Solver Rerun State Decoupling & Unplanned Eaten Preservation: PASSED');
   }
 
-  // ── TEST 9: Persistence of ateSoFar across Save, Load, and Reset ──
+  // ── TEST 9: Legacy ateSoFar one-time migration on load & stop writing CONSUMPTION_KEY ──
   {
     resetTestState();
-    state.ateSoFar = { ing_chicken: 75, ing_milk: 120 };
+    state.customFoods = [{
+      id: 'cf_mig', foodDefinitionId: 'ing_chicken', name: 'Chicken',
+      amount: 100, amountLogged: 100, amountEaten: 0, amountRemaining: 100,
+      unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6,
+      isCompleted: false, isLocked: false, lockQuantity: null
+    }];
+    state.result = {
+      mealResults: [{
+        id: 'm1', name: 'Breakfast',
+        items: [{ id: 'ing_chicken', foodDefinitionId: 'ing_chicken', mealId: 'm1', name: 'Chicken', plannedQuantity: 100, quantity: 100, servings: 1, servingSize: 100 }]
+      }],
+      totals: { calories: 165, protein: 31, carbs: 0, fat: 3.6 },
+      deviations: { calories: { absolute: 0, percentage: 0 }, protein: { absolute: 0, percentage: 0 }, carbs: { absolute: 0, percentage: 0 }, fat: { absolute: 0, percentage: 0 } }
+    };
     Persistence.save();
+    assert.strictEqual(global.localStorage.getItem('macroSolver_ateSoFar'), null, 'save() must stop writing CONSUMPTION_KEY');
 
-    // Verify stored in localStorage
-    const saved = JSON.parse(global.localStorage.getItem('macroSolver_ateSoFar'));
-    assert.strictEqual(saved.ing_chicken, 75);
-    assert.strictEqual(saved.ing_milk, 120);
-
-    // Reset state and restore
-    state.ateSoFar = {};
+    // Seed legacy localStorage key and reload
+    global.localStorage.setItem('macroSolver_ateSoFar', JSON.stringify({ ing_chicken: 75 }));
+    state.eatenItems = {};
+    state.result = null;
     Persistence.load();
-    assert.strictEqual(state.ateSoFar.ing_chicken, 75);
-    assert.strictEqual(state.ateSoFar.ing_milk, 120);
+    assert.strictEqual(state.eatenItems['m1_ing_chicken']?.eatenQuantity, 75, 'Legacy ateSoFar migrated into eatenItems');
+    assert.strictEqual(state.eatenItems['m1_ing_chicken']?.lockQuantity, 75);
+    assert.strictEqual(state.eatenItems['m1_ing_chicken']?.isCompleted, false);
+    assert.strictEqual(global.localStorage.getItem('macroSolver_ateSoFar'), null, 'Legacy key removed after one-time migration');
 
-    // Reset to defaults
+    // Reset to defaults clears legacy key too
+    global.localStorage.setItem('macroSolver_ateSoFar', JSON.stringify({ x: 1 }));
     Persistence.resetToDefaults();
-    assert.strictEqual(Object.keys(state.ateSoFar).length, 0, 'Reset clears ateSoFar');
     assert.strictEqual(global.localStorage.getItem('macroSolver_ateSoFar'), null);
 
-    console.log('[CS-9] Consumption State Persistence Lifecycle: PASSED');
+    console.log('[CS-9] Consumption State Persistence & Legacy Migration Lifecycle: PASSED');
   }
 
   // ── TEST 10: Consolidated Consumption planned and remaining amounts rounded to whole numbers ──
@@ -541,7 +554,7 @@ export function runConsumptionTestSuite() {
       }]
     };
     state.customFoods = [];
-    state.ateSoFar = { chicken: 40.2 };
+    state.eatenItems = { m1_chicken: { plannedQuantity: 124.6, eatenQuantity: 40.2, lockQuantity: 40.2, eatenServings: 0.402, plannedServings: 1.246, remainingServings: 0.844, isCompleted: false, isLocked: true } };
     state.ingredients = [];
 
     UI.renderConsumptionCard();
@@ -563,7 +576,7 @@ export function runConsumptionTestSuite() {
     };
     containerEl.querySelector = (sel) => (sel.includes('chicken') ? rowEl : null);
 
-    state.ateSoFar = { chicken: 50 };
+    state.eatenItems = { m1_chicken: { plannedQuantity: 124.6, eatenQuantity: 50, lockQuantity: 50, eatenServings: 0.5, plannedServings: 1.246, remainingServings: 0.746, isCompleted: false, isLocked: true } };
     UI.updateConsumptionDisplay(containerEl);
     assert.strictEqual(remTdEl.innerHTML, '75 g', 'Dynamic update rounds 74.6g to whole number 75 g');
 
@@ -606,15 +619,21 @@ export function runConsumptionTestSuite() {
     distributeConsolidatedEaten('ing_chicken', 180, mealResults, eatenItems);
 
     assert.strictEqual(eatenItems['meal_breakfast_ing_chicken']?.eatenQuantity, 100);
-    assert.strictEqual(mealResults[0].items[0].isEaten, true);
+    assert.strictEqual(eatenItems['meal_breakfast_ing_chicken']?.lockQuantity, 100);
+    assert.strictEqual(eatenItems['meal_breakfast_ing_chicken']?.isLocked, true);
+    assert.strictEqual(eatenItems['meal_breakfast_ing_chicken']?.isCompleted, true);
+    assert.strictEqual(mealResults[0].items[0].isCompleted, true);
     assert.strictEqual(mealResults[0].items[0].eatenQuantity, 100);
 
     assert.strictEqual(eatenItems['meal_lunch_ing_chicken']?.eatenQuantity, 80);
-    assert.strictEqual(mealResults[1].items[0].isEaten, false);
+    assert.strictEqual(eatenItems['meal_lunch_ing_chicken']?.lockQuantity, 80);
+    assert.strictEqual(eatenItems['meal_lunch_ing_chicken']?.isLocked, true);
+    assert.strictEqual(eatenItems['meal_lunch_ing_chicken']?.isCompleted, false);
+    assert.strictEqual(mealResults[1].items[0].isCompleted, false);
     assert.strictEqual(mealResults[1].items[0].eatenQuantity, 80);
 
     assert.strictEqual(eatenItems['meal_dinner_ing_chicken'], undefined);
-    assert.strictEqual(mealResults[2].items[0].isEaten, false);
+    assert.strictEqual(mealResults[2].items[0].isCompleted, false);
     assert.strictEqual(mealResults[2].items[0].eatenQuantity, 0);
 
     console.log('[CS-11] Deterministic Meal-Order Distribution Invariants: PASSED');
@@ -665,14 +684,16 @@ export function runConsumptionTestSuite() {
 
     Optimization.applyConsolidatedToIngredients('ing_rice', 150);
 
-    // Breakfast Rice: planned 120, allocated 120 -> isEaten = true
+    // Breakfast Rice: planned 120, allocated 120 -> isCompleted = true
     const bRice = state.result.mealResults[0].items[0];
-    assert.strictEqual(bRice.isEaten, true);
+    assert.strictEqual(bRice.isCompleted, true);
     assert.strictEqual(bRice.eatenQuantity, 120);
 
-    // Dinner Rice: planned 80, allocated 30 -> isEaten = false
+    // Dinner Rice: planned 80, allocated 30 -> isCompleted = false, isLocked = true, lockQuantity = 30
     const dRice = state.result.mealResults[1].items[0];
-    assert.strictEqual(dRice.isEaten, false);
+    assert.strictEqual(dRice.isCompleted, false);
+    assert.strictEqual(dRice.isLocked, true);
+    assert.strictEqual(dRice.lockQuantity, 30);
     assert.strictEqual(dRice.eatenQuantity, 30);
 
     // Consolidated aggregation reflects the 150g eaten
@@ -687,14 +708,13 @@ export function runConsumptionTestSuite() {
   {
     resetTestState();
     state.eatenItems = {
-      'm1_ing_chicken': { eatenQuantity: 100, plannedQuantity: 100 }
+      'm1_ing_chicken': { plannedQuantity: 100, eatenQuantity: 100, lockQuantity: 100, isLocked: true, isCompleted: true }
     };
-    state.ateSoFar = { ing_chicken: 100 };
     state.result = {
       mealResults: [
         {
           id: 'm1',
-          items: [{ id: 'ing_chicken', isEaten: true, eatenQuantity: 100 }]
+          items: [{ id: 'ing_chicken', isCompleted: true, isLocked: true, lockQuantity: 100, eatenQuantity: 100 }]
         }
       ]
     };
@@ -702,8 +722,9 @@ export function runConsumptionTestSuite() {
     Optimization.unmarkAllIngredientsEaten();
 
     assert.strictEqual(Object.keys(state.eatenItems).length, 0, 'eatenItems must be completely cleared');
-    assert.strictEqual(Object.keys(state.ateSoFar).length, 0, 'ateSoFar must be completely cleared');
-    assert.strictEqual(state.result.mealResults[0].items[0].isEaten, false);
+    assert.strictEqual(state.result.mealResults[0].items[0].isCompleted, false);
+    assert.strictEqual(state.result.mealResults[0].items[0].isLocked, false);
+    assert.strictEqual(state.result.mealResults[0].items[0].lockQuantity, null);
     assert.strictEqual(state.result.mealResults[0].items[0].eatenQuantity, 0);
 
     console.log('[CS-14] Nuclear Reset on unmarkAllIngredientsEaten: PASSED');
@@ -802,7 +823,7 @@ export function runConsumptionTestSuite() {
     assert.strictEqual(res.remainingTotals.carbs, 0, 'remainingTotals.carbs must be 0 when custom food is eaten');
     assert.strictEqual(res.remainingTotals.fat, 0, 'remainingTotals.fat must be 0 when custom food is eaten');
 
-    // Subcase: explicit isEaten === false
+    // Subcase: explicit isCompleted === false
     const uneatenCustom = [
       {
         id: 'cf_shake',
@@ -813,14 +834,14 @@ export function runConsumptionTestSuite() {
         protein: 30,
         carbs: 10,
         fat: 4,
-        isEaten: false
+        isCompleted: false
       }
     ];
     const aggUneaten = aggregateIngredients(null, uneatenCustom, {}, []);
-    const resUneaten = calculateConsumption(aggUneaten, {});
+    const resUneaten = calculateConsumption(aggUneaten);
     const itemUneaten = resUneaten.items[0];
-    assert.strictEqual(itemUneaten.eatenAmount, 0, 'isEaten: false custom food must have eatenAmount 0');
-    assert.strictEqual(itemUneaten.remainingAmount, 1, 'isEaten: false custom food must have remainingAmount 1');
+    assert.strictEqual(itemUneaten.eatenAmount, 0, 'isCompleted: false custom food must have eatenAmount 0');
+    assert.strictEqual(itemUneaten.remainingAmount, 1, 'isCompleted: false custom food must have remainingAmount 1');
     assert.strictEqual(resUneaten.eatenTotals.calories, 0);
     assert.strictEqual(resUneaten.remainingTotals.calories, 200);
 
@@ -856,13 +877,13 @@ export function runConsumptionTestSuite() {
     assert.strictEqual(resPartial.eatenTotals.protein, 20);
     assert.strictEqual(resPartial.remainingTotals.protein, 20);
 
-    // Case 2: ateSoFar overrides cf.eatenQuantity
-    const resOverride = calculateConsumption(aggPartial, { cf_bar: 1.5 });
-    const itemOverride = resOverride.items[0];
-    assert.strictEqual(itemOverride.eatenAmount, 1.5, 'ateSoFar override must win over cf.eatenQuantity');
-    assert.strictEqual(itemOverride.remainingAmount, 0.5, 'remainingAmount must be 2 - 1.5 = 0.5');
-    assert.strictEqual(resOverride.eatenTotals.calories, 300);
-    assert.strictEqual(resOverride.remainingTotals.calories, 100);
+    // Case 2: No ateSoFar override — consolidatedEaten is always the single source of truth
+    const resNoOverride = calculateConsumption(aggPartial, { cf_bar: 1.5 });
+    const itemNoOverride = resNoOverride.items[0];
+    assert.strictEqual(itemNoOverride.eatenAmount, 1, 'Extra override arg must be ignored; consolidatedEaten wins');
+    assert.strictEqual(itemNoOverride.remainingAmount, 1, 'remainingAmount must stay 2 - 1 = 1');
+    assert.strictEqual(resNoOverride.eatenTotals.calories, 200);
+    assert.strictEqual(resNoOverride.remainingTotals.calories, 200);
 
     console.log('[CS-17] Custom Foods Partial Consumption & Precedence Matrix: PASSED');
   }
@@ -999,7 +1020,7 @@ export function runConsumptionTestSuite() {
     assert.strictEqual(foodEntry.amountEaten, 40, 'amountEaten is 40 g');
     assert.strictEqual(foodEntry.amountRemaining, 60, 'amountRemaining is 60 g');
     assert.strictEqual(foodEntry.eatenQuantity, 40, 'eatenQuantity matches 40 g');
-    assert.strictEqual(foodEntry.isEaten, false, 'isEaten is false for partial');
+    assert.strictEqual(foodEntry.isCompleted, false, 'isCompleted is false for partial');
 
     // Check consolidated consumption aggregation
     const aggPartial = aggregateIngredients(state.result?.mealResults || [], state.customFoods);
@@ -1027,7 +1048,7 @@ export function runConsumptionTestSuite() {
     assert.strictEqual(foodEntry.amountEaten, 70, 'amountEaten replaces cumulative to 70 g');
     assert.strictEqual(foodEntry.amountRemaining, 30, 'amountRemaining is 30 g');
     assert.strictEqual(foodEntry.eatenQuantity, 70, 'eatenQuantity is 70 g (not 110 g)');
-    assert.strictEqual(foodEntry.isEaten, false, 'isEaten is false');
+    assert.strictEqual(foodEntry.isCompleted, false, 'isCompleted is false');
 
     const aggUpdated = aggregateIngredients(state.result?.mealResults || [], state.customFoods);
     const chickenAgg2 = aggUpdated.find(i => i.name === 'Chicken' || i.foodDefinitionId === chickenDef.id);
@@ -1048,7 +1069,7 @@ export function runConsumptionTestSuite() {
     recordPartialConsumption(foodEntry.id, 100, state);
     assert.strictEqual(foodEntry.amountEaten, 100, 'amountEaten is 100 g');
     assert.strictEqual(foodEntry.amountRemaining, 0, 'amountRemaining is 0 g');
-    assert.strictEqual(foodEntry.isEaten, true, 'isEaten becomes true');
+    assert.strictEqual(foodEntry.isCompleted, true, 'isCompleted becomes true');
 
     const aggFull = aggregateIngredients(state.result?.mealResults || [], state.customFoods);
     const consFull = calculateConsumption(aggFull);
@@ -1160,7 +1181,7 @@ export function runConsumptionTestSuite() {
                 quantity: 240,
                 plannedQuantity: 240,
                 eatenQuantity: 240,
-                isEaten: true,
+                isCompleted: true,
                 isActual: false,
                 servings: 1
               },
@@ -1171,7 +1192,7 @@ export function runConsumptionTestSuite() {
                 quantity: 100,
                 plannedQuantity: 100,
                 eatenQuantity: 100,
-                isEaten: true,
+                isCompleted: true,
                 isActual: false,
                 servings: 1
               },
@@ -1182,7 +1203,7 @@ export function runConsumptionTestSuite() {
                 quantity: 240,
                 plannedQuantity: 240,
                 eatenQuantity: 120,
-                isEaten: false,
+                isCompleted: false,
                 isActual: false,
                 servings: 1
               },
@@ -1193,7 +1214,7 @@ export function runConsumptionTestSuite() {
                 quantity: 100,
                 plannedQuantity: 100,
                 eatenQuantity: 50,
-                isEaten: false,
+                isCompleted: false,
                 isActual: false,
                 servings: 1
               },
@@ -1204,7 +1225,7 @@ export function runConsumptionTestSuite() {
                 quantity: 200,
                 plannedQuantity: 200,
                 eatenQuantity: 0,
-                isEaten: false,
+                isCompleted: false,
                 isActual: false,
                 servings: 1
               },
@@ -1215,7 +1236,7 @@ export function runConsumptionTestSuite() {
                 quantity: 103,
                 plannedQuantity: 103,
                 eatenQuantity: 0,
-                isEaten: false,
+                isCompleted: false,
                 isActual: false,
                 servings: 1
               }

@@ -3,6 +3,7 @@
 // ══════════════════════════════════════════
 
 import { state, generateId } from './core/state.js';
+import { hasAnyConsumptionState } from './core/consumptionLock.js';
 import { Optimization } from './core/solver.js';
 import { resetSolverTelemetry } from './core/solverStats.js';
 import { formatDailySummary, formatWeightTrendAndHistorySummary, formatNutritionalTrendSummary } from './core/formatters.js';
@@ -140,10 +141,7 @@ function setupEventListeners() {
 
   // Uneaten all — nuclear reset of ALL consumption state
   document.getElementById('uneaten-all-btn')?.addEventListener('click', () => {
-    const hasEaten = Boolean(state.eatenItems && Object.keys(state.eatenItems).length > 0) ||
-      Boolean(state.ateSoFar && Object.keys(state.ateSoFar).length > 0) ||
-      Boolean(state.result?.mealResults?.some(m => m.items?.some(it => it.isEaten)));
-    if (!hasEaten) return;
+    if (!hasAnyConsumptionState(state)) return;
 
     if (window.confirm('Reset all consumption? This clears all EATEN markers and consumption amounts.')) {
       Optimization.unmarkAllIngredientsEaten();

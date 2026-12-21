@@ -1058,7 +1058,7 @@ export function runAvailabilityTestSuite() {
       { id: 'ing_tur', name: 'Turkey', servingSize: 100, unit: 'g', calories: 150, protein: 30, carbs: 5, fat: 2, minServings: 0, maxServings: 5, availability: 'normal' }
     ];
     state.eatenItems = {
-      'meal_b_ing_chk': { quantity: 250, servings: 2.5 } // 2.5 servings recorded > limited cap 2.0
+      'meal_b_ing_chk': { plannedQuantity: 250, eatenQuantity: 250, lockQuantity: 250, eatenServings: 2.5, plannedServings: 2.5, remainingServings: 0, isCompleted: true, isLocked: true }
     };
 
     const outcome = Optimization.solve({ preserveActuals: true });
@@ -1066,7 +1066,7 @@ export function runAvailabilityTestSuite() {
     const dChk = outcome.result?.mealResults[1]?.items?.find(i => i.name === 'Chicken');
     const dChkServings = dChk ? dChk.servings : 0;
     const passed = Boolean(outcome.result) && (!outcome.errors || outcome.errors.length === 0) &&
-      bChk?.isEaten === true && Math.abs(bChk.quantity - 250) < 0.001 &&
+      bChk?.isCompleted === true && Math.abs(bChk.quantity - 250) < 0.001 &&
       dChkServings <= 2.001;
 
     console.log(`[AV-8] EATEN Preserved After Inventory Cap Change:`);
@@ -1087,7 +1087,7 @@ export function runAvailabilityTestSuite() {
       { id: 'ing_chk', name: 'Chicken', servingSize: 100, unit: 'g', calories: 150, protein: 30, carbs: 5, fat: 2, minServings: 0, maxServings: 5, availability: 'limited' }
     ];
     state.eatenItems = {
-      'meal_b_ing_chk': { quantity: 200, servings: 2.0 } // Exactly 2.0 servings locked = limited cap 2.0
+      'meal_b_ing_chk': { plannedQuantity: 200, eatenQuantity: 200, lockQuantity: 200, eatenServings: 2.0, plannedServings: 2.0, remainingServings: 0, isCompleted: true, isLocked: true }
     };
 
     const outcome = Optimization.solve({ preserveActuals: true });
@@ -1114,7 +1114,7 @@ export function runAvailabilityTestSuite() {
       { id: 'ing_tur', name: 'Turkey', servingSize: 100, unit: 'g', calories: 150, protein: 30, carbs: 5, fat: 2, minServings: 0, maxServings: 5, availability: 'normal' }
     ];
     state.eatenItems = {
-      'meal_b_ing_chk': { quantity: 120, servings: 1.2 } // 1.2 servings locked in breakfast; future capacity across lunch+dinner is 2.0
+      'meal_b_ing_chk': { plannedQuantity: 120, eatenQuantity: 120, lockQuantity: 120, eatenServings: 1.2, plannedServings: 1.2, remainingServings: 0, isCompleted: true, isLocked: true }
     };
 
     const outcome = Optimization.solve({ preserveActuals: true });
@@ -1167,9 +1167,14 @@ export function runAvailabilityTestSuite() {
 
     // User has consumed Meal 1: 768 mL Fat Free Milk (locked as eaten)
     state.eatenItems['meal_1_ing_milk'] = {
-      quantity: 768,
-      servings: 768 / 240,
-      plannedQuantity: 768
+      plannedQuantity: 768,
+      eatenQuantity: 768,
+      lockQuantity: 768,
+      eatenServings: 768 / 240,
+      plannedServings: 768 / 240,
+      remainingServings: 0,
+      isCompleted: true,
+      isLocked: true
     };
 
     // User has consumed Meal 2: 200 mL Fat Free Milk (recorded as actual from planned 240 mL, marked eaten)
@@ -1178,10 +1183,14 @@ export function runAvailabilityTestSuite() {
       plannedQuantityAtRecord: 240
     };
     state.eatenItems['meal_2_ing_milk'] = {
-      quantity: 200,
-      servings: 200 / 240,
       plannedQuantity: 240,
-      actualQuantity: 200
+      eatenQuantity: 200,
+      lockQuantity: 200,
+      eatenServings: 200 / 240,
+      plannedServings: 1,
+      remainingServings: 40 / 240,
+      isCompleted: false,
+      isLocked: true
     };
 
     // User marks Fat Free Milk as OUT in inventory
@@ -1201,10 +1210,11 @@ export function runAvailabilityTestSuite() {
     // Assert raw stored/extracted quantities directly
     const passed = Boolean(outcome.result) &&
       (!outcome.errors || outcome.errors.length === 0) &&
-      m1Milk?.isEaten === true &&
+      m1Milk?.isCompleted === true &&
       Math.abs(m1Milk.quantity - 768) < 0.001 &&
       m2Milk?.isActual === true &&
-      m2Milk?.isEaten === true &&
+      m2Milk?.isLocked === true &&
+      m2Milk?.isCompleted === false &&
       Math.abs(m2Milk.actualQuantity - 200) < 0.001 &&
       Math.abs(m2Milk.quantity - 200) < 0.001 &&
       Math.abs(totalMilkConsumed - 968) < 0.001 &&
@@ -1676,7 +1686,7 @@ export function runEatenMealTestSuite() {
     Optimization.markIngredientEaten('meal_0', 'ing_chk');
     const after = state.result.mealResults.map(mealItemSignature);
     const chicken = findItem(state.result.mealResults[0], 'Chicken');
-    const passed = before.every((sig, i) => sig === after[i]) && chicken?.isEaten === true;
+    const passed = before.every((sig, i) => sig === after[i]) && chicken?.isCompleted === true;
 
     console.log(`[EM-1] Marking Ingredient EATEN Does Not Change Quantities:`);
     console.log(`       Status: ${passed ? 'PASSED' : 'FAILED'}\n`);
@@ -1691,7 +1701,7 @@ export function runEatenMealTestSuite() {
     const outcome = Optimization.solve({ preserveActuals: true });
     const chickenAfter = findItem(outcome.result?.mealResults[0], 'Chicken');
     const passed = Boolean(outcome.result) && Math.abs(chickenAfter.quantity - chickenBefore) < 0.01 &&
-      chickenAfter.isEaten === true;
+      chickenAfter.isCompleted === true;
 
     console.log(`[EM-2] EATEN Ingredient Survives SOLVE:`);
     console.log(`       Status: ${passed ? 'PASSED' : 'FAILED'}\n`);
@@ -1710,7 +1720,7 @@ export function runEatenMealTestSuite() {
     const chickenAfter = findItem(outcome.result?.mealResults[0], 'Chicken');
     const lunchChanged = mealItemSignature(outcome.result?.mealResults[1]) !== lunchBefore;
     const passed = Math.abs(chickenAfter.quantity - chickenBefore) < 0.01 &&
-      chickenAfter.isEaten === true && Boolean(outcome.result) && lunchChanged;
+      chickenAfter.isCompleted === true && Boolean(outcome.result) && lunchChanged;
 
     console.log(`[EM-3] UNEATEN Re-optimized Around EATEN Ingredient:`);
     console.log(`       Chicken locked=${Math.abs(chickenAfter.quantity - chickenBefore) < 0.01} lunchChanged=${lunchChanged}`);
@@ -1729,7 +1739,7 @@ export function runEatenMealTestSuite() {
     const chk = findItem(outcome.result?.mealResults[0], 'Chicken');
     const yuc = findItem(outcome.result?.mealResults[1], 'Yuca');
     const passed = Math.abs(chk.quantity - chk0) < 0.01 && Math.abs(yuc.quantity - yuc1) < 0.01 &&
-      chk.isEaten && yuc.isEaten;
+      chk.isCompleted && yuc.isCompleted;
 
     console.log(`[EM-4] Multiple EATEN Ingredients:`);
     console.log(`       Status: ${passed ? 'PASSED' : 'FAILED'}\n`);
@@ -1742,9 +1752,9 @@ export function runEatenMealTestSuite() {
     Optimization.markIngredientEaten('meal_0', 'ing_chk');
     Optimization.unmarkIngredientEaten('meal_0', 'ing_chk');
     const chicken = findItem(state.result.mealResults[0], 'Chicken');
-    const unlocked = chicken?.isEaten !== true && !state.eatenItems['meal_0_ing_chk'];
+    const unlocked = chicken?.isCompleted !== true && !state.eatenItems['meal_0_ing_chk'];
     const outcome = Optimization.solve({ preserveActuals: true });
-    const passed = unlocked && outcome.result && findItem(outcome.result.mealResults[0], 'Chicken')?.isEaten !== true;
+    const passed = unlocked && outcome.result && findItem(outcome.result.mealResults[0], 'Chicken')?.isCompleted !== true;
 
     console.log(`[EM-5] Mark UNEATEN Again:`);
     console.log(`       Status: ${passed ? 'PASSED' : 'FAILED'}\n`);
@@ -1759,7 +1769,7 @@ export function runEatenMealTestSuite() {
     state.targets.protein = 180;
     const outcome = Optimization.solve({ preserveActuals: true });
     const chickenAfter = findItem(outcome.result?.mealResults[0], 'Chicken');
-    const passed = Math.abs(chickenAfter.quantity - chickenBefore) < 0.01 && chickenAfter.isEaten === true;
+    const passed = Math.abs(chickenAfter.quantity - chickenBefore) < 0.01 && chickenAfter.isCompleted === true;
 
     console.log(`[EM-6] EATEN Ingredient Quantity Immutable:`);
     console.log(`       Chicken ${chickenBefore?.toFixed(1)}g -> ${chickenAfter?.quantity?.toFixed(1)}g`);
@@ -1801,7 +1811,7 @@ export function runEatenMealTestSuite() {
 
     const loaded = findItem(state.result?.mealResults[0], 'Chicken');
     const passed = Boolean(stored) && Boolean(state.eatenItems['meal_0_ing_chk']) &&
-      loaded?.isEaten === true;
+      loaded?.isCompleted === true;
 
     console.log(`[EM-8] Persistence Across Reloads:`);
     console.log(`       Status: ${passed ? 'PASSED' : 'FAILED'}\n`);

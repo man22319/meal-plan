@@ -20,6 +20,7 @@ import {
   recordPartialConsumption
 } from './customFoods.js';
 import { distributeConsolidatedEaten } from './consumption.js';
+import { buildEatenItemRecord, resolveMealItemLock } from './consumptionLock.js';
 import { resolveServingSize, syncPartialServings } from './units.js';
 import {
   ALL_NUTRIENTS,
@@ -49,7 +50,7 @@ import {
  * Separate rules apply for continuous and discrete ingredients:
  * - Continuous ingredients in g or mL require at least MIN_MEANINGFUL_CONTINUOUS_QTY (2 g or 2 mL).
  * - Discrete ingredients require at least 1 discrete unit.
- * Manual recorded observations (isActual or isEaten) intentionally bypass this constraint.
+ * Manual recorded observations (isActual or isLocked) intentionally bypass this constraint.
  *
  * @param {number} quantity - Physical quantity in ingredient units
  * @param {string} unit - 'g', 'mL', etc.
@@ -469,20 +470,15 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
     ingredients.forEach((ing, i) => {
       const actualRec = getActualRecord(meal, ing, j, i, actuals);
       const eatenRec = getEatenItemRecord(meal, ing, j, i, eatenItems);
-      const isActual = Boolean(actualRec && typeof actualRec.actualQuantity === 'number');
-      const isEaten = Boolean(
-        eatenRec && (
-          typeof eatenRec.isEaten === 'boolean'
-            ? eatenRec.isEaten
-            : typeof eatenRec.quantity === 'number'
-        )
-      );
+      const lockInfo = resolveMealItemLock(actualRec, eatenRec);
+      const isActual = lockInfo.source === 'actual';
+      const isLocked = lockInfo.locked;
 
       let s = (raw && raw[`x_${i}_${j}`]) || 0;
       const z = (raw && raw[`z_${i}_${j}`]) || 0;
 
-      if (isActual || isEaten) {
-        const lockedQuantity = isActual ? Number(actualRec.actualQuantity) : Number(eatenRec.quantity);
+      if (lockInfo.locked) {
+        const lockedQuantity = Number(lockInfo.lockQuantity);
         const plannedQuantity = isActual && typeof actualRec.plannedQuantityAtRecord === 'number'
           ? actualRec.plannedQuantityAtRecord
           : (typeof eatenRec?.plannedQuantity === 'number'
@@ -502,16 +498,22 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
           const rawRecEaten = eatenRec
             ? (typeof eatenRec.eatenQuantity === 'number'
               ? eatenRec.eatenQuantity
-              : (typeof eatenRec.quantity === 'number' ? eatenRec.quantity : (isEaten ? lockedQuantity : 0)))
+              : (lockInfo.source === 'eaten' ? lockedQuantity : 0))
             : null;
           const syncedEaten = (rawRecEaten !== null && Number.isFinite(rawRecEaten) && rawRecEaten >= 0)
             ? syncPartialServings({
                 plannedPhysical: plannedQuantity,
                 eatenPhysical: rawRecEaten,
                 servingSize: ing.servingSize || 100,
-                plannedServings: plannedQuantity / (ing.servingSize || 100)
+                plannedServings: plannedQuantity / (ing.servingSize || 100),
+                clampEaten: true
               })
             : null;
+          const isCompleted = syncedEaten
+            ? (syncedEaten.plannedPhysical > 0
+              ? (syncedEaten.plannedPhysical - syncedEaten.eatenPhysical) < 1e-6
+              : syncedEaten.eatenPhysical > 0)
+            : false;
 
           items.push({
             id: ing.id,
@@ -525,7 +527,9 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
             plannedQuantity,
             actualQuantity: isActual ? Number(actualRec.actualQuantity) : null,
             isActual,
-            isEaten,
+            isLocked,
+            lockQuantity: lockInfo.lockQuantity,
+            isCompleted,
             ...(syncedEaten ? {
               eatenQuantity: syncedEaten.eatenPhysical,
               eatenServings: syncedEaten.eatenServings,
@@ -609,7 +613,9 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
             plannedQuantity,
             actualQuantity: null,
             isActual: false,
-            isEaten: false,
+            isLocked: false,
+            lockQuantity: null,
+            isCompleted: false,
             isMicroServing,
             unit: ing.unit,
             servings: s,
@@ -1587,7 +1593,7 @@ export function buildDietMilpModel(customState = state, {
     const dMacro = ing.calories - (4 * ing.protein + 4 * ing.carbs + 9 * ing.fat);
 
     const isMeasuredEaten = customFoods.some(cf =>
-      cf.isEaten !== false && (
+      ((cf.amountEaten || 0) > 0 || cf.isCompleted === true) && (
         (cf.foodDefId && String(cf.foodDefId).toUpperCase() === String(ing.id).toUpperCase()) ||
         (cf.foodDefinitionId && String(cf.foodDefinitionId).toUpperCase() === String(ing.id).toUpperCase())
       )
@@ -1606,10 +1612,9 @@ export function buildDietMilpModel(customState = state, {
 
       const actualRec = getActualRecord(meal, ing, j, i, actuals);
       const eatenRec = getEatenItemRecord(meal, ing, j, i, eatenItems);
-      const lockQty = (actualRec && typeof actualRec.actualQuantity === 'number')
-        ? actualRec.actualQuantity
-        : (eatenRec && typeof eatenRec.quantity === 'number' ? eatenRec.quantity : null);
-      const isRecorded = lockQty !== null;
+      const lockInfo = resolveMealItemLock(actualRec, eatenRec);
+      const lockQty = lockInfo.lockQuantity;
+      const isRecorded = lockInfo.locked;
 
       if (isRecorded) {
         // Recorded actual quantity is an immutable physical observation
@@ -3250,27 +3255,19 @@ export const Optimization = {
       existingEaten > 0 &&
       existingEaten < plannedQty;
     const eatenQty = hasExistingPartial ? existingEaten : Number(item.quantity);
-    const synced = syncPartialServings({
-      plannedPhysical: plannedQty,
-      eatenPhysical: eatenQty,
+    const canonicalRec = buildEatenItemRecord({
+      plannedQuantity: plannedQty,
+      eatenQuantity: eatenQty,
       servingSize: resolveServingSize(item, state.ingredients),
       plannedServings: item.servings ?? null,
     });
-    state.eatenItems[`${mealId}_${ingId}`] = {
-      eatenQuantity: synced.eatenPhysical,
-      plannedQuantity: synced.plannedPhysical,
-      eatenServings: synced.eatenServings,
-      plannedServings: synced.plannedServings,
-      remainingServings: synced.remainingServings,
-      quantity: synced.eatenPhysical,
-      servings: synced.eatenServings,
-      actualQuantity: item.actualQuantity ?? null,
-      isEaten: true
-    };
-    item.isEaten = true;
-    item.eatenQuantity = synced.eatenPhysical;
-    item.eatenServings = synced.eatenServings;
-    item.remainingServings = synced.remainingServings;
+    state.eatenItems[`${mealId}_${ingId}`] = canonicalRec;
+    item.eatenQuantity = canonicalRec.eatenQuantity;
+    item.eatenServings = canonicalRec.eatenServings;
+    item.remainingServings = canonicalRec.remainingServings;
+    item.lockQuantity = canonicalRec.lockQuantity;
+    item.isLocked = canonicalRec.isLocked;
+    item.isCompleted = canonicalRec.isCompleted;
     return { result: state.result };
   },
 
@@ -3280,7 +3277,9 @@ export const Optimization = {
     delete state.eatenItems[`${mealId}_${ingId}`];
     const item = findResultItem(mealId, ingId);
     if (item) {
-      item.isEaten = false;
+      item.isCompleted = false;
+      item.isLocked = false;
+      item.lockQuantity = null;
       item.eatenQuantity = 0;
       item.eatenServings = 0;
       item.remainingServings = item.servings ?? 0;
@@ -3296,26 +3295,32 @@ export const Optimization = {
     const item = findResultItem(mealId, ingId);
     const rec = getEatenItemRecord(meal || { id: mealId }, ing || { id: ingId, name: ingId }, idx, 0)
       || (state.eatenItems && state.eatenItems[`${mealId}_${ingId}`]);
-    const isExplicitlyEaten = rec
-      ? (typeof rec === 'object' && typeof rec.isEaten === 'boolean'
-        ? rec.isEaten
-        : (typeof item?.isEaten === 'boolean' ? item.isEaten : Boolean(typeof rec === 'object' && typeof rec.quantity === 'number')))
-      : Boolean(item?.isEaten);
-    if (isExplicitlyEaten) {
+    const hasProgressOrLock = rec
+      ? Boolean(rec.isLocked || (typeof rec.eatenQuantity === 'number' && rec.eatenQuantity > 0) || rec.isCompleted)
+      : Boolean(item?.isLocked || (typeof item?.eatenQuantity === 'number' && item.eatenQuantity > 0) || item?.isCompleted);
+    if (hasProgressOrLock) {
       return Optimization.unmarkIngredientEaten(mealRef, ingRef);
     }
     return Optimization.markIngredientEaten(mealRef, ingRef);
   },
 
   unmarkAllIngredientsEaten() {
-    // Nuclear reset: clear all consumption state
+    // Nuclear reset: clear all consumption state consistently across eatenItems, meal items, and customFoods
     state.eatenItems = {};
-    state.ateSoFar = {};
+    if (Array.isArray(state.customFoods)) {
+      state.customFoods.forEach(cf => {
+        if ((cf?.amountEaten || 0) > 0 || cf?.isCompleted || cf?.isLocked) {
+          recordPartialConsumption(cf.id, 0, state);
+        }
+      });
+    }
     if (state.result?.mealResults) {
       state.result.mealResults.forEach(meal => {
         if (Array.isArray(meal.items)) {
           meal.items.forEach(item => {
-            item.isEaten = false;
+            item.isCompleted = false;
+            item.isLocked = false;
+            item.lockQuantity = null;
             item.eatenQuantity = 0;
             item.eatenServings = 0;
             item.remainingServings = item.servings ?? 0;

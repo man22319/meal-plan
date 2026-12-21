@@ -10,7 +10,6 @@ export const RESULT_KEY = 'macroSolver_result';
 export const WEIGHT_KEY = 'macroSolver_weights';
 export const INTAKE_KEY = 'macroSolver_intake';
 export const CUSTOM_FOODS_KEY = 'macroSolver_customFoods';
-export const CONSUMPTION_KEY = 'macroSolver_ateSoFar';
 export const COLLAPSE_KEY = 'macroSolver_sectionCollapse';
 export const COLLAPSE_KEY_PREFIX = 'macroSolver_collapse_';
 
@@ -207,7 +206,6 @@ export const state = {
   targetWeight: null,
   intakeHistory: {},
   customFoods: [],
-  ateSoFar: {},
   result: null,
   backfillReport: null
 };
@@ -358,7 +356,8 @@ export function generateStateFingerprint(customState = state) {
       ranges: cf.ranges,
       meal: cf.meal,
       foodDefId: cf.foodDefId || cf.foodDefinitionId || null,
-      isEaten: Boolean(cf.isEaten)
+      amountEaten: typeof cf.amountEaten === 'number' ? cf.amountEaten : 0,
+      isCompleted: Boolean(cf.isCompleted)
     }))
   };
 

@@ -767,9 +767,10 @@ export function runNutrientTargetsTestSuite() {
     assert.strictEqual(res.combinedDeviations.sodium.met, true); // 400 <= 600
     assert.strictEqual(res.combinedDeviations.potassium.absolute, 200); // 1000 - 800
 
-    // Partial consumption accounting: planned minus consumed = remaining
-    const agg = aggregateIngredients(res, state.customFoods, state.eatenItems, state.ingredients);
-    const cons = calculateConsumption(agg, { CHK1: 40 }); // 40g of 100g Chicken eaten, custom bowl eaten
+    // Partial consumption accounting: planned minus consumed = remaining (via canonical eatenItems)
+    const testEaten = { [res.mealResults[0].id + '_CHK1']: { plannedQuantity: 100, eatenQuantity: 40, lockQuantity: 40, isLocked: true, isCompleted: false } };
+    const agg = aggregateIngredients(res, state.customFoods, testEaten, state.ingredients);
+    const cons = calculateConsumption(agg); // 40g of 100g Chicken eaten, custom bowl eaten
     assert.ok(approxEqual(cons.plannedTotals.sodium, 400));
     assert.ok(approxEqual(cons.eatenTotals.sodium, 340)); // 40 + 300
     assert.ok(approxEqual(cons.remainingTotals.sodium, 60)); // 60 remaining from Chicken

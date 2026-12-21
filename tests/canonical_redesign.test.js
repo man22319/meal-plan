@@ -139,7 +139,9 @@ export function runCanonicalRedesignTestSuite() {
     assert.strictEqual(mochaMealItem.eatenQuantity, 325);
     assert.strictEqual(mochaMealItem.eatenServings, 1);
     assert.strictEqual(mochaMealItem.remainingServings, 2);
-    assert.strictEqual(mochaMealItem.isEaten, false);
+    assert.strictEqual(mochaMealItem.isCompleted, false);
+    assert.strictEqual(mochaMealItem.isLocked, true);
+    assert.strictEqual(mochaMealItem.lockQuantity, 325);
 
     const agg = aggregateIngredients({ mealResults }, [], eatenItems, []);
     const cons = calculateConsumption(agg, {});
@@ -396,7 +398,6 @@ export function runCanonicalRedesignTestSuite() {
 
     // Apply partial consumption of 1 serving (= 325 mL) on Mocha Shake
     Optimization.applyConsolidatedToIngredients('mocha', 325);
-    state.ateSoFar.mocha = 325;
     UI.renderResults({ scroll: false });
 
     const cardsHtml = elements['meal-result-cards'].innerHTML;

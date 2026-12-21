@@ -668,7 +668,7 @@ export function runCustomFoodsTestSuite() {
   resetTestState();
   const outcome = solveModel(state);
   state.result = outcome.result;
-  state.result.mealResults[0].items[0].isEaten = true;
+  state.result.mealResults[0].items[0].isCompleted = true;
   const eatenIng = state.result.mealResults[0].items[0];
 
   const snap = createIntakeSnapshot(state, '2026-09-02');
@@ -683,7 +683,7 @@ export function runCustomFoodsTestSuite() {
   assert.strictEqual(snap.totals.proteinUnknown, false);
 
   // When 0 items eaten and 0 custom foods: returns empty snapshot with 0 totals
-  state.result.mealResults[0].items[0].isEaten = false;
+  state.result.mealResults[0].items[0].isCompleted = false;
   const emptySnap = createIntakeSnapshot(state, '2026-09-02');
   assert.ok(emptySnap);
   assert.strictEqual(emptySnap.eatenItemCount, 0);
@@ -735,7 +735,7 @@ export function runCustomFoodsTestSuite() {
   resetTestState();
   const outcome = solveModel(state);
   state.result = outcome.result;
-  state.result.mealResults[0].items[0].isEaten = true;
+  state.result.mealResults[0].items[0].isCompleted = true;
   const eatenIng = state.result.mealResults[0].items[0];
   assert.ok(eatenIng.name, 'Eaten ingredient exists');
 
@@ -781,7 +781,7 @@ export function runCustomFoodsTestSuite() {
   resetTestState();
   const outcome = solveModel(state);
   state.result = outcome.result;
-  state.result.mealResults[0].items[0].isEaten = true; // 1 eaten ingredient
+  state.result.mealResults[0].items[0].isCompleted = true; // 1 eaten ingredient
 
   // Add 1 food assigned to Breakfast, 1 food assigned to Lunch, 1 unassigned
   addCustomFood({
@@ -845,7 +845,7 @@ export function runCustomFoodsTestSuite() {
   // Case A: 1 eaten ingredient (with protein) + 1 custom food with unknown protein
   const outcome = solveModel(state);
   state.result = outcome.result;
-  state.result.mealResults[0].items[0].isEaten = true;
+  state.result.mealResults[0].items[0].isCompleted = true;
 
   addCustomFood({
     name: 'Mystery Snack',
@@ -1087,7 +1087,9 @@ export function runCustomFoodsTestSuite() {
   assert.strictEqual(cf.amountLogged, 100);
   assert.strictEqual(cf.amountEaten, 40);
   assert.strictEqual(cf.amountRemaining, 60);
-  assert.strictEqual(cf.isEaten, false);
+  assert.strictEqual(cf.isCompleted, false);
+  assert.strictEqual(cf.isLocked, true);
+  assert.strictEqual(cf.lockQuantity, 40);
 
   // 2. Cumulative update: 70 g eaten (cumulative, replaces 40 g, NOT 110 g)
   const resUpdate = recordPartialConsumption(cf.id, 70, state);
@@ -1095,7 +1097,9 @@ export function runCustomFoodsTestSuite() {
   assert.strictEqual(cf.amountLogged, 100);
   assert.strictEqual(cf.amountEaten, 70);
   assert.strictEqual(cf.amountRemaining, 30);
-  assert.strictEqual(cf.isEaten, false);
+  assert.strictEqual(cf.isCompleted, false);
+  assert.strictEqual(cf.isLocked, true);
+  assert.strictEqual(cf.lockQuantity, 70);
 
   // 3. Repeated update: Setting 70 g again is idempotent
   recordPartialConsumption(cf.id, 70, state);
@@ -1106,7 +1110,9 @@ export function runCustomFoodsTestSuite() {
   recordPartialConsumption(cf.id, 100, state);
   assert.strictEqual(cf.amountEaten, 100);
   assert.strictEqual(cf.amountRemaining, 0);
-  assert.strictEqual(cf.isEaten, true);
+  assert.strictEqual(cf.isCompleted, true);
+  assert.strictEqual(cf.isLocked, true);
+  assert.strictEqual(cf.lockQuantity, 100);
 
   console.log('[CF-28] Custom Food Partial Consumption Cumulative Accounting: PASSED');
 }

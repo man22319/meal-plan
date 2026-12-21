@@ -19,6 +19,7 @@ import {
   getActualRecord,
   getEatenItemRecord
 } from './solver.js';
+import { resolveMealItemLock } from './consumptionLock.js';
 import {
   resolveIngredientMeasurement,
   validateIngredientMacros,
@@ -231,13 +232,11 @@ function computeIngredientServingBounds(ingredient, s, meta, { maxQuantityConstr
   const unrecordedMealsCount = meals.filter((meal, j) => {
     const a = getActualRecord(meal, ingredient, j, -1, actuals);
     const e = getEatenItemRecord(meal, ingredient, j, -1, eatenItems);
-    const hasActual = Boolean(a && typeof a.actualQuantity === 'number');
-    const hasEaten = Boolean(e && typeof e.quantity === 'number');
-    return !hasActual && !hasEaten;
+    return !resolveMealItemLock(a, e).locked;
   }).length;
 
   const isMeasuredEaten = customFoods.some(cf =>
-    cf.isEaten !== false && (
+    ((cf.amountEaten || 0) > 0 || cf.isCompleted === true) && (
       (cf.foodDefId && String(cf.foodDefId).toUpperCase() === String(ingredient.id).toUpperCase()) ||
       (cf.foodDefinitionId && String(cf.foodDefinitionId).toUpperCase() === String(ingredient.id).toUpperCase())
     )

@@ -392,9 +392,10 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.strictEqual(res.combinedTotals.sodiumUnknown, false);
     assert.strictEqual(res.combinedTotals.potassiumUnknown, false);
 
-    // Consolidated consumption matches combined planned totals
-    const agg = aggregateIngredients(res, state.customFoods, state.eatenItems, state.ingredients);
-    const cons = calculateConsumption(agg, { INGA: 60 }); // 60g Oats eaten, Chicken & Sauce
+    // Consolidated consumption matches combined planned totals (via canonical eatenItems)
+    const testEaten = { [res.mealResults[0].id + '_INGA']: { plannedQuantity: 60, eatenQuantity: 60, lockQuantity: 60, isLocked: true, isCompleted: true } };
+    const agg = aggregateIngredients(res, state.customFoods, testEaten, state.ingredients);
+    const cons = calculateConsumption(agg); // 60g Oats eaten, Chicken & Sauce
     assert.ok(approxEqual(cons.plannedTotals.fiber, 8.5));
     assert.ok(approxEqual(cons.plannedTotals.sodium, 241.8));
     assert.ok(approxEqual(cons.plannedTotals.potassium, 647.2));
@@ -454,8 +455,8 @@ export function runSodiumFiberPotassiumTestSuite() {
           id: 'meal_breakfast',
           name: 'Breakfast',
           items: [
-            { id: 'OATS', name: 'Oats', quantity: 60, unit: 'g', servings: 1.5, servingSize: 40, isEaten: true },
-            { id: 'YUCA', name: 'Yuca', quantity: 100, unit: 'g', servings: 1.0, servingSize: 100, isEaten: true }
+            { id: 'OATS', name: 'Oats', quantity: 60, unit: 'g', servings: 1.5, servingSize: 40, isCompleted: true },
+            { id: 'YUCA', name: 'Yuca', quantity: 100, unit: 'g', servings: 1.0, servingSize: 100, isCompleted: true }
           ]
         }
       ]
@@ -724,7 +725,7 @@ export function runSodiumFiberPotassiumTestSuite() {
             quantity: 60,
             unit: 'g',
             servings: 1.5,
-            isEaten: true,
+            isCompleted: true,
             isActual: false,
             isCustomFood: false,
             nutrients: { calories: 225, protein: 7.5, carbs: 40.5, fat: 4.5 }
@@ -737,7 +738,7 @@ export function runSodiumFiberPotassiumTestSuite() {
             quantity: 150,
             unit: 'g',
             servings: 1.5,
-            isEaten: true,
+            isCompleted: true,
             isActual: true,
             isCustomFood: false,
             nutrients: { calories: 247.5, protein: 46.5, carbs: 0, fat: 5.4 }
@@ -750,7 +751,7 @@ export function runSodiumFiberPotassiumTestSuite() {
             quantity: 103,
             unit: 'g',
             servings: 1.0,
-            isEaten: true,
+            isCompleted: true,
             isActual: false,
             isCustomFood: false,
             nutrients: { calories: 180, protein: 3, carbs: 42, fat: 0 }
@@ -772,7 +773,7 @@ export function runSodiumFiberPotassiumTestSuite() {
             quantity: 1,
             unit: 'bowl',
             servings: 1,
-            isEaten: true,
+            isCompleted: true,
             isActual: true,
             isCustomFood: true,
             nutrients: { calories: 700, protein: 40, carbs: 60, fat: 25 }
@@ -893,14 +894,14 @@ export function runSodiumFiberPotassiumTestSuite() {
           id: 'meal_breakfast',
           name: 'Breakfast',
           items: [
-            { id: 'OATS', name: 'Oats', quantity: 55, unit: 'g', servings: 55 / 40, servingSize: 40, isEaten: true }
+            { id: 'OATS', name: 'Oats', quantity: 55, unit: 'g', servings: 55 / 40, servingSize: 40, isCompleted: true }
           ]
         },
         {
           id: 'meal_dinner',
           name: 'Dinner',
           items: [
-            { id: 'CHCK', name: 'Chicken', quantity: 140, unit: 'g', servings: 1.4, servingSize: 100, isEaten: true }
+            { id: 'CHCK', name: 'Chicken', quantity: 140, unit: 'g', servings: 1.4, servingSize: 100, isCompleted: true }
           ]
         }
       ]
@@ -957,7 +958,7 @@ export function runSodiumFiberPotassiumTestSuite() {
             quantity: 80,
             unit: 'g',
             servings: 2,
-            isEaten: true,
+            isCompleted: true,
             isCustomFood: false,
             nutrients: { calories: 300, protein: 10, carbs: 54, fat: 6 }
           },
@@ -969,7 +970,7 @@ export function runSodiumFiberPotassiumTestSuite() {
             quantity: 100,
             unit: 'g',
             servings: 1,
-            isEaten: true,
+            isCompleted: true,
             isCustomFood: false,
             nutrients: { calories: 165, protein: 31, carbs: 0, fat: 3.6 }
           }
@@ -1051,7 +1052,7 @@ export function runSodiumFiberPotassiumTestSuite() {
           id: 'meal_lunch',
           name: 'Lunch',
           items: [
-            { id: 'CHCK', name: 'Chicken', quantity: 100, unit: 'g', servings: 1, servingSize: 100, isEaten: true }
+            { id: 'CHCK', name: 'Chicken', quantity: 100, unit: 'g', servings: 1, servingSize: 100, isCompleted: true }
           ]
         }
       ]
@@ -1110,7 +1111,7 @@ export function runSodiumFiberPotassiumTestSuite() {
               quantity: 60,
               unit: 'g',
               servings: 1.5,
-              isEaten: true,
+              isCompleted: true,
               isCustomFood: false,
               nutrients: { calories: 225, protein: 7.5, carbs: 40.5, fat: 4.5 }
             }

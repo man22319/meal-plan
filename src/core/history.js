@@ -168,8 +168,8 @@ function collectEatenIngredients(stateObj) {
     if (!meal.items || !Array.isArray(meal.items)) return;
 
     meal.items.forEach(item => {
-      // Only snapshot items that have been explicitly marked EATEN
-      if (!item.isEaten) return;
+      // Only snapshot items that have been completed
+      if (!item.isCompleted) return;
 
       // Look up current ingredient metadata to freeze nutrient values
       const ing = findIngredientForLogItem(item, stateObj.ingredients || []);
@@ -200,7 +200,7 @@ function collectEatenIngredients(stateObj) {
         quantity: item.quantity,
         unit: item.unit || ingMeta.unit || 'g',
         servings: Number(servings.toFixed(4)),
-        isEaten: true,
+        isCompleted: true,
         isActual: Boolean(item.isActual),
         isCustomFood: false,
         nutrients: {
@@ -238,7 +238,7 @@ function collectCustomFoods(stateObj) {
       quantity: cf.amount,
       unit: cf.unit,
       servings: typeof cf.servings === 'number' && Number.isFinite(cf.servings) ? cf.servings : 1,
-      isEaten: true,
+      isCompleted: true,
       isActual: true,
       isCustomFood: true,
       confidence: cf.confidence ? { ...cf.confidence } : null,

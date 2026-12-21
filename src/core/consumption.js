@@ -13,6 +13,7 @@
 import { generateId } from './state.js';
 import { ADDITIONAL_NUTRIENTS, parseOptionalNutrient, scaleNutrientByServings } from './nutrients.js';
 import { resolveFoodQuantityMode, resolveServingSize, syncPartialServings } from './units.js';
+import { buildEatenItemRecord } from './consumptionLock.js';
 
 /**
  * Duplicates a meal item instance while preserving its food definition
@@ -181,7 +182,7 @@ export function getConsolidatedEaten(foodDefId, eatenItems = {}, mealResults = [
  * for a given food definition. Uses deterministic meal-order allocation:
  * fills each item up to its plannedQuantity before moving to the next.
  *
- * Mutates the eatenItems map directly and also updates result items' isEaten flag.
+ * Mutates the eatenItems map directly and also updates result items' completion/lock flags.
  *
  * @param {string} foodDefId - The food definition ID to distribute for
  * @param {number} totalEaten - The total amount to distribute
@@ -215,23 +216,27 @@ export function distributeConsolidatedEaten(foodDefId, totalEaten, mealResults, 
       });
 
       if (allocate > 0) {
-        eatenItems[key] = {
-          eatenQuantity: synced.eatenPhysical,
-          plannedQuantity: synced.plannedPhysical,
-          eatenServings: synced.eatenServings,
-          plannedServings: synced.plannedServings,
-          remainingServings: synced.remainingServings,
-        };
-        item.eatenQuantity = synced.eatenPhysical;
-        item.eatenServings = synced.eatenServings;
-        item.remainingServings = synced.remainingServings;
-        item.isEaten = synced.remainingPhysical <= 0;
+        const canonicalRec = buildEatenItemRecord({
+          plannedQuantity: planned,
+          eatenQuantity: allocate,
+          servingSize,
+          plannedServings: item.servings ?? null,
+        });
+        eatenItems[key] = canonicalRec;
+        item.eatenQuantity = canonicalRec.eatenQuantity;
+        item.eatenServings = canonicalRec.eatenServings;
+        item.remainingServings = canonicalRec.remainingServings;
+        item.lockQuantity = canonicalRec.lockQuantity;
+        item.isLocked = canonicalRec.isLocked;
+        item.isCompleted = canonicalRec.isCompleted;
       } else {
         delete eatenItems[key];
         item.eatenQuantity = 0;
         item.eatenServings = 0;
         item.remainingServings = synced.plannedServings;
-        item.isEaten = false;
+        item.lockQuantity = null;
+        item.isLocked = false;
+        item.isCompleted = false;
       }
 
       remaining -= allocate;
@@ -393,7 +398,7 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
       // 1. Explicit eaten quantity in eatenItems state map
       // 2. Explicit cf.amountEaten property on custom food object
       // 3. Explicit cf.eatenQuantity property on custom food object
-      // 4. Explicit cf.isEaten === false (marked uneaten -> 0)
+      // 4. Explicit cf.isCompleted === false with no eaten amount (-> 0)
       // 5. Default: loggedQty (custom foods represent fixed consumed nutrition already eaten)
       let itemEaten = loggedQty;
       const mealKey = `${cf.meal || 'custom'}_${foodDefId}`;
@@ -406,7 +411,7 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
         itemEaten = cf.amountEaten;
       } else if (typeof cf.eatenQuantity === 'number') {
         itemEaten = cf.eatenQuantity;
-      } else if (cf.isEaten === false) {
+      } else if (cf.isCompleted === false) {
         itemEaten = 0;
       }
 
@@ -560,7 +565,7 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
  * @param {Array} aggregatedFoods - Output of aggregateIngredients (includes consolidatedEaten)
  * @returns {Object} Consumption state with items and daily remaining totals
  */
-export function calculateConsumption(aggregatedFoods = [], ateSoFar = {}) {
+export function calculateConsumption(aggregatedFoods = []) {
   const items = [];
   const PRIMARY_MACROS = ['calories', 'protein', 'carbs', 'fat'];
   const remainingTotals = {
@@ -601,17 +606,8 @@ export function calculateConsumption(aggregatedFoods = [], ateSoFar = {}) {
   };
 
   aggregatedFoods.forEach(food => {
-    // Precedence:
-    // 1. Explicit ateSoFar override for this food definition
-    // 2. Individual meal-item consolidated eaten derivation (food.consolidatedEaten)
-    let rawEaten;
-    if (typeof ateSoFar?.[food.foodDefinitionId] === 'number') {
-      rawEaten = ateSoFar[food.foodDefinitionId];
-    } else if (typeof food.consolidatedEaten === 'number') {
-      rawEaten = food.consolidatedEaten;
-    } else {
-      rawEaten = 0;
-    }
+    // Single source of truth: individual meal-item / custom-food consolidated derivation.
+    const rawEaten = typeof food.consolidatedEaten === 'number' ? food.consolidatedEaten : 0;
     const synced = syncPartialServings({
       plannedPhysical: food.plannedAmount ?? 0,
       eatenPhysical: rawEaten,

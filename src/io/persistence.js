@@ -19,7 +19,6 @@ import {
   WEIGHT_KEY,
   INTAKE_KEY,
   CUSTOM_FOODS_KEY,
-  CONSUMPTION_KEY,
   DEFAULT_INGREDIENTS,
   DEFAULT_TARGETS,
   DEFAULT_TARGET_MODES,
@@ -33,10 +32,14 @@ import {
   SUPPORTED_TARGET_MODES,
   normalizeTargetConfig
 } from '../core/nutrients.js';
-import { isValidCustomFoodEntry, normalizeCustomFood } from '../core/customFoods.js';
-import { resolveServingSize, syncPartialServings } from '../core/units.js';
+import { isValidCustomFoodEntry, normalizeCustomFood, recordPartialConsumption } from '../core/customFoods.js';
+import { distributeConsolidatedEaten } from '../core/consumption.js';
+import { normalizeEatenItemRecord } from '../core/consumptionLock.js';
+import { resolveServingSize } from '../core/units.js';
 import { recalculateIntakeHistory } from '../core/history.js';
 import { getEatenItemRecord, recalculateSolverResultMicros } from '../core/solver.js';
+
+const LEGACY_CONSUMPTION_KEY = 'macroSolver_' + 'ateSoFar';
 
 export const Persistence = {
   save() {
@@ -65,7 +68,6 @@ export const Persistence = {
       localStorage.setItem(WEIGHT_KEY, JSON.stringify(state.weightHistory || {}));
       localStorage.setItem(INTAKE_KEY, JSON.stringify(state.intakeHistory || {}));
       localStorage.setItem(CUSTOM_FOODS_KEY, JSON.stringify(state.customFoods || []));
-      localStorage.setItem(CONSUMPTION_KEY, JSON.stringify(state.ateSoFar || {}));
       if (state.result) {
         localStorage.setItem(RESULT_KEY, JSON.stringify({
           ...state.result,
@@ -262,18 +264,6 @@ export const Persistence = {
         }
       }
 
-      const rawConsumption = localStorage.getItem(CONSUMPTION_KEY);
-      if (rawConsumption) {
-        try {
-          const parsedConsumption = JSON.parse(rawConsumption);
-          if (parsedConsumption && typeof parsedConsumption === 'object' && !Array.isArray(parsedConsumption)) {
-            state.ateSoFar = parsedConsumption;
-          }
-        } catch {
-          state.ateSoFar = {};
-        }
-      }
-
       const rawResult = localStorage.getItem(RESULT_KEY);
       if (rawResult) {
         const parsedResult = JSON.parse(rawResult);
@@ -283,44 +273,77 @@ export const Persistence = {
             state.actuals = parsedResult.actuals;
           }
           if (parsedResult.eatenItems && typeof parsedResult.eatenItems === 'object' && !Array.isArray(parsedResult.eatenItems)) {
-            state.eatenItems = parsedResult.eatenItems;
+            const normalizedEatenItems = {};
+            Object.entries(parsedResult.eatenItems).forEach(([k, v]) => {
+              const norm = normalizeEatenItemRecord(v);
+              if (norm) normalizedEatenItems[k] = norm;
+            });
+            state.eatenItems = normalizedEatenItems;
             state.result.mealResults.forEach((meal, mealIdx) => {
               if (Array.isArray(meal.items)) {
                 meal.items.forEach(item => {
                   const mealId = item.mealId || meal.id;
                   const ingId = item.id || item.foodDefinitionId;
                   const key = `${mealId}_${ingId}`;
-                  const rec = state.eatenItems[key] || getEatenItemRecord(meal, item, mealIdx, 0, state.eatenItems);
-                  if (rec !== null && rec !== undefined) {
-                    const rawEatenQty = typeof rec === 'object' ? (rec.eatenQuantity ?? rec.quantity) : Number(rec);
-                    const eatenQty = (typeof rawEatenQty === 'number' && Number.isFinite(rawEatenQty) && rawEatenQty >= 0)
-                      ? rawEatenQty
-                      : null;
-                    if (eatenQty === null) return;
+                  const rawRec = parsedResult.eatenItems[key] || getEatenItemRecord(meal, item, mealIdx, 0, parsedResult.eatenItems);
+                  if (rawRec !== null && rawRec !== undefined) {
                     const plannedQty = item.plannedQuantity ?? item.quantity ?? 0;
-                    const synced = syncPartialServings({
-                      plannedPhysical: plannedQty,
-                      eatenPhysical: eatenQty,
+                    const canonical = normalizeEatenItemRecord(rawRec, {
+                      plannedQuantity: plannedQty,
                       servingSize: resolveServingSize(item, state.ingredients),
                       plannedServings: item.servings ?? null,
                     });
-                    item.eatenQuantity = synced.eatenPhysical;
-                    item.eatenServings = synced.eatenServings;
-                    item.remainingServings = synced.remainingServings;
-                    if (typeof rec === 'object' && typeof rec.isEaten === 'boolean') {
-                      item.isEaten = rec.isEaten;
-                    } else if (item.isEaten === true) {
-                      item.isEaten = true;
-                    } else if (typeof rec === 'object' && typeof rec.quantity === 'number' && rec.quantity > 0) {
-                      item.isEaten = true;
-                    } else {
-                      item.isEaten = synced.remainingPhysical <= 0;
-                    }
+                    if (!canonical) return;
+                    state.eatenItems[key] = canonical;
+                    item.eatenQuantity = canonical.eatenQuantity;
+                    item.eatenServings = canonical.eatenServings;
+                    item.remainingServings = canonical.remainingServings;
+                    item.lockQuantity = canonical.lockQuantity;
+                    item.isLocked = canonical.isLocked;
+                    item.isCompleted = canonical.isCompleted;
                   }
                 });
               }
             });
           }
+        }
+      }
+
+      // One-time migration for legacy persisted consolidated consumption map.
+      const rawLegacyConsumption = localStorage.getItem(LEGACY_CONSUMPTION_KEY);
+      if (rawLegacyConsumption) {
+        try {
+          const parsedLegacy = JSON.parse(rawLegacyConsumption);
+          if (parsedLegacy && typeof parsedLegacy === 'object' && !Array.isArray(parsedLegacy)) {
+            Object.entries(parsedLegacy).forEach(([foodDefId, val]) => {
+              if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) return;
+              let remaining = val;
+              if (state.result?.mealResults) {
+                const alreadyTracked = Object.keys(state.eatenItems || {}).some(k => k.endsWith(`_${foodDefId}`));
+                if (!alreadyTracked) {
+                  distributeConsolidatedEaten(foodDefId, remaining, state.result.mealResults, state.eatenItems);
+                }
+              }
+              if (Array.isArray(state.customFoods)) {
+                state.customFoods.forEach(cf => {
+                  const cfDefId = cf.foodDefinitionId || cf.foodDefId || cf.id;
+                  if (cfDefId !== foodDefId) return;
+                  if ((cf.amountEaten || 0) > 0) return;
+                  const logged = typeof cf.amountLogged === 'number' ? cf.amountLogged : (cf.amount || 0);
+                  const alloc = Math.min(remaining, logged);
+                  recordPartialConsumption(cf.id, alloc, state);
+                  remaining -= alloc;
+                });
+              }
+            });
+          }
+        } catch {
+          // Ignore malformed legacy entry
+        }
+        try {
+          localStorage.removeItem(LEGACY_CONSUMPTION_KEY);
+        } catch {
+          // private mode
         }
       }
 
@@ -382,7 +405,7 @@ export const Persistence = {
       localStorage.removeItem(WEIGHT_KEY);
       localStorage.removeItem(INTAKE_KEY);
       localStorage.removeItem(CUSTOM_FOODS_KEY);
-      localStorage.removeItem(CONSUMPTION_KEY);
+      localStorage.removeItem(LEGACY_CONSUMPTION_KEY);
       localStorage.removeItem(RESULT_KEY);
     } catch { }
     state.targets = JSON.parse(JSON.stringify(DEFAULT_TARGETS));
@@ -399,7 +422,6 @@ export const Persistence = {
     state.weightHistory = {};
     state.intakeHistory = {};
     state.customFoods = [];
-    state.ateSoFar = {};
     state.result = null;
     state.backfillReport = null;
     state.targetWeight = null;
@@ -464,8 +486,7 @@ export const ImportExport = {
       adaptiveSeverityEnabled: Boolean(state.adaptiveSeverityEnabled),
       weightHistory: state.weightHistory || {},
       intakeHistory: state.intakeHistory || {},
-      customFoods: state.customFoods || [],
-      ateSoFar: state.ateSoFar || {}
+      customFoods: state.customFoods || []
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -615,7 +636,7 @@ export const ImportExport = {
           state.customFoods = [];
         }
 
-        state.ateSoFar = {};
+        state.actuals = {};
         state.eatenItems = {};
         state.result = null;
         if (state.intakeHistory && Object.keys(state.intakeHistory).length > 0) {

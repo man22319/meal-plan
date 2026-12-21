@@ -1,4 +1,8 @@
 import { resolveAvailability, resolvePreference, DEFAULT_PREFERENCE_WEIGHT, DEFAULT_MICRONUTRIENT_OPTIMIZATION, state, generateIngredientId, generateStateFingerprint, ensureIngredientId, findIngredientById, COLLAPSE_KEY, COLLAPSE_KEY_PREFIX, DEFAULT_MAX_TOTAL_ERROR } from '../core/state.js';
+import { hasAnyConsumptionState } from '../core/consumptionLock.js';
+
+// Transient UI-only draft map for unapplied consolidated consumption inputs (never persisted).
+const consolidatedDraftByFoodId = new Map();
 import { Persistence } from '../io/persistence.js';
 import { Optimization } from '../core/solver.js';
 import { getStatsForNerdsSnapshot } from '../core/solverStats.js';
@@ -1370,8 +1374,8 @@ export const UI = {
               if (matchKey(key)) delete state.actuals[key];
             });
           }
-          if (removed.id && state.ateSoFar && Object.prototype.hasOwnProperty.call(state.ateSoFar, removed.id)) {
-            delete state.ateSoFar[removed.id];
+          if (removed.id) {
+            consolidatedDraftByFoodId.delete(removed.id);
           }
         }
         if (state.result) {
@@ -2423,9 +2427,7 @@ export const UI = {
 
     const uneatenAllBtn = document.getElementById('uneaten-all-btn');
     if (uneatenAllBtn) {
-      const hasEaten = Boolean(state.eatenItems && Object.keys(state.eatenItems).length > 0) ||
-        Boolean(r.mealResults?.some(m => m.items?.some(it => it.isEaten)));
-      uneatenAllBtn.disabled = !hasEaten;
+      uneatenAllBtn.disabled = !hasAnyConsumptionState(state);
     }
 
     // ── Plan Adjustment Warning Banner ──
@@ -2474,9 +2476,9 @@ export const UI = {
             const plannedQty = item.plannedQuantity ?? item.quantity ?? 0;
             const eatenQty = typeof item.eatenQuantity === 'number'
               ? item.eatenQuantity
-              : (item.isEaten ? plannedQty : 0);
-            const isEaten = Boolean(item.isEaten || (eatenQty >= plannedQty && plannedQty > 0));
-            const isPartiallyEaten = eatenQty > 0 && !isEaten;
+              : (item.isCompleted ? plannedQty : 0);
+            const isCompleted = Boolean(item.isCompleted || (plannedQty > 0 && (plannedQty - eatenQty) < 1e-6));
+            const isPartiallyEaten = eatenQty > 0 && !isCompleted;
             const isActual = Boolean(item.isActual);
             const qty = isActual ? item.actualQuantity : item.quantity;
 
@@ -2496,9 +2498,9 @@ export const UI = {
 
             const consumptionLabels = getConsumptionLabels(item.unit);
             const badges = [
-              isEaten ? `<span class="eaten-badge">${consumptionLabels.badge}</span>` : '',
+              isCompleted ? `<span class="eaten-badge">${consumptionLabels.badge}</span>` : '',
               isPartiallyEaten ? '<span class="partial-badge">PARTIAL</span>' : '',
-              isActual && !isEaten ? '<span class="actual-badge">ACTUAL</span>' : ''
+              isActual && !isCompleted ? '<span class="actual-badge">ACTUAL</span>' : ''
             ].join('');
 
             const isDiscreteItem = mode === QUANTITY_MODES.DISCRETE;
@@ -2506,7 +2508,7 @@ export const UI = {
               ? formatServingLabel(activeServ, 2)
               : `${Math.round(activeQty)} ${esc(item.unit)}`;
             let subDisplay = '';
-            if (isPartiallyEaten || (isEaten && !isActual && eatenQty > 0 && remainingQty > 0)) {
+            if (isPartiallyEaten || (isCompleted && !isActual && eatenQty > 0 && remainingQty > 0)) {
               const progressText = formatConsumptionProgress(item, synced.eatenPhysical, synced.plannedPhysical, {
                 verb: consumptionLabels.pastLower,
                 eatenServings: synced.eatenServings,
@@ -2524,7 +2526,7 @@ export const UI = {
               ? ''
               : `<span class="result-servings">(${activeServ.toFixed(2)} serv)</span>`;
 
-            const statusAriaLabel = isEaten
+            const statusAriaLabel = isCompleted
               ? consumptionLabels.pastTitle
               : (isPartiallyEaten
                 ? (isDiscreteItem
@@ -2533,7 +2535,7 @@ export const UI = {
                 : consumptionLabels.holdPrompt);
 
             return `
-                <div class="result-ingredient-row ${isActual ? 'is-actual' : ''} ${isEaten ? 'is-eaten' : ''} ${isPartiallyEaten ? 'is-partial' : ''}"
+                <div class="result-ingredient-row ${isActual ? 'is-actual' : ''} ${isCompleted ? 'is-eaten' : ''} ${isPartiallyEaten ? 'is-partial' : ''}"
                      role="button"
                      tabindex="0"
                      data-meal-id="${escAttr(item.mealId || meal.id || mealIdx)}"
@@ -2548,7 +2550,7 @@ export const UI = {
                      data-remaining="${remainingQty}"
                      data-actual="${isActual ? item.actualQuantity : ''}"
                      data-is-actual="${isActual ? 'true' : 'false'}"
-                     data-is-eaten="${isEaten ? 'true' : 'false'}"
+                     data-is-eaten="${isCompleted ? 'true' : 'false'}"
                      data-is-partial="${isPartiallyEaten ? 'true' : 'false'}"
                      aria-label="${statusAriaLabel}: ${escAttr(item.name)} in ${escAttr(meal.name)}">
                   <div class="hold-progress" aria-hidden="true">
@@ -3371,7 +3373,7 @@ export const UI = {
       return;
     }
 
-    const consumption = calculateConsumption(aggregated, state.ateSoFar);
+    const consumption = calculateConsumption(aggregated);
     const remTotals = consumption.remainingTotals;
     const eatTotals = consumption.eatenTotals;
 
@@ -3584,12 +3586,7 @@ export const UI = {
         const val = parseFloat(input.value);
         const totalEaten = toPhysicalFromInput(input, val);
         Optimization.applyConsolidatedToIngredients(foodId, totalEaten);
-        if (!state.ateSoFar) state.ateSoFar = {};
-        if (totalEaten > 0) {
-          state.ateSoFar[foodId] = totalEaten;
-        } else {
-          delete state.ateSoFar[foodId];
-        }
+        consolidatedDraftByFoodId.delete(foodId);
         Persistence.save();
         UI.renderResults({ scroll: false });
       });
@@ -3609,14 +3606,11 @@ export const UI = {
         const foodId = this.dataset.foodId;
         const val = parseFloat(this.value);
         const totalEaten = toPhysicalFromInput(this, val);
-        if (!state.ateSoFar) state.ateSoFar = {};
         if (isNaN(val) || totalEaten <= 0) {
-          delete state.ateSoFar[foodId];
+          consolidatedDraftByFoodId.delete(foodId);
         } else {
-          state.ateSoFar[foodId] = totalEaten;
+          consolidatedDraftByFoodId.set(foodId, totalEaten);
         }
-        Persistence.save();
-        UI.updateConsumptionDisplay(container);
       });
     });
   },
@@ -3635,7 +3629,7 @@ export const UI = {
     if (!container || !state.result) return;
 
     const aggregated = aggregateIngredients(state.result, state.customFoods, state.eatenItems, state.ingredients);
-    const consumption = calculateConsumption(aggregated, state.ateSoFar);
+    const consumption = calculateConsumption(aggregated);
     const remTotals = consumption.remainingTotals;
     const eatTotals = consumption.eatenTotals;
 
