@@ -7,3 +7,5 @@ docs
 bench_tmp.zip
 visualizations
 settings.json
+node_modules
+*.mp4

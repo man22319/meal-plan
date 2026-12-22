@@ -14,8 +14,10 @@ import {
   formatDeltaJ,
   formatNutritionalTrendComparison,
   formatDateMMDDYYYY,
+  formatDateLongWithWeekday,
   formatTime12h,
-  formatDateTime12h
+  formatDateTime12h,
+  formatDateTimeLong12h
 } from '../src/core/formatters.js';
 import { solveModel } from '../src/core/solver.js';
 import { addCustomFood } from '../src/core/customFoods.js';
@@ -743,6 +745,22 @@ console.log('══════════════════════�
   assert('Test N: formatTime12h converts evening 17:45 to 05:45 PM', formatTime12h('17:45') === '05:45 PM');
   assert('Test N: formatDateTime12h formats MM/DD/YYYY hh:mm AM/PM',
     formatDateTime12h(new Date(2026, 11, 13, 17, 21)) === '12/13/2026 05:21 PM');
+  assert('Test N: formatDateLongWithWeekday formats 2027-01-23 as January 23, 2027 (Saturday)',
+    formatDateLongWithWeekday('2027-01-23') === 'January 23, 2027 (Saturday)');
+  assert('Test N: formatDateLongWithWeekday formats 2027-01-25 as January 25, 2027 (Monday)',
+    formatDateLongWithWeekday('2027-01-25') === 'January 25, 2027 (Monday)');
+  assert('Test N: formatDateLongWithWeekday omits leading zero on day',
+    formatDateLongWithWeekday('2026-12-05') === 'December 5, 2026 (Saturday)');
+  assert('Test N: formatDateLongWithWeekday handles leap day accurately',
+    formatDateLongWithWeekday('2024-02-29') === 'February 29, 2024 (Thursday)');
+  assert('Test N: formatDateLongWithWeekday rejects invalid calendar date without rollover',
+    formatDateLongWithWeekday('2027-02-30') === '2027-02-30');
+  assert('Test N: formatDateLongWithWeekday handles Date instance using local calendar',
+    formatDateLongWithWeekday(new Date(2026, 0, 9, 23, 55)) === 'January 9, 2026 (Friday)');
+  assert('Test N: formatDateLongWithWeekday handles null/empty as em-dash',
+    formatDateLongWithWeekday(null) === '—' && formatDateLongWithWeekday('') === '—');
+  assert('Test N: formatDateTimeLong12h formats full date with weekday and 12h time',
+    formatDateTimeLong12h(new Date(2026, 11, 13, 17, 21)) === 'December 13, 2026 (Sunday) 05:21 PM');
 }
 
 

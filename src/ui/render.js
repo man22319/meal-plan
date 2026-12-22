@@ -67,8 +67,10 @@ import {
   formatPercent,
   formatDeltaJ,
   formatDateMMDDYYYY,
+  formatDateLongWithWeekday,
   formatTime12h,
   formatDateTime12h,
+  formatDateTimeLong12h,
   formatQuantity,
   formatNutrientTarget,
   formatNutrientEvaluation
@@ -3762,7 +3764,7 @@ export const UI = {
     const today = getLocalDateString();
     const todayDateEl = document.getElementById('weight-today-date');
     if (todayDateEl) {
-      todayDateEl.textContent = formatDateMMDDYYYY(today);
+      todayDateEl.textContent = formatDateLongWithWeekday(today);
     }
 
     const todayWeightRec = state.weightHistory && state.weightHistory[today];
@@ -3830,7 +3832,7 @@ export const UI = {
         unit: 'lb'
       });
 
-      const fmtDisplayDate = (iso) => formatDateMMDDYYYY(iso);
+      const fmtDisplayDate = (iso) => formatDateLongWithWeekday(iso);
 
       const curStr = forecast.currentWeight !== null ? `${forecast.currentWeight.toFixed(1)} lb` : '—';
       const tgtStr = forecast.targetWeight !== null ? `${forecast.targetWeight.toFixed(1)} lb` : '—';
@@ -3966,7 +3968,7 @@ export const UI = {
     });
     const trendRate = trend14 ? trend14.ratePerWeek : null;
 
-    const fmtDateShort = (iso) => formatDateMMDDYYYY(iso);
+    const fmtDateShort = (iso) => formatDateLongWithWeekday(iso);
 
     const statsGrid = document.getElementById('weight-stats-grid');
     if (statsGrid) {
@@ -4316,7 +4318,7 @@ export const UI = {
               ${looSource.sensitivity.mostInfluential ? `
                 <div class="hac-influential-note">
                   <span class="influential-prefix">Most influential observation (${trend14 ? '14D' : '30D'}):</span>
-                  <span>${looSource.sensitivity.mostInfluential.date ? esc(formatDateMMDDYYYY(looSource.sensitivity.mostInfluential.date)) : `obs #${looSource.sensitivity.mostInfluential.index + 1}`} (${looSource.sensitivity.mostInfluential.weight.toFixed(1)} lb) shifts slope to ${formatSigned(looSource.sensitivity.mostInfluential.slope)} lb/wk (Δ ${formatSigned(looSource.sensitivity.mostInfluential.deltaSlope)} lb/wk).</span>
+                  <span>${looSource.sensitivity.mostInfluential.date ? esc(formatDateLongWithWeekday(looSource.sensitivity.mostInfluential.date)) : `obs #${looSource.sensitivity.mostInfluential.index + 1}`} (${looSource.sensitivity.mostInfluential.weight.toFixed(1)} lb) shifts slope to ${formatSigned(looSource.sensitivity.mostInfluential.slope)} lb/wk (Δ ${formatSigned(looSource.sensitivity.mostInfluential.deltaSlope)} lb/wk).</span>
                 </div>
               ` : ''}
             </div>
@@ -4444,8 +4446,8 @@ export const UI = {
       const wk = cwResult.weekContext;
 
       const cwHeading = wk.isPastWeek
-        ? `Past week (Mon-Sun): ${wk.weekStart} to ${wk.weekEnd}`
-        : `${WEEKLY_LABELS.THIS_WEEK}: ${wk.weekStart} to ${wk.weekEnd}`;
+        ? `Past week (Mon-Sun): ${formatDateLongWithWeekday(wk.weekStart)} to ${formatDateLongWithWeekday(wk.weekEnd)}`
+        : `${WEEKLY_LABELS.THIS_WEEK}: ${formatDateLongWithWeekday(wk.weekStart)} to ${formatDateLongWithWeekday(wk.weekEnd)}`;
       const cwStatusNote = wk.isPastWeek
         ? 'Completed week'
         : `In progress · ${wk.previousDayKeys.length} completed day${wk.previousDayKeys.length === 1 ? '' : 's'} before today`;
@@ -5019,9 +5021,9 @@ export const UI = {
           const naStr = r.hasIntake ? (typeof r.sodium === 'number' ? `${r.sodiumUnknown ? '≥' : ''}${formatCleanNutrient(r.sodium, { decimals: 1 })}mg` : '<span class="dim-dash">—</span>') : '<span class="dim-dash">—</span>';
           const kStr = r.hasIntake ? (typeof r.potassium === 'number' ? `${r.potassiumUnknown ? '≥' : ''}${formatCleanNutrient(r.potassium, { decimals: 1 })}mg` : '<span class="dim-dash">—</span>') : '<span class="dim-dash">—</span>';
 
-          const displayDate = formatDateMMDDYYYY(r.date);
+          const displayDate = formatDateLongWithWeekday(r.date);
           const lateTag = r.isLate
-            ? ` <span class="late-snapshot-badge" title="Recorded late${r.recordedAt ? ` (${escAttr(formatDateTime12h(r.recordedAt))})` : ''}">LATE</span>`
+            ? ` <span class="late-snapshot-badge" title="Recorded late${r.recordedAt ? ` (${escAttr(formatDateTimeLong12h(r.recordedAt))})` : ''}">LATE</span>`
             : '';
 
           return `
@@ -5059,7 +5061,7 @@ export const UI = {
               }
             };
             const listItems = report.unavailableRecords.map(rec => {
-              const dDisp = formatDateMMDDYYYY(rec.date);
+              const dDisp = formatDateLongWithWeekday(rec.date);
               const missingStr = (rec.missingNutrients || []).join(', ');
               const itemDesc = Array.isArray(rec.items) && rec.items.length > 0
                 ? rec.items.map(it => `${esc(it.ingredientName)} (${reasonLabel(it.reason)}: ${(it.missingNutrients || []).join(', ')})`).join('; ')

@@ -333,6 +333,15 @@ export function runSection12AuditSuite() {
       const day = String(1 + i).padStart(2, '0');
       state.weightHistory[`2026-12-${day}`] = { weight: 185 - i * 0.05 };
     }
+    state.targetWeight = 175;
+    state.intakeHistory = {
+      '2026-12-05': {
+        date: '2026-12-05',
+        isLate: true,
+        recordedAt: new Date(2026, 11, 6, 17, 21).toISOString(),
+        totals: { calories: 2000, protein: 150, carbs: 200, fat: 55 }
+      }
+    };
 
     withDom({
       'weight-today-date': [],
@@ -344,6 +353,7 @@ export function runSection12AuditSuite() {
       'weight-stats-grid': [],
       'weight-descriptive-sections': [],
       'weight-hac-card': [],
+      'calendar-week-container': [],
       'nutrition-hero-container': [],
       'history-count-badge': [],
       'history-table-container': []
@@ -359,6 +369,33 @@ export function runSection12AuditSuite() {
       assert.ok(hacHtml.includes('<summary class="hac-details-toggle">Details</summary>'));
       assert.ok(hacHtml.includes('Residual SD') && hacHtml.includes('Leave-One-Out') && hacHtml.includes('t-critical'));
       assert.ok(!hacHtml.includes('·') && !descHtml.includes('·'), 'Weight Statistics contains no middle-dot separators');
+
+      // Audit: every date displayed in the Weight tab must use "Month Day, Year (Weekday)" with no numeric dates
+      const numericDateRe = /\b(?:\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}-\d{2}-\d{2})\b/;
+      const longDateRe = /\b(?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}, \d{4} \((?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\)/;
+      const todayText = domMap.get('weight-today-date').textContent;
+      assert.ok(longDateRe.test(todayText), `weight-today-date must use long weekday format, got: ${todayText}`);
+
+      const dateContainers = [
+        'weight-today-date',
+        'weight-goal-forecast',
+        'weight-stats-grid',
+        'weight-descriptive-sections',
+        'weight-hac-card',
+        'calendar-week-container',
+        'history-table-container'
+      ];
+      for (const id of dateContainers) {
+        const el = domMap.get(id);
+        const content = id === 'weight-today-date' ? el.textContent : el.innerHTML;
+        assert.ok(!numericDateRe.test(content), `${id} must not contain numeric dates, found in: ${content}`);
+      }
+      assert.ok(domMap.get('history-table-container').innerHTML.includes('December 5, 2026 (Saturday)'), 'History table formats row date');
+      assert.ok(domMap.get('history-table-container').innerHTML.includes('December 6, 2026 (Sunday) 05:21 PM'), 'Late badge tooltip formats timestamp with weekday');
+      assert.ok(longDateRe.test(domMap.get('calendar-week-container').innerHTML), 'Calendar week heading formats dates with weekday');
+      assert.ok(longDateRe.test(domMap.get('weight-stats-grid').innerHTML), 'Weight stats range pill formats dates with weekday');
+      assert.ok(longDateRe.test(descHtml), 'Descriptive section formats dates with weekday');
+      assert.ok(longDateRe.test(hacHtml), 'HAC sensitivity formats influential date with weekday');
     });
 
     console.log('[S12-3] Weight Statistics plain-language conclusion, CI rule & collapsed Details: PASSED');

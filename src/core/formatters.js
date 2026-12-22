@@ -59,6 +59,51 @@ export function formatDateMMDDYYYY(input) {
   return `${mm}/${dd}/${yyyy}`;
 }
 
+const FULL_MONTH_NAMES = Object.freeze([
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'
+]);
+
+const FULL_WEEKDAY_NAMES = Object.freeze([
+  'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'
+]);
+
+/**
+ * Formats a calendar date (YYYY-MM-DD) or timestamp (Date / ISO string / ms)
+ * as "Month Day, Year (Weekday)", e.g. "January 23, 2027 (Saturday)".
+ * Calendar YYYY-MM-DD strings are parsed via UTC calendar fields to prevent
+ * timezone-driven off-by-one-day shifts; datetimes use local calendar fields
+ * to match formatDateMMDDYYYY and getLocalDateString.
+ */
+export function formatDateLongWithWeekday(input) {
+  if (input === null || input === undefined || input === '') return '—';
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (m) {
+      const year = Number(m[1]);
+      const month = Number(m[2]);
+      const day = Number(m[3]);
+      const dt = new Date(Date.UTC(year, month - 1, day));
+      dt.setUTCFullYear(year);
+      if (
+        !Number.isFinite(dt.getTime()) ||
+        dt.getUTCFullYear() !== year ||
+        dt.getUTCMonth() !== month - 1 ||
+        dt.getUTCDate() !== day
+      ) {
+        return String(input);
+      }
+      const yyyy = String(dt.getUTCFullYear()).padStart(4, '0');
+      return `${FULL_MONTH_NAMES[dt.getUTCMonth()]} ${dt.getUTCDate()}, ${yyyy} (${FULL_WEEKDAY_NAMES[dt.getUTCDay()]})`;
+    }
+  }
+  const dt = input instanceof Date ? input : new Date(input);
+  if (!Number.isFinite(dt.getTime())) return String(input);
+  const yyyy = String(dt.getFullYear()).padStart(4, '0');
+  return `${FULL_MONTH_NAMES[dt.getMonth()]} ${dt.getDate()}, ${yyyy} (${FULL_WEEKDAY_NAMES[dt.getDay()]})`;
+}
+
 /**
  * Formats a time in 12-hour hh:mm AM/PM notation (never 24-hour/military time).
  */
@@ -92,6 +137,16 @@ export function formatDateTime12h(input) {
   const dt = input instanceof Date ? input : new Date(input);
   if (!Number.isFinite(dt.getTime())) return String(input);
   return `${formatDateMMDDYYYY(dt)} ${formatTime12h(dt)}`;
+}
+
+/**
+ * Formats a timestamp as "Month Day, Year (Weekday) hh:mm AM/PM".
+ */
+export function formatDateTimeLong12h(input) {
+  if (input === null || input === undefined || input === '') return '—';
+  const dt = input instanceof Date ? input : new Date(input);
+  if (!Number.isFinite(dt.getTime())) return String(input);
+  return `${formatDateLongWithWeekday(dt)} ${formatTime12h(dt)}`;
 }
 
 /**
