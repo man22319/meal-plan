@@ -15,6 +15,7 @@ import {
   executeMilpSolve,
   solveModel,
   extractResults,
+  isMeaningfulSolverQuantity,
   sortIngredientsCanonically,
   getActualRecord,
   getEatenItemRecord
@@ -407,10 +408,10 @@ function findDroppedMicroServingVars(raw, ingredients, meals) {
     meals.forEach((_, j) => {
       const vName = `x_${i}_${j}`;
       const sVal = raw[vName];
-      if (typeof sVal === 'number' && sVal > PRECISION.SERVING_MIN_EPS) {
+      if (typeof sVal === 'number' && sVal > PRECISION.NUMERICAL_ZERO_EPS) {
         const sSize = Number(ing.servingSize) > 0 ? Number(ing.servingSize) : 100;
         const qty = sVal * sSize;
-        if (ing.quantityMode !== 'discrete' && qty < PRECISION.MIN_MEANINGFUL_CONTINUOUS_QTY) {
+        if (ing.quantityMode !== 'discrete' && !isMeaningfulSolverQuantity(qty, ing.unit, ing.quantityMode)) {
           dropped.push(vName);
         }
       }
@@ -504,7 +505,7 @@ function evaluateCandidateQuantity(qtyInUnit, {
       };
     }
 
-    // Check if extractResults dropped a < 2 g continuous micro-serving that pushed error above limit
+    // Check if extractResults dropped a non-meaningful continuous micro-serving (e.g. <= 2 g) that pushed error above limit
     const builtRef = outcome.result;
     const dropped = findDroppedMicroServingVars(
       outcome.raw,

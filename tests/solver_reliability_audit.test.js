@@ -28,6 +28,7 @@ const {
   buildDietMilpModel,
   solveModel,
   extractResults,
+  isMeaningfulSolverQuantity,
   sortIngredientsCanonically,
   combineTwoStageOutcome,
   CERTIFICATION_STATUS
@@ -36,7 +37,10 @@ const {
   collectSolveTelemetry,
   resetSolverTelemetry
 } = await import('../src/core/solverStats.js');
-const { formatSolveStatusLine } = await import('../src/ui/render.js');
+const { aggregateIngredients } = await import('../src/core/consumption.js');
+const { formatDailySummary } = await import('../src/core/formatters.js');
+const { state } = await import('../src/core/state.js');
+const { UI, formatSolveStatusLine } = await import('../src/ui/render.js');
 
 const exportData = JSON.parse(fs.readFileSync(path.join(ROOT, 'ingredients.json'), 'utf8'));
 const dec19 = exportData.intakeHistory['2026-12-19'];
@@ -316,55 +320,288 @@ export function runSolverReliabilityAuditTestSuite() {
     }
   });
 
-  // ── 3. Micro-Serving Extraction ──
-  test('3. extractResults preserves 0.04g, 0.46g, 1.99g, 2.00g; omits 0g and reports fractional discrete', () => {
+  // ── 3. Minimum Meaningful Serving (>2 g) Extraction & Unit Semantics ──
+  test('3. extractResults enforces >2 g for continuous grams, preserves >2 g, mL, discrete, and reports omitted items', () => {
     const customState = {
       targets: { calories: 500, protein: 40, carbs: 50, fat: 15 },
       targetModes: { calories: 'exact', protein: 'exact', carbs: 'exact', fat: 'exact' },
-      meals: [{ id: 'm0', name: 'All', pct: 100 }],
+      meals: [{ id: 'm0', name: 'All Food', pct: 100 }],
       ingredients: [
         { id: 'C004', name: 'Micro004', servingSize: 100, unit: 'g', calories: 100, protein: 10, carbs: 10, fat: 2, quantityMode: 'continuous' },
         { id: 'C046', name: 'Micro046', servingSize: 7, unit: 'g', calories: 45, protein: 0, carbs: 3, fat: 3.5, quantityMode: 'continuous' },
         { id: 'C199', name: 'Micro199', servingSize: 100, unit: 'g', calories: 200, protein: 5, carbs: 30, fat: 5, quantityMode: 'continuous' },
         { id: 'C200', name: 'Exact200', servingSize: 100, unit: 'g', calories: 300, protein: 20, carbs: 20, fat: 10, quantityMode: 'continuous' },
+        { id: 'C201', name: 'Valid201', servingSize: 100, unit: 'g', calories: 300, protein: 20, carbs: 20, fat: 10, quantityMode: 'continuous' },
         { id: 'ZERO', name: 'ZeroItem', servingSize: 100, unit: 'g', calories: 400, protein: 0, carbs: 0, fat: 40, quantityMode: 'continuous' },
         { id: 'DISC', name: 'WholeEgg', servingSize: 50, unit: 'g', calories: 70, protein: 6, carbs: 0, fat: 5, quantityMode: 'discrete' },
-        { id: 'DFRC', name: 'TinyDisc', servingSize: 50, unit: 'g', calories: 70, protein: 6, carbs: 0, fat: 5, quantityMode: 'discrete' }
+        { id: 'DFRC', name: 'TinyDisc', servingSize: 50, unit: 'g', calories: 70, protein: 6, carbs: 0, fat: 5, quantityMode: 'discrete' },
+        { id: 'DPKT', name: 'TwoGramPacket', servingSize: 2, unit: 'g', calories: 5, protein: 0, carbs: 1, fat: 0, quantityMode: 'discrete' },
+        { id: 'DEGG', name: 'SmallUnitDisc', servingSize: 0.5, unit: 'egg', calories: 35, protein: 3, carbs: 0, fat: 2.5, quantityMode: 'discrete' },
+        { id: 'ML01', name: 'OneMlOil', servingSize: 100, unit: 'mL', calories: 800, protein: 0, carbs: 0, fat: 90, quantityMode: 'continuous' },
+        { id: 'ML02', name: 'TwoMlOil', servingSize: 100, unit: 'mL', calories: 800, protein: 0, carbs: 0, fat: 90, quantityMode: 'continuous' },
+        { id: 'BULK', name: 'BulkFlour', servingSize: 3000, unit: 'g', calories: 10000, protein: 300, carbs: 2100, fat: 30, quantityMode: 'continuous' },
+        { id: 'ZSRV', name: 'ZeroServingSize', servingSize: 0, unit: 'g', calories: 100, protein: 5, carbs: 10, fat: 2, quantityMode: 'continuous' }
       ],
       actuals: {}, eatenItems: {}, customFoods: []
     };
     const raw = {
       feasible: true,
       result: 0,
-      x_0_0: 0.0004,         // 0.04 g
-      x_1_0: 0.46 / 7,       // 0.46 g
-      x_2_0: 0.0199,         // 1.99 g
-      x_3_0: 0.02,           // 2.00 g
-      x_4_0: 0,              // 0 g
-      x_5_0: 2,              // 2 discrete eggs
-      x_6_0: 0.2,            // fractional discrete -> rounded to 0, must be reported in omittedItems
-      z_5_0: 1
+      x_0_0: 0.0004,         // 0.04 g -> excluded
+      x_1_0: 0.46 / 7,       // 0.46 g -> excluded
+      x_2_0: 0.0199,         // 1.99 g -> excluded
+      x_3_0: 0.02,           // 2.00 g -> excluded (strictly > 2 g)
+      x_4_0: 0.0201,         // 2.01 g -> retained
+      x_5_0: 0,              // 0 g -> silently excluded
+      z_5_0: 1,              // z=1 with x=0 must never leak
+      x_6_0: 2,              // 2 discrete eggs -> retained
+      z_6_0: 1,
+      x_7_0: 0.2,            // fractional discrete -> rounded to 0, reported in omittedItems
+      x_8_0: 1,              // 1 discrete 2 g packet -> retained (discrete unaffected by >2 g)
+      x_9_0: 1,              // 1 discrete 0.5 egg -> retained (discrete unaffected by >2 g)
+      x_10_0: 0.01,          // 1.0 mL -> excluded
+      x_11_0: 0.02,          // 2.0 mL -> retained (preserves existing mL >= 2 semantics)
+      x_12_0: 0.0007,        // 2.1 g (0.0007 * 3000) -> retained (not dropped by SERVING_MIN_EPS)
+      x_13_0: 0.5            // degenerate servingSize 0 => 0 g -> excluded
     };
     const res = extractResults(raw, customState);
     const byId = new Map(res.mealResults[0].items.map(it => [it.id, it]));
-    assert.ok(byId.has('C004') && Math.abs(byId.get('C004').quantity - 0.04) < 1e-6);
-    assert.strictEqual(byId.get('C004').isMicroServing, true);
-    assert.ok(byId.has('C046') && Math.abs(byId.get('C046').quantity - 0.46) < 1e-6);
-    assert.strictEqual(byId.get('C046').isMicroServing, true);
-    assert.ok(byId.has('C199') && Math.abs(byId.get('C199').quantity - 1.99) < 1e-6);
-    assert.strictEqual(byId.get('C199').isMicroServing, true);
-    assert.ok(byId.has('C200') && Math.abs(byId.get('C200').quantity - 2.00) < 1e-6);
-    assert.strictEqual(byId.get('C200').isMicroServing, false);
-    assert.ok(!byId.has('ZERO'));
-    assert.ok(byId.has('DISC') && byId.get('DISC').servings === 2);
-    assert.ok(!byId.has('DFRC'));
-    assert.strictEqual(res.omittedItems.length, 1);
-    assert.strictEqual(res.omittedItems[0].id, 'DFRC');
-    assert.strictEqual(res.omittedItems[0].reason, 'below_discrete_unit');
 
-    // Reconcile extracted calories against raw continuous + valid discrete
-    const expectedCal = 0.0004 * 100 + (0.46 / 7) * 45 + 0.0199 * 200 + 0.02 * 300 + 2 * 70;
+    // Excluded continuous gram items (<= 2 g) and zero items
+    for (const excl of ['C004', 'C046', 'C199', 'C200', 'ZERO', 'DFRC', 'ML01', 'ZSRV']) {
+      assert.ok(!byId.has(excl), `Expected ${excl} to be excluded from meal items`);
+    }
+
+    // Retained meaningful items
+    assert.ok(byId.has('C201') && Math.abs(byId.get('C201').quantity - 2.01) < 1e-6);
+    assert.strictEqual(byId.get('C201').isMicroServing, false);
+    assert.strictEqual(isMeaningfulSolverQuantity(2.0, 'g', 'continuous'), false);
+    assert.strictEqual(isMeaningfulSolverQuantity(2.01, 'g', 'continuous'), true);
+    assert.strictEqual(isMeaningfulSolverQuantity(2.0, 'G', 'continuous'), false);
+    assert.strictEqual(isMeaningfulSolverQuantity(2.0, 'mL', 'continuous'), true);
+    assert.ok(byId.has('DISC') && byId.get('DISC').servings === 2);
+    assert.ok(byId.has('DPKT') && byId.get('DPKT').servings === 1 && byId.get('DPKT').quantity === 2);
+    assert.ok(byId.has('DEGG') && byId.get('DEGG').servings === 1 && byId.get('DEGG').quantity === 0.5);
+    assert.ok(byId.has('ML02') && Math.abs(byId.get('ML02').quantity - 2.0) < 1e-6);
+    assert.ok(byId.has('BULK') && Math.abs(byId.get('BULK').quantity - 2.1) < 1e-6);
+
+    // Zero item silently skipped; omittedItems captures fractional discrete and non-meaningful continuous allocations
+    const omittedById = new Map(res.omittedItems.map(it => [it.id, it]));
+    assert.ok(!omittedById.has('ZERO'), 'Exact 0 g item must not clutter omittedItems');
+    assert.strictEqual(omittedById.get('DFRC')?.reason, 'below_discrete_unit');
+    for (const id of ['C004', 'C046', 'C199', 'C200', 'ML01', 'ZSRV']) {
+      assert.strictEqual(omittedById.get(id)?.reason, 'below_min_meaningful_serving', `Expected ${id} in omittedItems`);
+    }
+    assert.strictEqual(res.omittedItems.length, 7);
+
+    // Reconcile extracted calories strictly against retained items
+    const expectedCal = 0.0201 * 300 + 2 * 70 + 1 * 5 + 1 * 35 + 0.02 * 800 + 0.0007 * 10000;
     assert.ok(Math.abs(res.totals.calories - expectedCal) < 1e-9);
+
+    // LP relaxation mode still retains fractional discrete and sub-2 g diagnostics
+    const lpRes = extractResults(raw, customState, { relaxIntegrality: true });
+    const lpIds = new Set(lpRes.mealResults[0].items.map(it => it.id));
+    assert.ok(lpIds.has('C004') && lpIds.has('C199') && lpIds.has('C200') && lpIds.has('DFRC'));
+    assert.ok(!lpIds.has('ZERO'), 'Zero item must remain excluded even in LP relaxation mode');
+  });
+
+  // ── 3B. Eaten, Actual, Custom Food & Corrupted Zero-Lock Preservation ──
+  test('3B. Eaten/actual items and custom foods stay intact while non-actual zero locks are rejected', () => {
+    const customState = {
+      targets: { calories: 500, protein: 40, carbs: 50, fat: 15 },
+      targetModes: { calories: 'exact', protein: 'exact', carbs: 'exact', fat: 'exact' },
+      meals: [{ id: 'm0', name: 'All Food', pct: 100 }],
+      ingredients: [
+        { id: 'ACT1', name: 'ActualOneGram', servingSize: 100, unit: 'g', calories: 100, protein: 10, carbs: 10, fat: 2, quantityMode: 'continuous' },
+        { id: 'ACT0', name: 'ActualZeroGram', servingSize: 100, unit: 'g', calories: 100, protein: 10, carbs: 10, fat: 2, quantityMode: 'continuous' },
+        { id: 'EAT1', name: 'EatenOneGram', servingSize: 100, unit: 'g', calories: 100, protein: 10, carbs: 10, fat: 2, quantityMode: 'continuous' },
+        { id: 'BAD0', name: 'CorruptZeroLock', servingSize: 100, unit: 'g', calories: 100, protein: 10, carbs: 10, fat: 2, quantityMode: 'continuous' },
+        { id: 'REC1', name: 'ValidRec', servingSize: 100, unit: 'g', calories: 200, protein: 20, carbs: 20, fat: 5, quantityMode: 'continuous' }
+      ],
+      actuals: {
+        m0_ACT1: { actualQuantity: 1, plannedQuantityAtRecord: 100 },
+        m0_ACT0: { actualQuantity: 0, plannedQuantityAtRecord: 50 }
+      },
+      eatenItems: {
+        m0_EAT1: { plannedQuantity: 100, eatenQuantity: 1, lockQuantity: 1, isLocked: true, isCompleted: false },
+        m0_BAD0: { plannedQuantity: 100, eatenQuantity: 0, lockQuantity: 0, isLocked: true, isCompleted: false }
+      },
+      customFoods: [
+        {
+          id: 'cf_salt',
+          foodDefinitionId: 'cf_salt',
+          name: 'Sea Salt',
+          amount: 2,
+          amountLogged: 2,
+          amountEaten: 2,
+          unit: 'g',
+          servingSize: 2,
+          quantityMode: 'continuous',
+          calories: 0,
+          protein: 0,
+          carbs: 0,
+          fat: 0,
+          confidence: { calories: 'known', protein: 'known', carbs: 'known', fat: 'known' },
+          meal: 'm0'
+        },
+        {
+          id: 'cf_bar',
+          foodDefinitionId: 'cf_bar',
+          name: 'Mini Candy',
+          amount: 10,
+          amountLogged: 10,
+          amountEaten: 10,
+          unit: 'g',
+          servingSize: 10,
+          quantityMode: 'continuous',
+          calories: 45,
+          protein: 1,
+          carbs: 6,
+          fat: 2,
+          confidence: { calories: 'known', protein: 'known', carbs: 'known', fat: 'known' },
+          meal: 'm0'
+        }
+      ]
+    };
+    const raw = {
+      feasible: true,
+      result: 0,
+      x_0_0: 0.01,
+      x_1_0: 0,
+      x_2_0: 0.01,
+      x_3_0: 0,
+      z_3_0: 1, // must NOT leak BAD0 when !isActual and lockQuantity === 0
+      x_4_0: 1.5
+    };
+    const res = extractResults(raw, customState);
+    const byId = new Map(res.mealResults[0].items.map(it => [it.id, it]));
+    assert.ok(byId.has('ACT1') && byId.get('ACT1').quantity === 1 && byId.get('ACT1').isActual === true);
+    assert.ok(byId.has('ACT0') && byId.get('ACT0').quantity === 0 && byId.get('ACT0').isActual === true);
+    assert.ok(byId.has('EAT1') && byId.get('EAT1').quantity === 1 && byId.get('EAT1').isLocked === true);
+    assert.ok(!byId.has('BAD0'), 'Non-actual corrupted lockQuantity=0 must never leak via z > 0.5');
+    assert.ok(byId.has('REC1') && byId.get('REC1').quantity === 150);
+
+    // Custom food aggregation stays completely unaffected (including 2 g custom food)
+    assert.strictEqual(res.customFoodTotals.calories, 45);
+    assert.strictEqual(res.combinedTotals.calories, res.totals.calories + 45);
+    const agg = aggregateIngredients(res, customState.customFoods, customState.eatenItems, customState.ingredients);
+    const aggIds = new Set(agg.map(g => g.foodDefinitionId));
+    assert.ok(aggIds.has('cf_salt'), '2 g custom food must remain in aggregateIngredients');
+    assert.ok(aggIds.has('cf_bar'), 'Custom food must remain in aggregateIngredients');
+    assert.ok(aggIds.has('ACT1') && aggIds.has('EAT1') && aggIds.has('REC1'));
+    assert.ok(!aggIds.has('BAD0'));
+  });
+
+  // ── 3C. Reproduce Original dec19 All Food Zero-Quantity Regression End-to-End ──
+  test('3C. dec19 All Food regression excludes 45GJ (0.46g) and 9WQN (0.04g) without altering solver solution', () => {
+    const st = makeDec19State();
+    st.meals = [{ id: 'meal_breakfast', name: 'All Food', pct: 100 }];
+    const out = solveModel(st, { twoStage: true, timeout: 5000 });
+    assert.strictEqual(out.feasible, true);
+
+    // Solver mathematical objective remains unchanged
+    assert.ok(Math.abs(out.objectives.stage1 - 0.17927552772571426) < 1e-9, `Stage 1 objective changed: ${out.objectives.stage1}`);
+    assert.ok(Math.abs(out.objectives.stage2 - 0.00965056093127144) < 1e-9, `Stage 2 objective changed: ${out.objectives.stage2}`);
+
+    const items = out.result.mealResults[0].items;
+    const itemIds = items.map(it => it.id);
+    assert.strictEqual(items.length, 10, `Expected 10 meaningful items, got ${items.length}: ${itemIds.join(', ')}`);
+    assert.ok(!itemIds.includes('45GJ'), 'Crispy Fried Onions (0.4596 g) must be excluded');
+    assert.ok(!itemIds.includes('9WQN'), 'Milk Powder (0.0432 g) must be excluded');
+
+    // All 10 legitimate ingredients remain untouched with exact quantities
+    assert.deepStrictEqual(itemIds, ['8RZA', 'AGGD', 'BXXT', 'JVW1', 'KXKD', 'N79C', 'PK0V', 'R6K8', 'SM69', 'YJ4P']);
+    for (const it of items) {
+      assert.ok(
+        it.quantityMode === 'discrete' ? it.servings >= 1 : isMeaningfulSolverQuantity(it.quantity, it.unit, it.quantityMode),
+        `Invalid retained item ${it.id}: ${it.quantity} ${it.unit} (${it.quantityMode})`
+      );
+    }
+
+    // Omitted micro-servings remain visible to diagnostics
+    const omittedById = new Map(out.result.omittedItems.map(it => [it.id, it]));
+    assert.strictEqual(out.result.omittedItems.length, 2);
+    assert.strictEqual(omittedById.get('45GJ')?.reason, 'below_min_meaningful_serving');
+    assert.ok(Math.abs(omittedById.get('45GJ').quantity - 0.4595577) < 1e-5);
+    assert.strictEqual(omittedById.get('9WQN')?.reason, 'below_min_meaningful_serving');
+    assert.ok(Math.abs(omittedById.get('9WQN').quantity - 0.0431742) < 1e-5);
+
+    // Downstream aggregation & text export contain no zero-quantity leaked items
+    const agg = aggregateIngredients(out.result, st.customFoods, st.eatenItems, st.ingredients);
+    assert.ok(!agg.some(g => g.foodDefinitionId === '45GJ' || g.foodDefinitionId === '9WQN'));
+    const summaryText = formatDailySummary(out.result, st.targets, st.customFoods, { targetModes: st.targetModes });
+    assert.ok(!summaryText.includes('Crispy Fried Onions') && !summaryText.includes('Milk Powder'));
+    assert.ok(!summaryText.includes('(0 g)'));
+
+    // Final UI rendering contains no zero-quantity ingredients in All Food card or Consolidated Consumption
+    const makeEl = () => ({
+      innerHTML: '',
+      textContent: '',
+      disabled: false,
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      addEventListener() {},
+      removeEventListener() {},
+      scrollIntoView() {},
+      setAttribute() {},
+      getAttribute() { return null; }
+    });
+    const elements = {
+      'results-section': makeEl(),
+      'results-placeholder': makeEl(),
+      'meal-result-cards': makeEl(),
+      'consumption-container': makeEl(),
+      'unassigned-custom-cards': makeEl(),
+      'infeasible-notice': makeEl()
+    };
+    const prevDocument = global.document;
+    const prevState = {
+      targets: state.targets,
+      targetModes: state.targetModes,
+      meals: state.meals,
+      ingredients: state.ingredients,
+      customFoods: state.customFoods,
+      eatenItems: state.eatenItems,
+      actuals: state.actuals,
+      result: state.result
+    };
+    try {
+      global.document = {
+        getElementById: (id) => elements[id] || null,
+        addEventListener() {},
+        removeEventListener() {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: () => ({
+          _text: '',
+          set textContent(v) {
+            this._text = String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          },
+          get innerHTML() { return this._text; }
+        })
+      };
+      state.targets = st.targets;
+      state.targetModes = st.targetModes;
+      state.meals = st.meals;
+      state.ingredients = st.ingredients;
+      state.customFoods = [];
+      state.eatenItems = {};
+      state.actuals = {};
+      state.result = out.result;
+
+      UI.renderResults({ scroll: false });
+      const cardsHtml = elements['meal-result-cards'].innerHTML;
+      const consHtml = elements['consumption-container'].innerHTML;
+      assert.ok(!cardsHtml.includes('Crispy Fried Onions') && !cardsHtml.includes('Milk Powder'));
+      assert.ok(!cardsHtml.includes('>0 g<'), 'All Food card must not render 0 g ingredients');
+      assert.ok(!consHtml.includes('Crispy Fried Onions') && !consHtml.includes('Milk Powder'));
+      assert.ok(!consHtml.includes('>0 g<'), 'Consolidated Consumption must not render 0 g ingredients');
+      assert.ok(cardsHtml.includes('Tyson Crispy Chicken Breast Strips') && cardsHtml.includes('Slate Protein Mocha Shake'));
+    } finally {
+      global.document = prevDocument;
+      Object.assign(state, prevState);
+    }
   });
 
   // ── 4. MIP Gap Diagnostics ──

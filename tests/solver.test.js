@@ -474,12 +474,13 @@ export function runSolverTestSuite() {
 
   // ── TEST 14: Minimum Meaningful Solver Servings & Quantities ──
   {
-    // Continuous items: minimum is 2 g or 2 mL
+    // Continuous gram-based items: strictly > 2 g; non-gram continuous (e.g. mL): existing >= 2 threshold
     assert('Test 14A: Continuous 0 g is not meaningful', isMeaningfulSolverQuantity(0, 'g', 'continuous') === false);
     assert('Test 14A: Continuous 1 g is not meaningful', isMeaningfulSolverQuantity(1, 'g', 'continuous') === false);
     assert('Test 14A: Continuous 1.6 g is not meaningful (no Math.round upward)', isMeaningfulSolverQuantity(1.6, 'g', 'continuous') === false);
     assert('Test 14A: Continuous 1.99 g is not meaningful', isMeaningfulSolverQuantity(1.99, 'g', 'continuous') === false);
-    assert('Test 14A: Continuous 2.0 g is meaningful', isMeaningfulSolverQuantity(2.0, 'g', 'continuous') === true);
+    assert('Test 14A: Continuous 2.0 g is not meaningful (strictly > 2 g)', isMeaningfulSolverQuantity(2.0, 'g', 'continuous') === false);
+    assert('Test 14A: Continuous 2.01 g is meaningful', isMeaningfulSolverQuantity(2.01, 'g', 'continuous') === true);
     assert('Test 14A: Continuous 2.5 g is meaningful', isMeaningfulSolverQuantity(2.5, 'g', 'continuous') === true);
 
     assert('Test 14B: Continuous 0 mL is not meaningful', isMeaningfulSolverQuantity(0, 'mL', 'continuous') === false);

@@ -48,7 +48,10 @@ import {
 /**
  * Validates whether a solver-generated allocation is practically meaningful.
  * Separate rules apply for continuous and discrete ingredients:
- * - Continuous ingredients in g or mL require at least MIN_MEANINGFUL_CONTINUOUS_QTY (2 g or 2 mL).
+ * - Continuous gram-based ingredients (`g`) require strictly greater than
+ *   MIN_MEANINGFUL_CONTINUOUS_QTY (> 2 g).
+ * - Continuous non-gram ingredients (e.g. `mL`) retain the existing
+ *   >= MIN_MEANINGFUL_CONTINUOUS_QTY threshold (2 mL).
  * - Discrete ingredients require at least 1 discrete unit.
  * Manual recorded observations (isActual or isLocked) intentionally bypass this constraint.
  *
@@ -58,15 +61,15 @@ import {
  * @returns {boolean} True if meaningful solver quantity
  */
 export function isMeaningfulSolverQuantity(quantity, unit = 'g', quantityMode = 'continuous') {
-  if (typeof quantity !== 'number' || isNaN(quantity) || quantity <= 0) {
+  if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity <= 0) {
     return false;
   }
   if (quantityMode === 'discrete') {
     return quantity >= 1;
   }
   const u = (unit || 'g').trim().toLowerCase();
-  if (u === 'g' || u === 'ml') {
-    return quantity >= PRECISION.MIN_MEANINGFUL_CONTINUOUS_QTY;
+  if (u === 'g') {
+    return quantity > PRECISION.MIN_MEANINGFUL_CONTINUOUS_QTY;
   }
   return quantity >= PRECISION.MIN_MEANINGFUL_CONTINUOUS_QTY;
 }
@@ -487,7 +490,7 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
         const displayQuantity = lockedQuantity;
         const servings = displayQuantity / (ing.servingSize || 100);
 
-        if (isActual || servings > PRECISION.SERVING_MIN_EPS || z > 0.5 || lockedQuantity > 0) {
+        if (isActual || lockedQuantity > 0) {
           const itemCal = servings * ing.calories;
           const itemPro = servings * ing.protein;
           const itemCarb = servings * ing.carbs;
@@ -584,14 +587,25 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
           }
         }
         const plannedQuantity = s * ing.servingSize;
-        if (s > PRECISION.NUMERICAL_ZERO_EPS || plannedQuantity > PRECISION.NUMERICAL_ZERO_EPS) {
+        if (s > PRECISION.NUMERICAL_ZERO_EPS) {
+          if (!relaxIntegrality && ing.quantityMode !== 'discrete' && !isMeaningfulSolverQuantity(plannedQuantity, ing.unit, ing.quantityMode)) {
+            omittedItems.push({
+              id: ing.id,
+              mealId: meal.id || `meal_${j}`,
+              name: ing.name,
+              servings: rawS,
+              quantity: plannedQuantity,
+              unit: ing.unit,
+              quantityMode: ing.quantityMode || 'continuous',
+              reason: 'below_min_meaningful_serving'
+            });
+            return;
+          }
+          if (!relaxIntegrality && !(plannedQuantity > 0)) {
+            return;
+          }
           const displayQuantity = plannedQuantity;
-          const isMicroServing = Boolean(
-            !relaxIntegrality &&
-            ing.quantityMode !== 'discrete' &&
-            plannedQuantity > 0 &&
-            plannedQuantity < PRECISION.MIN_MEANINGFUL_CONTINUOUS_QTY
-          );
+          const isMicroServing = false;
 
           const itemCal = s * ing.calories;
           const itemPro = s * ing.protein;

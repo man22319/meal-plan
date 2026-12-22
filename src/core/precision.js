@@ -85,8 +85,10 @@ export const PRECISION = Object.freeze({
    */
   MEAL_PCT_SUM_TOLERANCE: 1e-2, // 0.01%
   /**
-   * Minimum meaningful serving quantity for continuous solver-generated ingredients (2 g or 2 mL).
-   * Prevents meaningless 0 g or 1 g serving recommendations.
+   * Minimum meaningful serving quantity threshold for continuous solver-generated ingredients.
+   * Gram-based continuous servings must be strictly greater than this value (> 2 g),
+   * preventing 0 g, 1 g, and 2 g recommendations. Non-gram continuous units (e.g. mL)
+   * retain the existing >= 2 threshold.
    */
   MIN_MEANINGFUL_CONTINUOUS_QTY: 2,
 
