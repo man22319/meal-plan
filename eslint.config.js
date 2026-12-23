@@ -18,6 +18,7 @@ export default [
         HTMLElement: 'readonly',
         localStorage: 'readonly',
         FileReader: 'readonly',
+        structuredClone: 'readonly',
         Blob: 'readonly',
         URL: 'readonly',
         console: 'readonly',
@@ -50,7 +51,8 @@ export default [
         performance: 'readonly',
         solver: 'writable',
         setTimeout: 'readonly',
-        clearTimeout: 'readonly'
+        clearTimeout: 'readonly',
+        structuredClone: 'readonly'
       }
     },
     rules: {

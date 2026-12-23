@@ -448,6 +448,7 @@ export function runRecommendationTestSuite() {
   const noiseBaseline = {
     feasible: true,
     objective: 0.000001,
+    objectives: { stage1: 0.000001 },
     result: {
       totals: { calories: 1999.99, protein: 149.999, carbs: 200.001, fat: 60 },
       deviations: {
@@ -701,6 +702,7 @@ export function runRecommendationTestSuite() {
   assert(solverRecs[0].metrics?.marginalSource === 'solver', 'Metrics identify marginalSource as solver');
 
   console.log(`\nRecommendation Test Suite Results: ${passed} passed, ${failed} failed.\n`);
+  if (failed > 0) process.exitCode = 1;
   return { passed, failed };
 }
 

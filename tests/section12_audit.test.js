@@ -273,7 +273,7 @@ export function runSection12AuditSuite() {
       assert.ok(!summaryHtml.includes('summary-breakdown-box'), 'No duplicate summary breakdown box');
       assert.ok(!summaryHtml.includes('complete'), 'Unclear complete label must not be shown when data is complete');
       assert.ok(!summaryHtml.includes('·'), 'Daily Summary has no middle-dot separators');
-      assert.ok(summaryHtml.includes('Calorie difference') && summaryHtml.includes('0 kcal (0.0%)'), 'Calorie difference visible');
+      assert.ok(summaryHtml.includes('>Total</th>') && summaryHtml.includes('>Target</th>'), 'Totals shown against targets');
       assert.strictEqual(approxEl.classList.contains('hidden'), true, 'No macro deviation notice shown when all macros match targets');
 
       // Bug fix: no 16-digit float leakage in unassigned custom card

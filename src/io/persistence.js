@@ -41,9 +41,20 @@ import { getEatenItemRecord, recalculateSolverResultMicros } from '../core/solve
 
 const LEGACY_CONSUMPTION_KEY = 'macroSolver_' + 'ateSoFar';
 
+const SAVED_KEYS = [
+  STORAGE_KEY, SETTINGS_KEY, TARGETS_KEY, MEALS_KEY,
+  WEIGHT_KEY, INTAKE_KEY, CUSTOM_FOODS_KEY, RESULT_KEY
+];
+
 export const Persistence = {
+  /** Set by the UI. Called when a save fails. */
+  onSaveError: null,
+
+  /** Returns true if everything was written, false if nothing was changed. */
   save() {
+    let previous = null;
     try {
+      previous = SAVED_KEYS.map((key) => [key, localStorage.getItem(key)]);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state.ingredients));
       localStorage.setItem(SETTINGS_KEY, JSON.stringify({
         mealConstraints: state.mealConstraints,
@@ -77,8 +88,22 @@ export const Persistence = {
       } else {
         localStorage.removeItem(RESULT_KEY);
       }
-    } catch {
-      // quota exceeded or private mode
+      return true;
+    } catch (error) {
+      // Put the old values back so storage is never left half-written.
+      try {
+        if (previous) {
+          previous.forEach(([key]) => localStorage.removeItem(key));
+          previous.forEach(([key, value]) => {
+            if (value !== null && value !== undefined) localStorage.setItem(key, value);
+          });
+        }
+      } catch {
+        // Storage is unavailable; the message below still has to reach the user.
+      }
+      console.error('Save failed:', error);
+      this.onSaveError?.(error);
+      return false;
     }
   },
 

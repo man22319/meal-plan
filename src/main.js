@@ -445,6 +445,9 @@ function setupEventListeners() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  Persistence.onSaveError = () => UI.showErrors([
+    'Your latest change was not saved (browser storage is full or blocked). Export your data before closing this page.'
+  ]);
   Persistence.load();
   UI.resetIngredientRecencyTracker();
   UI.renderTargets();

@@ -4,8 +4,8 @@
   "description": "Nutritional Macro Solver & Meal Plan Optimizer",
   "type": "module",
   "scripts": {
-    "test": "node tests/eval_suite.js",
-    "lint": "npx eslint ."
+    "test": "node --test tests/eval_suite.js tests/*.test.js",
+    "lint": "eslint ."
   },
   "keywords": [
     "nutrition",
@@ -15,6 +15,9 @@
     "optimization",
     "linear-programming"
   ],
-  "author": "",
-  "license": "ISC"
+  "author": "Yasser Gonzalez ygonz29@bu.edu",
+  "license": "ISC",
+  "devDependencies": {
+    "eslint": "^10.17.0"
+  }
 }

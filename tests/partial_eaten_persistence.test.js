@@ -6,7 +6,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { state, RESULT_KEY, CUSTOM_FOODS_KEY } from '../src/core/state.js';
+import { state, RESULT_KEY } from '../src/core/state.js';
 import { Optimization } from '../src/core/solver.js';
 import { distributeConsolidatedEaten } from '../src/core/consumption.js';
 import { Persistence } from '../src/io/persistence.js';
