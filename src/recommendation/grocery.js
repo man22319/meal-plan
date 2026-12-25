@@ -8,7 +8,11 @@
 
 import { resolveAvailability } from '../core/state.js';
 import { solveModel } from '../core/solver.js';
-import { compareLexObjectives } from '../core/objectives.js';
+import {
+  OBJECTIVE_STATUS,
+  extractObjectiveOutcome,
+  compareObjectiveOutcomes
+} from '../core/objectives.js';
 import { PRECISION } from '../core/precision.js';
 
 export const NUTRITIONAL_ROLES = {
@@ -406,6 +410,9 @@ export function scoreIngredientGroceryUtility(
   const complementarity = getMacroComplementarity(ingredient, comparisonSet, tgts);
 
   const marginalSource = context.marginalSource || 'heuristic';
+  const marginalStatus = context.marginalStatus ?? null;
+  const comparisonStatus = context.comparisonStatus ?? null;
+  const certification = context.certification ?? null;
 
   let marginalValue;
   if (Number.isFinite(context.marginalValue)) {
@@ -443,7 +450,19 @@ export function scoreIngredientGroceryUtility(
 
   const reasons = [];
   if (marginalSource === 'solver') {
-    reasons.push('Directly expands future meal-plan optimization space');
+    if (marginalStatus === 'improves') {
+      if (comparisonStatus === 'separated' && certification && certification !== 'PROVEN_OPTIMAL') {
+        reasons.push(`Likely improves the future meal-plan objective (separated non-optimal interval, ${certification})`);
+      } else {
+        reasons.push('Directly expands future meal-plan optimization space');
+      }
+    } else if (marginalStatus === 'unresolved') {
+      reasons.push('Marginal solver comparison is unresolved (optimality not proven or bounds unavailable)');
+    } else if (marginalStatus === 'unusable') {
+      reasons.push('Solver did not return a usable feasible outcome for this item');
+    } else if (marginalStatus === 'infeasible') {
+      reasons.push('Counterfactual solver check was infeasible');
+    }
   } else {
     reasons.push('Adds useful planning capacity based on current pantry composition');
   }
@@ -601,6 +620,7 @@ export function createSolverMarginalEvaluator({ state, solve = solveModel } = {}
   let selectedGroceries = [];
   let roundBaselineState = null;
   let roundBaselineObjectives = null;
+  let roundBaselineOutcome = null;
 
   return {
     beginRound(selected) {
@@ -610,6 +630,7 @@ export function createSolverMarginalEvaluator({ state, solve = solveModel } = {}
         applyGroceryToState(roundBaselineState, item);
       }
       const baselineSolve = solve(roundBaselineState, { validate: false });
+      roundBaselineOutcome = extractObjectiveOutcome(baselineSolve);
       roundBaselineObjectives = (baselineSolve && baselineSolve.feasible && baselineSolve.objectives)
         ? baselineSolve.objectives
         : null;
@@ -622,49 +643,77 @@ export function createSolverMarginalEvaluator({ state, solve = solveModel } = {}
       const candState = cloneState(roundBaselineState);
       applyGroceryToState(candState, candidate);
       const candSolve = solve(candState, { validate: false });
+      const candOutcome = extractObjectiveOutcome(candSolve);
 
-      if (!candSolve || !candSolve.feasible || !candSolve.objectives) {
+      if (!candSolve || !candSolve.feasible || !candOutcome.usable) {
+        const isInfeasible = candOutcome.objectiveStatus === OBJECTIVE_STATUS.INFEASIBLE;
         return {
-          status: 'infeasible',
+          status: isInfeasible ? 'infeasible' : 'unusable',
+          comparisonStatus: 'unresolved',
+          objectiveStatus: candOutcome.objectiveStatus,
+          certification: candOutcome.certification,
+          isExact: false,
           value: 0,
           rawValue: 0,
           baselineObjectives: roundBaselineObjectives,
           counterfactualObjectives: null,
-          baselineObjective: roundBaselineObjectives?.stage1 ?? Infinity,
+          baselineObjectiveInterval: roundBaselineOutcome?.primary ?? null,
+          counterfactualObjectiveInterval: candOutcome.primary ?? null,
+          baselineObjective: roundBaselineOutcome?.primary?.upper ?? roundBaselineObjectives?.stage1 ?? Infinity,
           counterfactualObjective: Infinity,
           tieBroken: false,
           marginStage1: null,
           marginStage2: null,
+          uncertaintyNote: isInfeasible
+            ? 'Counterfactual solve proved infeasible.'
+            : `Counterfactual solve did not produce a usable feasible incumbent (${candSolve?.solverStatus || candOutcome.certification || 'UNUSABLE'}).`,
           feasible: false
         };
       }
 
-      const cmp = compareLexObjectives(candSolve.objectives, roundBaselineObjectives, {
+      const cmp = compareObjectiveOutcomes(candOutcome, roundBaselineOutcome, {
         stage1: PRECISION.NUMERICAL_ZERO_EPS,
         stage2: PRECISION.NUMERICAL_ZERO_EPS
       });
       const rawDelta = cmp.tieBroken
-        ? (cmp.marginStage2 !== null ? -cmp.marginStage2 : 0)
-        : -cmp.marginStage1;
+        ? (cmp.marginStage2 !== null ? -cmp.marginStage2 : null)
+        : (cmp.marginStage1 !== null ? -cmp.marginStage1 : null);
 
+      const isUnresolved = cmp.status === 'unresolved' || cmp.winner === 'unresolved';
+      const isExact = cmp.status === 'proven';
       let status = 'neutral';
-      if (cmp.winner === 'a') {
+      if (isUnresolved) {
+        status = 'unresolved';
+      } else if (cmp.winner === 'a') {
         status = 'improves';
       } else if (cmp.winner === 'b') {
         status = 'worsens';
       }
 
+      const uncertaintyNote = isUnresolved
+        ? `Comparison unresolved (${cmp.reason}): baseline=${roundBaselineOutcome?.certification || 'UNKNOWN'}, candidate=${candOutcome.certification}.`
+        : (!isExact
+          ? `Separated non-optimal comparison (${cmp.status}): baseline=${roundBaselineOutcome?.certification || 'UNKNOWN'}, candidate=${candOutcome.certification}.`
+          : null);
+
       return {
         status,
-        value: Math.max(0, rawDelta),
-        rawValue: rawDelta,
+        comparisonStatus: cmp.status,
+        objectiveStatus: candOutcome.objectiveStatus,
+        certification: candOutcome.certification,
+        isExact,
+        value: (!isUnresolved && typeof rawDelta === 'number') ? Math.max(0, rawDelta) : 0,
+        rawValue: typeof rawDelta === 'number' ? rawDelta : 0,
         baselineObjectives: roundBaselineObjectives,
-        counterfactualObjectives: candSolve.objectives,
-        baselineObjective: roundBaselineObjectives?.stage1 ?? Infinity,
-        counterfactualObjective: candSolve.objectives?.stage1 ?? Infinity,
+        counterfactualObjectives: candOutcome.objectives || candSolve.objectives,
+        baselineObjectiveInterval: roundBaselineOutcome?.primary ?? null,
+        counterfactualObjectiveInterval: candOutcome.primary ?? null,
+        baselineObjective: roundBaselineOutcome?.primary?.upper ?? roundBaselineObjectives?.stage1 ?? Infinity,
+        counterfactualObjective: candOutcome.primary?.upper ?? candSolve.objectives?.stage1 ?? Infinity,
         tieBroken: cmp.tieBroken,
-        marginStage1: -cmp.marginStage1,
+        marginStage1: cmp.marginStage1 !== null ? -cmp.marginStage1 : null,
         marginStage2: cmp.marginStage2 !== null ? -cmp.marginStage2 : null,
+        uncertaintyNote,
         feasible: true
       };
     },
@@ -877,12 +926,22 @@ export function getGroceryRecommendations(state, options = {}) {
       let marginalValue = null;
       let marginalSource = 'heuristic';
       let rawMarginalValue = null;
+      let marginalStatus = 'heuristic';
+      let comparisonStatus = null;
+      let objectiveStatus = null;
+      let certification = null;
+      let uncertaintyNote = null;
 
       if (roundEvalMap.has(key)) {
         const evalRes = roundEvalMap.get(key);
         marginalValue = evalRes.value;
         rawMarginalValue = evalRes.rawValue;
         marginalSource = evalRes.marginalSource || (solverEvaluator ? 'solver' : 'heuristic');
+        marginalStatus = evalRes.status || marginalStatus;
+        comparisonStatus = evalRes.comparisonStatus ?? null;
+        objectiveStatus = evalRes.objectiveStatus ?? null;
+        certification = evalRes.certification ?? null;
+        uncertaintyNote = evalRes.uncertaintyNote ?? null;
       } else {
         marginalValue = getHeuristicMarginalUtility(ingredient, {
           targets,
@@ -901,14 +960,22 @@ export function getGroceryRecommendations(state, options = {}) {
           inventory,
           selected: currentSelectedIngredients,
           marginalValue,
-          marginalSource
+          marginalSource,
+          marginalStatus,
+          comparisonStatus,
+          certification
         }
       );
 
       const candidateResult = {
         ingredient,
         evaluation,
-        rawMarginalValue
+        rawMarginalValue,
+        marginalStatus,
+        comparisonStatus,
+        objectiveStatus,
+        certification,
+        uncertaintyNote
       };
 
       if (!best) {
@@ -963,7 +1030,12 @@ export function getGroceryRecommendations(state, options = {}) {
       availability: item.evaluation.availability,
       isPoolItem: ingredient.isPoolItem === true,
       ...item.evaluation,
-      rawMarginalValue: item.rawMarginalValue
+      rawMarginalValue: item.rawMarginalValue,
+      marginalStatus: item.marginalStatus,
+      comparisonStatus: item.comparisonStatus,
+      objectiveStatus: item.objectiveStatus,
+      certification: item.certification,
+      uncertaintyNote: item.uncertaintyNote
     };
   });
 }

@@ -171,6 +171,42 @@ export function formatSolveStatusLine(solveInfo) {
   return `Best plan found in the time limit; it may be well below optimal (gap ${gapText})`;
 }
 
+export function formatGroceryCardSolverMeta(item) {
+  if (!item || typeof item !== 'object') {
+    return { badgeLabel: null, marginalPillText: 'Marginal: 0.00', uncertaintyNote: null, isUnconfirmed: false };
+  }
+  const status = item.marginalStatus || null;
+  const cmpStatus = item.comparisonStatus || null;
+  const cert = item.certification || null;
+  const note = typeof item.uncertaintyNote === 'string' && item.uncertaintyNote.trim() !== ''
+    ? item.uncertaintyNote
+    : null;
+  const mv = item.metrics?.marginalValue;
+  const defaultPill = `Marginal: ${(typeof mv === 'number' && Number.isFinite(mv) ? mv : 0).toFixed(2)}`;
+
+  if (status === 'unusable') {
+    return { badgeLabel: 'UNUSABLE', marginalPillText: 'Marginal: unavailable', uncertaintyNote: note, isUnconfirmed: true };
+  }
+  if (status === 'infeasible') {
+    return { badgeLabel: 'INFEASIBLE', marginalPillText: 'Marginal: infeasible', uncertaintyNote: note, isUnconfirmed: true };
+  }
+  if (status === 'unresolved') {
+    return { badgeLabel: 'UNRESOLVED', marginalPillText: 'Marginal: unconfirmed', uncertaintyNote: note, isUnconfirmed: true };
+  }
+  if (status === 'improves' && cmpStatus === 'separated' && cert && cert !== 'PROVEN_OPTIMAL') {
+    return {
+      badgeLabel: `SEPARATED (${cert.replace(/_/g, ' ')})`,
+      marginalPillText: `${defaultPill} (interval)`,
+      uncertaintyNote: note,
+      isUnconfirmed: false
+    };
+  }
+  if (status === 'improves' && cmpStatus === 'proven') {
+    return { badgeLabel: 'PROVEN', marginalPillText: defaultPill, uncertaintyNote: note, isUnconfirmed: false };
+  }
+  return { badgeLabel: null, marginalPillText: defaultPill, uncertaintyNote: note, isUnconfirmed: false };
+}
+
 export function esc(str) {
   if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
     const d = document.createElement('div');
@@ -5118,7 +5154,11 @@ export const UI = {
       logLines.push(`[1] BASELINE STATE & OPTIMIZATION CONTEXT:`);
       logLines.push(`    State Fingerprint: ${outcome.stateFingerprint}`);
       logLines.push(`    Baseline Feasibility: ${outcome.baselineSummary.feasible ? 'FEASIBLE' : 'INFEASIBLE'}`);
+      logLines.push(`    Baseline Certification: ${outcome.baselineSummary.certification || 'UNKNOWN'}${outcome.baselineSummary.isProvenOptimal === false ? ' (not proven optimal)' : ''}`);
       logLines.push(`    Baseline Objective (J_B): ${outcome.baselineSummary.objective?.toFixed(6) ?? 'N/A'}`);
+      if (outcome.baselineSummary.objectiveInterval && outcome.baselineSummary.objectiveInterval.valid && !outcome.baselineSummary.objectiveInterval.exact) {
+        logLines.push(`    Baseline Objective Interval: [${outcome.baselineSummary.objectiveInterval.lower.toFixed(6)}, ${outcome.baselineSummary.objectiveInterval.upper.toFixed(6)}]`);
+      }
       if (outcome.baselineSummary.totals) {
         const t = outcome.baselineSummary.totals;
         const tgts = state.targets || { calories: 2000, protein: 150, carbs: 200, fat: 60 };
@@ -5136,6 +5176,10 @@ export const UI = {
       logLines.push(`    Stage 2 Provably Pruned (ΔJ_max < ε): ${outcome.auditTrail?.stage2BoundPruned ?? '0'}`);
       logLines.push(`    Stage 3 Exact MILP Solves: ${outcome.auditTrail?.stage3ExactSolved ?? '0'}`);
       logLines.push(`    Plan Adjustments Found: ${outcome.planAdjustments?.length ?? 0}`);
+      logLines.push(`    Ranking Certainty: ${outcome.auditTrail?.rankingCertainty || 'unknown'}${outcome.auditTrail?.unresolvedComparisonsCount ? ` (${outcome.auditTrail.unresolvedComparisonsCount} unresolved)` : ''}`);
+      if (outcome.auditTrail?.timedOutCandidatesCount || outcome.auditTrail?.unusableCandidatesCount) {
+        logLines.push(`    Non-Optimal/Unusable Solves: ${outcome.auditTrail.timedOutCandidatesCount || 0} timed out, ${outcome.auditTrail.unusableCandidatesCount || 0} unusable`);
+      }
       logLines.push(`    Grocery Stocking Items: ${outcome.groceryRecommendations?.length ?? 0}`);
       logLines.push(`    Cascade Execution Time: ${elapsed} ms`);
 
@@ -5143,7 +5187,10 @@ export const UI = {
       if (outcome.groceryRecommendations && outcome.groceryRecommendations.length > 0) {
         outcome.groceryRecommendations.forEach((g, i) => {
           logLines.push(`    #${i + 1} [${g.roleLabel || g.role}] ${g.ingredientName} (Score: ${g.score}/100, ${g.urgencyLabel})`);
-          logLines.push(`        Metrics: Marginal=${g.metrics?.marginalValue ?? '-'} (${g.metrics?.marginalSource || 'heur'}) | Complement=${g.metrics?.complementarity ?? '-'} | Redundancy=${g.metrics?.macroRedundancy ?? g.metrics?.redundancy ?? '-'}`);
+          logLines.push(`        Metrics: Marginal=${g.metrics?.marginalValue ?? '-'} (${g.metrics?.marginalSource || 'heur'}${g.marginalStatus ? `, status=${g.marginalStatus}` : ''}) | Complement=${g.metrics?.complementarity ?? '-'} | Redundancy=${g.metrics?.macroRedundancy ?? g.metrics?.redundancy ?? '-'}`);
+          if (g.uncertaintyNote) {
+            logLines.push(`        Uncertainty: ${g.uncertaintyNote}`);
+          }
           if (g.reasons?.length > 0) {
             logLines.push(`        Reasons: ${g.reasons.join('; ')}`);
           }
@@ -5155,11 +5202,32 @@ export const UI = {
       logLines.push(`\n[4] PLAN ADJUSTMENTS (Today's Active Plan Counterfactuals):`);
       if (outcome.planAdjustments && outcome.planAdjustments.length > 0) {
         outcome.planAdjustments.forEach((r, i) => {
-          logLines.push(`    #${i + 1} [${r.type}] ${r.label}`);
-          logLines.push(`        Raw ΔJ = +${r.objectiveImprovement.toFixed(6)} | Visual Score: ${Math.round(r.normalizedScore * 100)}% (tanh mapped)`);
+          const rankTag = r.isUnresolved ? `~#${i + 1} (UNRESOLVED)` : `#${i + 1}`;
+          logLines.push(`    ${rankTag} [${r.type}] ${r.label}`);
+          if (r.isUnresolved) {
+            const obsStr = typeof r.observedDeltaJ === 'number' ? `${r.observedDeltaJ >= 0 ? '+' : ''}${r.observedDeltaJ.toFixed(6)}` : 'unavailable';
+            logLines.push(`        Observed ΔJ = ${obsStr} (UNRESOLVED — optimality not proven; cert=${r.certification || 'UNKNOWN'})`);
+          } else {
+            const djText = typeof r.objectiveImprovement === 'number' ? `+${r.objectiveImprovement.toFixed(6)}` : 'unavailable';
+            logLines.push(`        Raw ΔJ = ${djText} | Visual Score: ${Math.round(r.normalizedScore * 100)}% (tanh mapped)${r.isProvenOptimal === false ? ` | cert=${r.certification || 'UNKNOWN'}` : ''}`);
+          }
+          if (r.objectiveInterval && typeof r.objectiveInterval.upper === 'number') {
+            const intText = r.objectiveInterval.valid && typeof r.objectiveInterval.lower === 'number'
+              ? `[${r.objectiveInterval.lower.toFixed(6)}, ${r.objectiveInterval.upper.toFixed(6)}]`
+              : `[bound unavailable, ${r.objectiveInterval.upper.toFixed(6)}]`;
+            logLines.push(`        Objective Interval: ${intText} | Comparison: ${r.comparisonStatus || 'unknown'} | Ranking: ${r.rankingCertainty || 'unknown'}`);
+          }
           if (typeof r.lowerBound === 'number') {
-            const gapPct = formatPercent((r.integralityGapRel || 0) * 100, 2, false);
-            logLines.push(`        LP Bound (J_LP*): ${r.lowerBound.toFixed(6)} | Integrality Gap: ${(r.integralityGapAbs || 0).toFixed(6)} (${gapPct})`);
+            if (typeof r.integralityGapAbs === 'number') {
+              const gapPct = formatPercent((r.integralityGapRel || 0) * 100, 2, false);
+              const gapLbl = r.integralityGapIsUpperBound ? 'Gap vs LP (upper bound incl. MIP gap)' : 'Integrality Gap';
+              logLines.push(`        LP Bound (J_LP*): ${r.lowerBound.toFixed(6)} | ${gapLbl}: ${r.integralityGapAbs.toFixed(6)} (${gapPct})`);
+            } else {
+              logLines.push(`        LP Bound (J_LP*): ${r.lowerBound.toFixed(6)} | Integrality Gap: unavailable`);
+            }
+          }
+          if (r.uncertaintyNote) {
+            logLines.push(`        Uncertainty: ${r.uncertaintyNote}`);
           }
           logLines.push(`        Macro Deltas: ΔCal=${(r.calorieImprovement || 0).toFixed(1)} kcal, ΔP=${(r.proteinImprovement || 0).toFixed(1)}g, ΔC=${(r.carbImprovement || 0).toFixed(1)}g, ΔF=${(r.fatImprovement || 0).toFixed(1)}g`);
           logLines.push(`        Ingredient Used: ${r.ingredientUsed} | Meals Improved: ${r.mealsImproved}`);
@@ -5261,6 +5329,14 @@ export const UI = {
           </li>
         `).join('');
 
+        const solverMeta = formatGroceryCardSolverMeta(g);
+        const solverBadgeHtml = solverMeta.badgeLabel
+          ? `<span class="recommend-type-badge"${solverMeta.uncertaintyNote ? ` title="${escAttr(solverMeta.uncertaintyNote)}"` : ''}>${esc(solverMeta.badgeLabel)}</span>`
+          : '';
+        const groceryUncertaintyHtml = solverMeta.uncertaintyNote
+          ? `<div class="recommend-summary-hint" style="margin-bottom:0.45rem;">${esc(solverMeta.uncertaintyNote)}</div>`
+          : '';
+
         return `
           <div class="recommend-card grocery-card" data-ing-id="${escAttr(g.ingredientId || g.ingredientName)}">
             <div class="recommend-card-header">
@@ -5268,6 +5344,7 @@ export const UI = {
                 <span class="recommend-rank-badge">#${idx + 1}</span>
                 <span class="recommend-role-badge ${roleClass}">${esc(g.roleLabel || g.role)}</span>
                 <span class="recommend-urgency-badge ${urgencyClass}">${esc(g.urgencyLabel || g.availability)}</span>
+                ${solverBadgeHtml}
               </div>
               <span class="recommend-score-pill" title="Grocery Utility Score">${g.score} / 100</span>
             </div>
@@ -5279,13 +5356,14 @@ export const UI = {
               <span class="recommend-to-val">${Math.round(g.calories || 0)} kcal · P ${(g.protein || 0).toFixed(1)}g · C ${(g.carbs || 0).toFixed(1)}g · F ${(g.fat || 0).toFixed(1)}g (${resolveFoodQuantityMode(g, state.ingredients) === QUANTITY_MODES.DISCRETE ? '1 serving' : `${g.servingSize || 100} ${esc(g.unit || 'g')}`})</span>
             </div>
 
+            ${groceryUncertaintyHtml}
             <ul class="grocery-reasons-list">
               ${reasonsListHtml}
             </ul>
 
             <div class="recommend-card-footer">
               <div class="recommend-hint-pills">
-                <span class="recommend-hint-pill">Marginal: ${(g.metrics?.marginalValue ?? 0).toFixed(2)}</span>
+                <span class="recommend-hint-pill">${esc(solverMeta.marginalPillText)}</span>
                 <span class="recommend-hint-pill">Complement: ${(g.metrics?.complementarity ?? 0).toFixed(2)}</span>
                 <span class="recommend-hint-pill">Redundancy: ${(g.metrics?.macroRedundancy ?? g.metrics?.redundancy ?? 0).toFixed(2)}</span>
               </div>
@@ -5350,14 +5428,30 @@ export const UI = {
           transitionText = `Current: ${rec.from} → Recommended: ${rec.to}`;
         }
 
+        const isUnresolved = Boolean(rec.isUnresolved || rec.rankingCertainty === 'unresolved');
+        const isNonOptimal = rec.isProvenOptimal === false || rec.certification === 'FEASIBLE_TIMEOUT' || rec.certification === 'FEASIBLE_UNPROVEN';
+        const rankLabel = isUnresolved ? `~#${idx + 1}` : `#${idx + 1}`;
+        const certBadgeHtml = isUnresolved
+          ? `<span class="recommend-type-badge" title="${escAttr(rec.uncertaintyNote || 'Comparison unresolved due to non-optimal solver outcome or missing bounds')}">UNRESOLVED</span>`
+          : (isNonOptimal
+            ? `<span class="recommend-type-badge" title="${escAttr(rec.uncertaintyNote || `Feasible incumbent (${rec.certification || 'NON_OPTIMAL'})`)}">${esc((rec.certification || 'NON_OPTIMAL').replace(/_/g, ' '))}</span>`
+            : '');
+        const scorePillHtml = isUnresolved || typeof rec.objectiveImprovement !== 'number'
+          ? `<span class="recommend-score-pill" title="${escAttr(rec.uncertaintyNote || 'Objective improvement unconfirmed; optimality not proven')}">ΔJ unconfirmed</span>`
+          : `<span class="recommend-score-pill" title="Raw objective improvement: +${rec.objectiveImprovement.toFixed(6)} ΔJ (${visualScorePct}% visual impact score)${isNonOptimal ? ' [non-optimal interval]' : ''}">${formatDeltaJ(rec.objectiveImprovement, visualScorePct)}</span>`;
+        const uncertaintyHtml = (isUnresolved || (isNonOptimal && rec.uncertaintyNote))
+          ? `<div class="recommend-summary-hint" style="margin-top:0.35rem;">${esc(rec.uncertaintyNote || `Non-optimal incumbent (${rec.certification || 'UNKNOWN'}); exact optimum not proven.`)}</div>`
+          : '';
+
         return `
           <div class="recommend-card" data-rec-id="${escAttr(rec.id)}">
             <div class="recommend-card-header">
               <div class="recommend-badges-wrap">
-                <span class="recommend-rank-badge">#${idx + 1}</span>
+                <span class="recommend-rank-badge">${esc(rankLabel)}</span>
                 <span class="recommend-type-badge ${typeClass}">${esc(typeLabel)}</span>
+                ${certBadgeHtml}
               </div>
-              <span class="recommend-score-pill" title="Raw objective improvement: +${rec.objectiveImprovement.toFixed(6)} ΔJ (${visualScorePct}% visual impact score)">${formatDeltaJ(rec.objectiveImprovement, visualScorePct)}</span>
+              ${scorePillHtml}
             </div>
 
             <div class="recommend-card-title">${actionTitle}</div>
@@ -5365,6 +5459,7 @@ export const UI = {
             <div class="recommend-transition-row">
               <span class="recommend-to-val">${esc(transitionText)}</span>
             </div>
+            ${uncertaintyHtml}
 
             <div class="recommend-metrics-grid">
               <div class="recommend-metric-col">
@@ -5395,12 +5490,18 @@ export const UI = {
         `;
       }).join('');
 
+      const hasUncertainty = Boolean(cache.auditTrail?.hasUncertainty);
+      const uncertaintyBannerHtml = hasUncertainty
+        ? `<div class="recommend-stale-banner"><span>Some comparisons are unresolved or based on non-optimal solver incumbents (${esc(cache.auditTrail?.rankingCertainty || 'unresolved')}). Rank order reflects verified bounds and observed incumbents, not proven global optima.</span></div>`
+        : '';
+
       planHtml = `
         <div class="recommend-section-block">
           <div class="recommend-section-heading-wrap">
             <div class="recommend-section-heading">PLAN ADJUSTMENTS (CURRENT PLAN)</div>
             <div class="recommend-section-desc">Tactical parameter changes that directly improve today's active meal plan solution.</div>
           </div>
+          ${uncertaintyBannerHtml}
           <div class="recommendation-cards-container">
             ${planCardsHtml}
           </div>
@@ -5409,6 +5510,7 @@ export const UI = {
     } else {
       const baseSummary = cache.baselineSummary || {};
       const baseFeasible = baseSummary.feasible !== false;
+      const baseProvenOptimal = baseSummary.isProvenOptimal !== false && baseSummary.certification !== 'FEASIBLE_TIMEOUT' && baseSummary.certification !== 'FEASIBLE_UNPROVEN' && baseSummary.certification !== 'UNKNOWN';
       const baseDevs = baseSummary.deviations || {};
       const primaryKeys = ['calories', 'protein', 'carbs', 'fat'];
       const configuredPrimary = primaryKeys.filter(k => baseDevs[k]?.configured !== false && baseDevs[k]);
@@ -5421,11 +5523,13 @@ export const UI = {
       });
       const stage1Val = baseSummary.objectives?.stage1;
       const stage1WithinEps = typeof stage1Val === 'number' && Number.isFinite(stage1Val) && stage1Val <= PRECISION.OBJECTIVE_EPS;
-      const isTrulyOptimal = baseFeasible && !anyUnevaluable && allEvaluableWithinTol && stage1WithinEps;
+      const isTrulyOptimal = baseFeasible && baseProvenOptimal && !anyUnevaluable && allEvaluableWithinTol && stage1WithinEps;
 
       let bannerHtml;
       if (!baseFeasible) {
         bannerHtml = `<strong>Current plan is infeasible.</strong> No single-step adjustments were found that resolve the infeasibility under current constraints. Review targets, bounds, or locked items.`;
+      } else if (!baseProvenOptimal) {
+        bannerHtml = `<strong>No verified adjustments returned.</strong> Baseline solver optimality was not proven (${esc(baseSummary.certification || 'NON_OPTIMAL')}), so optimality cannot be confirmed.`;
       } else if (isTrulyOptimal) {
         bannerHtml = `<strong>Today's meal plan is optimal (0.0 macro error).</strong> No tactical parameter adjustments are needed for today's solve. Check the grocery stocking list above for forward-looking pantry opportunities.`;
       } else if (anyUnevaluable) {

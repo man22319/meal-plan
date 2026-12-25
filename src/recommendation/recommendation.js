@@ -4,6 +4,7 @@
 
 import { generateStateFingerprint, ensureId } from '../core/state.js';
 import { solveModel, Optimization } from '../core/solver.js';
+import { extractObjectiveOutcome } from '../core/objectives.js';
 import { Persistence } from '../io/persistence.js';
 import { generateCandidates } from './candidates.js';
 import { simulateCandidates, simulateCandidatesAsync } from './simulation.js';
@@ -12,10 +13,27 @@ import { getGroceryRecommendations, createSolverMarginalEvaluator } from './groc
 
 export { getGroceryRecommendations, createSolverMarginalEvaluator };
 
-function formatResult(ranked, stateFingerprint, baselineSolve, candidateCount, allSimResults = [], groceryRecs = []) {
+function formatInterval(interval) {
+  if (!interval || typeof interval.upper !== 'number' || !Number.isFinite(interval.upper)) {
+    return 'unavailable';
+  }
+  if (!interval.valid || typeof interval.lower !== 'number' || !Number.isFinite(interval.lower)) {
+    return `[bound unavailable, ${interval.upper.toFixed(6)}]`;
+  }
+  if (interval.exact) {
+    return `${interval.upper.toFixed(6)}`;
+  }
+  return `[${interval.lower.toFixed(6)}, ${interval.upper.toFixed(6)}]`;
+}
+
+export function formatResult(ranked, stateFingerprint, baselineSolve, candidateCount, allSimResults = [], groceryRecs = []) {
+  const baselineOutcome = extractObjectiveOutcome(baselineSolve);
   const formattedRecommendations = ranked.map(r => {
-    const rawDeltaJ = r.objectiveImprovement ?? 0;
-    const sigmoidScore = computeSigmoidScore(rawDeltaJ);
+    const rawDeltaJ = (typeof r.objectiveImprovement === 'number' && Number.isFinite(r.objectiveImprovement))
+      ? r.objectiveImprovement
+      : null;
+    const isUnresolved = Boolean(r.isUnresolved || r.comparisonStatus === 'unresolved' || r.rankingCertainty === 'unresolved');
+    const sigmoidScore = (rawDeltaJ !== null && !isUnresolved) ? computeSigmoidScore(rawDeltaJ) : 0;
 
     return {
       id: r.candidate.id,
@@ -32,17 +50,32 @@ function formatResult(ranked, stateFingerprint, baselineSolve, candidateCount, a
       normalizedScore: sigmoidScore,
       lowerBound: r.lowerBound,
       maxPossibleImprovement: r.maxPossibleImprovement,
-      relaxationGap: r.relaxationGap ?? 0,
-      integralityGapAbs: r.integralityGapAbs ?? r.relaxationGap ?? 0,
-      integralityGapRel: r.integralityGapRel ?? 0,
+      relaxationGap: r.relaxationGap ?? null,
+      integralityGapAbs: r.integralityGapAbs ?? r.relaxationGap ?? null,
+      integralityGapRel: r.integralityGapRel ?? null,
+      integralityGapIsUpperBound: Boolean(r.integralityGapIsUpperBound),
       objectivesBefore: r.objectivesBefore || null,
       objectivesAfter: r.objectivesAfter || null,
+      objectiveInterval: r.objectiveInterval || null,
+      objectiveStatus: r.objectiveStatus || null,
+      certification: r.certification || null,
+      solverStatus: r.solverStatus || null,
+      isOptimal: r.isOptimal !== undefined ? Boolean(r.isOptimal) : null,
+      isProvenOptimal: r.isProvenOptimal !== undefined ? Boolean(r.isProvenOptimal) : null,
+      hasValidBounds: r.hasValidBounds !== undefined ? Boolean(r.hasValidBounds) : null,
+      remainingOpenNodes: r.remainingOpenNodes ?? null,
+      comparisonStatus: r.comparisonStatus || null,
+      isUnresolved,
+      rankingCertainty: r.rankingCertainty || (isUnresolved ? 'unresolved' : (r.isProvenOptimal ? 'proven' : 'separated_non_optimal')),
+      unresolvedWith: Array.isArray(r.unresolvedWith) ? r.unresolvedWith : [],
+      uncertaintyNote: r.uncertaintyNote || null,
       lexComparison: r.lexComparison || null,
       stage1Improvement: r.stage1Improvement ?? null,
       stage2Improvement: r.stage2Improvement ?? null,
       objectiveBefore: r.objectiveBefore,
       objectiveAfter: r.objectiveAfter,
-      objectiveImprovement: rawDeltaJ,
+      objectiveImprovement: isUnresolved ? null : rawDeltaJ,
+      observedDeltaJ: rawDeltaJ,
       calorieImprovement: r.calorieImprovement,
       proteinImprovement: r.proteinImprovement,
       carbImprovement: r.carbImprovement,
@@ -59,9 +92,28 @@ function formatResult(ranked, stateFingerprint, baselineSolve, candidateCount, a
 
   const lpPrunedCount = allSimResults.filter(s => s.pruned).length;
   const exactSolvedCount = allSimResults.filter(s => s.candidate?.stage3?.evaluated).length;
+  const timedOutCandidatesCount = allSimResults.filter(s =>
+    s.certification === 'FEASIBLE_TIMEOUT' || s.solverStatus === 'TIMEOUT_NO_INCUMBENT'
+  ).length;
+  const unusableCandidatesCount = allSimResults.filter(s =>
+    s.feasible === false && !s.pruned && (s.objectiveStatus === 'unusable' || s.candidate?.rejectionReason?.code === 'SOLVER_UNUSABLE' || s.candidate?.rejectionReason?.code === 'TIMEOUT_NO_INCUMBENT')
+  ).length;
+  const unresolvedComparisonsCount = formattedRecommendations.filter(r => r.isUnresolved).length;
   const winningRec = formattedRecommendations[0] || null;
+  const hasAnyUncertainty = Boolean(
+    !baselineOutcome.isProvenOptimal ||
+    unresolvedComparisonsCount > 0 ||
+    formattedRecommendations.some(r => r.isProvenOptimal === false || r.rankingCertainty !== 'proven')
+  );
+  const rankingCertainty = formattedRecommendations.length === 0
+    ? (baselineOutcome.isProvenOptimal ? 'proven' : 'unresolved')
+    : (formattedRecommendations.some(r => r.isUnresolved || r.rankingCertainty === 'unresolved')
+      ? 'unresolved'
+      : (formattedRecommendations.some(r => r.rankingCertainty === 'separated_non_optimal' || r.isProvenOptimal === false)
+        ? 'separated_non_optimal'
+        : (baselineOutcome.isProvenOptimal ? 'proven' : 'unresolved')));
 
-  // Formulate natural language explainability
+  // Formulate natural language explainability without overstating solver certainty.
   let winnerExplanation = null;
   if (winningRec) {
     const macroDetails = [];
@@ -79,10 +131,24 @@ function formatResult(ranked, stateFingerprint, baselineSolve, candidateCount, a
     }
     const macroStr = macroDetails.length > 0 ? ` (${macroDetails.join(', ')})` : '';
     const mealStr = winningRec.mealsImproved > 0 ? ` while improving balance across ${winningRec.mealsImproved} meal${winningRec.mealsImproved === 1 ? '' : 's'}` : '';
+    const deltaText = winningRec.observedDeltaJ !== null
+      ? `${winningRec.observedDeltaJ >= 0 ? '+' : ''}${winningRec.observedDeltaJ.toFixed(6)}`
+      : 'unavailable';
 
-    winnerExplanation = `#1 ${winningRec.label} ranked first with the highest raw objective improvement (ΔJ = +${winningRec.objectiveImprovement.toFixed(6)}, impact score: ${(winningRec.normalizedScore * 100).toFixed(0)}%)${macroStr}${mealStr}.`;
+    if (winningRec.isUnresolved || winningRec.rankingCertainty === 'unresolved') {
+      const peerNote = winningRec.unresolvedWith.length > 0
+        ? ` Comparison against [${winningRec.unresolvedWith.join(', ')}] is unresolved`
+        : ' Comparison against the baseline is unresolved';
+      winnerExplanation = `Ranking unresolved: ${winningRec.label} has the best observed feasible incumbent (observed ΔJ = ${deltaText}, objective ${formatInterval(winningRec.objectiveInterval)}, cert=${winningRec.certification || 'UNKNOWN'}).${peerNote} because solver optimality was not proven and objective intervals overlap or bounds are unavailable.${macroStr}${mealStr}`;
+    } else if (winningRec.rankingCertainty === 'separated_non_optimal' || winningRec.isProvenOptimal === false) {
+      winnerExplanation = `#1 ${winningRec.label} is separated ahead of lower-ranked candidates based on non-overlapping objective intervals (observed ΔJ = ${deltaText}, objective ${formatInterval(winningRec.objectiveInterval)}, cert=${winningRec.certification || 'UNKNOWN'}; exact optimum within interval not proven)${macroStr}${mealStr}.`;
+    } else {
+      winnerExplanation = `#1 ${winningRec.label} ranked first with the highest raw objective improvement (ΔJ = +${winningRec.objectiveImprovement.toFixed(6)}, impact score: ${(winningRec.normalizedScore * 100).toFixed(0)}%)${macroStr}${mealStr}.`;
+    }
   } else {
-    winnerExplanation = 'No candidate actions produced a meaningful positive objective improvement over the current baseline state.';
+    winnerExplanation = baselineOutcome.isProvenOptimal
+      ? 'No candidate actions produced a meaningful positive objective improvement over the current baseline state.'
+      : `No eligible plan adjustments returned. Baseline solve optimality was not proven (${baselineOutcome.certification}).`;
   }
 
   // Formulate structured rejection reasons for all non-winning / pruned alternatives
@@ -103,9 +169,15 @@ function formatResult(ranked, stateFingerprint, baselineSolve, candidateCount, a
       reasonCode = cand.rejectionReason?.code || 'LP_PRUNED';
       reasonDetails = cand.rejectionReason?.details || `Theoretical upper bound ΔJ_max = ${(sim.maxPossibleImprovement || 0).toFixed(6)} < threshold`;
     } else if (sim.feasible === false) {
-      stage = 'Stage 3 (Exact MILP)';
-      reasonCode = 'EXACT_INFEASIBLE';
-      reasonDetails = 'Exact discrete optimization solve was infeasible';
+      const isUnusable = sim.objectiveStatus === 'unusable' || reasonCode === 'TIMEOUT_NO_INCUMBENT' || reasonCode === 'SOLVER_UNUSABLE';
+      stage = isUnusable ? 'Stage 3 (Solver Non-Convergence / Failure)' : 'Stage 3 (Exact MILP)';
+      if (isUnusable) {
+        reasonCode = reasonCode === 'TIMEOUT_NO_INCUMBENT' ? 'TIMEOUT_NO_INCUMBENT' : 'SOLVER_UNUSABLE';
+        reasonDetails = cand.rejectionReason?.details || `Solver did not return a usable feasible incumbent (${sim.solverStatus || sim.certification || 'UNUSABLE'})`;
+      } else {
+        reasonCode = 'EXACT_INFEASIBLE';
+        reasonDetails = 'Exact discrete optimization solve was proven infeasible';
+      }
     } else if (sim.ingredientUsed === false && !['INCREASE_CAPACITY', 'REDUCE_CAPACITY'].includes(cand.type)) {
       stage = 'Stage 3 (Eligibility)';
       reasonCode = 'UNUTILIZED';
@@ -116,14 +188,37 @@ function formatResult(ranked, stateFingerprint, baselineSolve, candidateCount, a
     } else if (reasonCode === 'DUPLICATE') {
       stage = 'Scoring (Deduplication)';
       reasonDetails = cand.rejectionReason?.details || 'Duplicate counterfactual outcome; superseded by minimal action';
+    } else if (reasonCode === 'UNRESOLVED_COMPARISON') {
+      stage = 'Scoring (Uncertainty)';
+      reasonDetails = cand.rejectionReason?.details || 'Objective comparison is unresolved due to non-optimal termination or missing bounds';
     } else if (reasonCode === 'SUB_THRESHOLD') {
       stage = 'Scoring (Eligibility)';
-      reasonDetails = cand.rejectionReason?.details || `Objective improvement ΔJ = ${(sim.objectiveImprovement || 0).toFixed(6)} below meaningful threshold`;
+      reasonDetails = cand.rejectionReason?.details || `Objective improvement ΔJ = ${(typeof sim.objectiveImprovement === 'number' ? sim.objectiveImprovement : 0).toFixed(6)} below meaningful threshold`;
+    } else if (reasonCode === 'OMITTED_BY_LIMIT') {
+      stage = 'Final Ranking (Result Limit)';
+      reasonDetails = cand.rejectionReason?.details || 'Passed eligibility, dominance, and deduplication, but was omitted by the configured result limit';
     } else {
-      // Survived and eligible, but ranked lower than winner
-      stage = 'Final Ranking';
-      reasonCode = 'LOWER_OBJECTIVE_IMPROVEMENT';
-      reasonDetails = `Achieved ΔJ = +${(sim.objectiveImprovement || 0).toFixed(6)} (lower than winning action ΔJ = +${(winningRec?.objectiveImprovement || 0).toFixed(6)})`;
+      const matchedRec = formattedRecommendations.find(r => r.id === cand.id);
+      if (!matchedRec) {
+        // Eligible survivor not present in formattedRecommendations was omitted by result limit —
+        // never misclassify it as losing on objective.
+        stage = 'Final Ranking (Result Limit)';
+        reasonCode = 'OMITTED_BY_LIMIT';
+        reasonDetails = 'Passed eligibility, dominance, and deduplication, but was omitted by the configured result limit';
+      } else if (winningRec && winningRec.unresolvedWith.includes(cand.id)) {
+        stage = 'Final Ranking (Unresolved)';
+        reasonCode = 'UNRESOLVED_COMPARISON';
+        reasonDetails = `Comparison against ${winningRec.label} is unresolved (objective ${formatInterval(matchedRec.objectiveInterval)} vs ${formatInterval(winningRec.objectiveInterval)})`;
+      } else if (matchedRec.rankingCertainty === 'separated_non_optimal' || winningRec?.isProvenOptimal === false) {
+        stage = 'Final Ranking (Interval-Separated)';
+        reasonCode = 'INTERVAL_BEHIND_WINNER';
+        reasonDetails = `Objective interval ${formatInterval(matchedRec.objectiveInterval)} lies strictly above ${winningRec ? formatInterval(winningRec.objectiveInterval) : 'winner'} (exact optima within intervals not proven)`;
+      } else {
+        // Survived and eligible, but ranked lower than winner
+        stage = 'Final Ranking';
+        reasonCode = 'LOWER_OBJECTIVE_IMPROVEMENT';
+        reasonDetails = `Achieved ΔJ = +${(sim.objectiveImprovement || 0).toFixed(6)} (lower than winning action ΔJ = +${(winningRec?.objectiveImprovement || 0).toFixed(6)})`;
+      }
     }
 
     rejections.push({
@@ -145,6 +240,11 @@ function formatResult(ranked, stateFingerprint, baselineSolve, candidateCount, a
       stage2LPEvaluated: allSimResults.length,
       stage2BoundPruned: lpPrunedCount,
       stage3ExactSolved: exactSolvedCount,
+      timedOutCandidatesCount,
+      unusableCandidatesCount,
+      unresolvedComparisonsCount,
+      hasUncertainty: hasAnyUncertainty,
+      rankingCertainty,
       eligibleRecommendations: ranked.length,
       winnerExplanation,
       rejections
@@ -153,6 +253,14 @@ function formatResult(ranked, stateFingerprint, baselineSolve, candidateCount, a
       feasible: baselineSolve.feasible,
       objective: baselineSolve.objectives?.stage1 ?? null,
       objectives: baselineSolve.objectives || null,
+      objectiveStatus: baselineOutcome.objectiveStatus,
+      objectiveInterval: baselineOutcome.primary,
+      certification: baselineOutcome.certification,
+      solverStatus: baselineSolve.solverStatus ?? null,
+      isOptimal: baselineOutcome.isOptimal,
+      isProvenOptimal: baselineOutcome.isProvenOptimal,
+      bestBound: baselineOutcome.primary?.lower ?? null,
+      remainingOpenNodes: baselineOutcome.remainingOpenNodes,
       totals: baselineSolve.result?.combinedTotals || baselineSolve.result?.totals || null,
       deviations: baselineSolve.result?.combinedDeviations || baselineSolve.result?.deviations || null,
       optimizerTotals: baselineSolve.result?.totals || null
