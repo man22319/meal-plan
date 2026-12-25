@@ -178,7 +178,9 @@
 }
 
 .result-ingredient-row.is-eaten .result-ingredient-name,
-.result-ingredient-row.is-eaten .result-ingredient-qty {
+.result-ingredient-row.is-eaten .result-ingredient-qty,
+.result-ingredient-row.is-eaten .result-servings,
+.result-ingredient-row.is-eaten .result-planned-sub {
   color: var(--muted);
 }
 

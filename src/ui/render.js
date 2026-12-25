@@ -2377,10 +2377,16 @@ export const UI = {
         const itemsHTML = meal.items.length > 0
           ? meal.items.map(item => {
             const plannedQty = item.plannedQuantity ?? item.quantity ?? 0;
+            const currentQty = item.quantity ?? plannedQty;
             const eatenQty = typeof item.eatenQuantity === 'number'
               ? item.eatenQuantity
               : (item.isCompleted ? plannedQty : 0);
-            const isCompleted = Boolean(item.isCompleted || (plannedQty > 0 && (plannedQty - eatenQty) < 1e-6));
+            const isReoptimizedEaten = Boolean(
+              item.isLocked && eatenQty > 0 && currentQty > 0 && (currentQty - eatenQty) < 1e-6
+            );
+            const isCompleted = Boolean(
+              item.isCompleted || (plannedQty > 0 && (plannedQty - eatenQty) < 1e-6) || isReoptimizedEaten
+            );
             const isPartiallyEaten = eatenQty > 0 && !isCompleted;
             const isActual = Boolean(item.isActual);
             const qty = isActual ? item.actualQuantity : item.quantity;
