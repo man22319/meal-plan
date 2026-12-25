@@ -2,6 +2,7 @@
 // PERSISTENCE & IMPORT / EXPORT
 // ══════════════════════════════════════════
 
+import { toSinglePlan } from '../core/singlePlan.js';
 import {
   state,
   ensureId,
@@ -45,6 +46,26 @@ const SAVED_KEYS = [
   STORAGE_KEY, SETTINGS_KEY, TARGETS_KEY, MEALS_KEY,
   WEIGHT_KEY, INTAKE_KEY, CUSTOM_FOODS_KEY, RESULT_KEY
 ];
+
+/**
+ * Data saved by older versions may hold several meals. Fold it into the single plan once.
+ * Ingredient-count limits were per meal, so they are multiplied by the old meal count.
+ */
+function adoptSinglePlan() {
+  if (state.meals.length === 1) {
+    state.meals[0].pct = 100;
+    delete state.weights?.mealAllocation;
+    return;
+  }
+  const count = Math.max(1, state.meals.length);
+  Object.assign(state, toSinglePlan(state));
+  state.mealConstraints = {
+    minIngredients: (state.mealConstraints?.minIngredients ?? 0) * count,
+    maxIngredients: (state.mealConstraints?.maxIngredients ?? 0) * count
+  };
+  delete state.weights?.mealAllocation;
+  state.result = null; // keyed to the old meals; the next solve rebuilds it
+}
 
 export const Persistence = {
   /** Set by the UI. Called when a save fails. */
@@ -415,6 +436,7 @@ export const Persistence = {
         }
       }
 
+      adoptSinglePlan();
       return true;
     } catch {
       return false;
@@ -437,8 +459,8 @@ export const Persistence = {
     state.targetModes = { ...DEFAULT_TARGET_MODES };
     state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
     state.ingredients = JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS));
-    state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
-    state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT };
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 12 };
+    state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT };
     state.maxTotalError = DEFAULT_MAX_TOTAL_ERROR;
     state.adaptiveSeverityEnabled = false;
     state.micronutrientOptimization = { ...DEFAULT_MICRONUTRIENT_OPTIMIZATION };
@@ -489,7 +511,6 @@ export const ImportExport = {
         protein: state.weights?.protein ?? 1.0,
         carbs: state.weights?.carbs ?? 0.5,
         fat: state.weights?.fat ?? 0.5,
-        mealAllocation: state.weights?.mealAllocation ?? 0.2,
         macroReconciliation: state.weights?.macroReconciliation ?? 0.5,
         preference: (typeof state.weights?.preference === 'number' && Number.isFinite(state.weights.preference) && state.weights.preference >= 0)
           ? state.weights.preference
@@ -570,8 +591,8 @@ export const ImportExport = {
         }
 
         if (parsed.weights && typeof parsed.weights === 'object') {
-          if (!state.weights) state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT };
-          ['calories', 'protein', 'carbs', 'fat', 'mealAllocation', 'macroReconciliation', 'preference'].forEach(k => {
+          if (!state.weights) state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT };
+          ['calories', 'protein', 'carbs', 'fat', 'macroReconciliation', 'preference'].forEach(k => {
             if (typeof parsed.weights[k] === 'number' && Number.isFinite(parsed.weights[k]) && parsed.weights[k] >= 0) {
               state.weights[k] = parsed.weights[k];
             }
@@ -619,7 +640,7 @@ export const ImportExport = {
           });
         }
 
-        if (Array.isArray(parsed.meals) && parsed.meals.length >= 1 && parsed.meals.length <= 6) {
+        if (Array.isArray(parsed.meals) && parsed.meals.length >= 1) {
           state.meals = parsed.meals.map((m, i) => {
             const id = (typeof m.id === 'string' && m.id.trim() !== '') ? m.id.trim() : ensureId(m, `meal_${i}`);
             const name = typeof m.name === 'string' ? m.name : `Meal ${i + 1}`;
@@ -680,6 +701,7 @@ export const ImportExport = {
         } else {
           state.backfillReport = null;
         }
+        adoptSinglePlan();
         Persistence.save();
         if (onSuccess) onSuccess();
       } catch {
@@ -802,7 +824,7 @@ export const ImportExport = {
         errors.push('weights must be an object.');
       } else {
         const w = data.weights;
-        ['calories', 'protein', 'carbs', 'fat', 'mealAllocation', 'macroReconciliation', 'preference'].forEach(k => {
+        ['calories', 'protein', 'carbs', 'fat', 'macroReconciliation', 'preference'].forEach(k => {
           if (typeof w[k] !== 'undefined') {
             if (typeof w[k] !== 'number' || !Number.isFinite(w[k]) || w[k] < 0) {
               errors.push(`weights.${k} must be a non-negative number.`);
@@ -863,8 +885,8 @@ export const ImportExport = {
     }
 
     if (typeof data.meals !== 'undefined') {
-      if (!Array.isArray(data.meals) || data.meals.length < 1 || data.meals.length > 6) {
-        errors.push('meals must be an array of 1 to 6 meal objects.');
+      if (!Array.isArray(data.meals) || data.meals.length < 1) {
+        errors.push('meals must be a non-empty array of meal objects.');
       } else {
         data.meals.forEach((m, idx) => {
           if (!m || typeof m !== 'object' || Array.isArray(m)) {

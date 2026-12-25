@@ -638,6 +638,8 @@
           s = 1e99,
           startMs = nowHighRes();
         this.model.timeout && (s = Date.now() + this.model.timeout);
+        this.deadline = this.model.timeout ? s : null;
+        this._lpDeadlineHit = !1;
         var sign = !0 === this.model.isMinimization ? 1 : -1;
         var a = 1 / 0,
           n = null,
@@ -704,6 +706,11 @@
           var msgsBefore = this.model && Array.isArray(this.model.messages) ? this.model.messages.length : 0;
           this._lastLpCycled = !1;
           this.applyCuts(d), e++;
+          // LP cut short by the time limit: keep the node open. It is unresolved, not infeasible.
+          if (this._lpDeadlineHit) {
+            diveStack.push(u);
+            break
+          }
           var nodeCycled = !0 === this._lastLpCycled || hasCycleMessageFrom(this.model, msgsBefore);
           if (!1 === this.bounded) {
             diveStack.length = 0;
@@ -845,6 +852,8 @@
             }
           }
         }
+        // Rebuilding the incumbent tableau must not be interrupted.
+        this.deadline = null;
         if (null !== n && "ROOT_INTEGRAL" !== termReason && "UNBOUNDED" !== termReason && "CYCLE_DETECTED" !== termReason) {
           this.applyCuts(n.cuts);
           this.feasible = !0;
@@ -1237,7 +1246,8 @@
             var m = this.checkForCycles(e);
             if (0 < m.length) return this.model.messages.push("Cycle in phase 1"), this.model.messages.push("Start :" + m[0]), this.model.messages.push("Length :" + m[1]), this._lastLpCycled = !0, this.feasible = !1, n
           }
-          this.pivot(o, d), n += 1
+          this.pivot(o, d), n += 1;
+          if (this.deadline && n > 0 && 0 === (n & 31) && Date.now() > this.deadline) return this._lpDeadlineHit = !0, this.feasible = !1, n;
         }
       }, r.prototype.phase2 = function() {
         for (var t, e, i = this.model.checkForCycles, r = [], s = this.matrix, a = this.rhsColumn, n = this.width - 1, o = this.height - 1, h = this.precision, l = this.optionalObjectives.length, u = null, d = 0;;) {
@@ -1272,7 +1282,8 @@
             var R = this.checkForCycles(r);
             if (0 < R.length) return this.model.messages.push("Cycle in phase 2"), this.model.messages.push("Start :" + R[0]), this.model.messages.push("Length :" + R[1]), this._lastLpCycled = !0, this.feasible = !1, d
           }
-          this.pivot(g, v, !0), d += 1
+          this.pivot(g, v, !0), d += 1;
+          if (this.deadline && d > 0 && 0 === (d & 31) && Date.now() > this.deadline) return this._lpDeadlineHit = !0, this.feasible = !1, d;
         }
       };
       var y = [];

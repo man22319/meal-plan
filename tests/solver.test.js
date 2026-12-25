@@ -344,8 +344,8 @@ export function runSolverTestSuite() {
     };
 
     const res = solveModel(statePref, { validate: false });
-    const sA = res.raw && (res.raw['x_0_0'] || 0);
-    const sB = res.raw && (res.raw['x_1_0'] || 0);
+    const sA = res.raw && (res.raw['x_0'] || 0);
+    const sB = res.raw && (res.raw['x_1'] || 0);
 
     assert('Test 11: Objective Preference (Solver prefers lower-reconciliation-error candidate)',
       sA > 0.9 && sB < 0.1,

@@ -7,7 +7,7 @@
 // deviation linearization with d+/d- auxiliary variables,
 // and immutable actual portion observation locking.
 
-import { state, ensureId, generateId, copyMeal, ensureIngredientId, resolvePreference, DEFAULT_PREFERENCE_WEIGHT, DEFAULT_MICRONUTRIENT_OPTIMIZATION } from './state.js';
+import { state, ensureId, generateId, ensureIngredientId, resolvePreference, DEFAULT_PREFERENCE_WEIGHT, DEFAULT_MICRONUTRIENT_OPTIMIZATION } from './state.js';
 import { Validation } from './validation.js';
 import { PRECISION } from './precision.js';
 import {
@@ -21,6 +21,7 @@ import {
 } from './customFoods.js';
 import { distributeConsolidatedEaten } from './consumption.js';
 import { buildEatenItemRecord, resolveMealItemLock } from './consumptionLock.js';
+import { toSinglePlan } from './singlePlan.js';
 import { resolveServingSize, syncPartialServings } from './units.js';
 import {
   ALL_NUTRIENTS,
@@ -437,9 +438,14 @@ export function combineTwoStageOutcome(cls1, cls2, { fellBackToStage1 = false } 
 export function extractResults(raw, customState = state, { relaxIntegrality = false } = {}) {
   const targets = customState?.targets || state.targets;
   const targetModes = customState?.targetModes || state.targetModes || {};
-  const meals = customState?.meals || state.meals;
-  const actuals = customState?.actuals || state.actuals || {};
-  const eatenItems = customState?.eatenItems || state.eatenItems || {};
+  const plan = toSinglePlan({
+    meals: customState?.meals || state.meals,
+    ingredients: customState?.ingredients || state.ingredients,
+    actuals: customState?.actuals || state.actuals || {},
+    eatenItems: customState?.eatenItems || state.eatenItems || {},
+    customFoods: customState?.customFoods || state.customFoods || []
+  });
+  const { meals, actuals, eatenItems } = plan;
   const ingredients = (customState?.ingredients || state.ingredients).map((ing) => {
     const resolveNutrient = (nutrient) => {
       const p = getPlanningValue(nutrient, ing);
@@ -464,7 +470,7 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
     };
   });
 
-  const cfFoods = customState?.customFoods || state.customFoods || [];
+  const cfFoods = plan.customFoods;
   const omittedItems = [];
   const mealResults = meals.map((meal, j) => {
     const items = [];
@@ -477,8 +483,8 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
       const isActual = lockInfo.source === 'actual';
       const isLocked = lockInfo.locked;
 
-      let s = (raw && raw[`x_${i}_${j}`]) || 0;
-      const z = (raw && raw[`z_${i}_${j}`]) || 0;
+      let s = (raw && raw[`x_${i}`]) || 0;
+      const z = (raw && raw[`z_${i}`]) || 0;
 
       if (lockInfo.locked) {
         const lockedQuantity = Number(lockInfo.lockQuantity);
@@ -588,19 +594,6 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
         }
         const plannedQuantity = s * ing.servingSize;
         if (s > PRECISION.NUMERICAL_ZERO_EPS) {
-          if (!relaxIntegrality && ing.quantityMode !== 'discrete' && !isMeaningfulSolverQuantity(plannedQuantity, ing.unit, ing.quantityMode)) {
-            omittedItems.push({
-              id: ing.id,
-              mealId: meal.id || `meal_${j}`,
-              name: ing.name,
-              servings: rawS,
-              quantity: plannedQuantity,
-              unit: ing.unit,
-              quantityMode: ing.quantityMode || 'continuous',
-              reason: 'below_min_meaningful_serving'
-            });
-            return;
-          }
           if (!relaxIntegrality && !(plannedQuantity > 0)) {
             return;
           }
@@ -890,7 +883,6 @@ export function computeObjectiveBreakdown(built, raw) {
     carbs: 0,
     fat: 0,
     macroReconciliation: 0,
-    mealAllocation: 0,
     sodium: 0,
     potassium: 0,
     fiber: 0,
@@ -932,7 +924,6 @@ export function computeObjectiveBreakdown(built, raw) {
     else if (vName === 'dP_carbs' || vName === 'dM_carbs') comps.carbs += contrib;
     else if (vName === 'dP_fat' || vName === 'dM_fat') comps.fat += contrib;
     else if (vName === 'e_macroKcal') comps.macroReconciliation += contrib;
-    else if (vName.startsWith('mdP_') || vName.startsWith('mdM_')) comps.mealAllocation += contrib;
     else if (vName === 'band_z') comps.worstViolation += contrib;
     else if (/^band_(s1|s2|e1|e2)_sodium$/.test(vName)) comps.sodium += contrib;
     else if (/^band_(s1|s2|e1|e2)_potassium$/.test(vName)) comps.potassium += contrib;
@@ -954,7 +945,7 @@ export function computeObjectiveBreakdown(built, raw) {
   comps.total = total;
   if (!useStageCosts) {
     comps.stage1Total = comps.macroTotal + comps.macroReconciliation + comps.microTotal;
-    comps.stage2Total = comps.mealAllocation + comps.preference + comps.simplicity + comps.quantity + comps.boundaryExcess + comps.other;
+    comps.stage2Total = comps.preference + comps.simplicity + comps.quantity + comps.boundaryExcess + comps.other;
   }
   return comps;
 }
@@ -1281,6 +1272,12 @@ const DEFAULT_MODE_KNOWN = Object.freeze({
   potassium: true
 });
 
+
+function findUnknownMacros(ing) {
+  return ['calories', 'protein', 'carbs', 'fat'].filter(k => (
+    getPlanningValue(k, ing) === null && parseOptionalNutrient(ing[k]) === null
+  ));
+}
 export function buildDietMilpModel(customState = state, {
   relaxIntegrality = false,
   excludeUnrecordedIngredientId = null,
@@ -1294,12 +1291,19 @@ export function buildDietMilpModel(customState = state, {
 } = {}) {
   const targets = customState.targets || state.targets;
   const targetModes = customState.targetModes || state.targetModes || {};
-  const meals = customState.meals || state.meals;
+  // One plan. Records keyed to older meals are folded in by toSinglePlan.
+  const plan = toSinglePlan({
+    meals: customState.meals || state.meals,
+    ingredients: customState.ingredients || state.ingredients,
+    actuals: customState.actuals || {},
+    eatenItems: customState.eatenItems || {},
+    customFoods: customState.customFoods || state.customFoods || []
+  });
+  const meals = plan.meals;
   const weights = customState.weights || state.weights;
   const penalties = customState.penalties || state.penalties;
   const mealConstraints = customState.mealConstraints || state.mealConstraints;
-  const actuals = customState.actuals || {};
-  const eatenItems = customState.eatenItems || {};
+  const { actuals, eatenItems } = plan;
 
   const unsortedIngredients = customState.ingredients || state.ingredients;
   // Canonical deterministic ordering prior to model/variable construction.
@@ -1312,6 +1316,11 @@ export function buildDietMilpModel(customState = state, {
       return copy;
     })
   );
+  // A blank macro is unknown, not zero: such a food cannot be planned.
+  const unknownMacroIndices = new Set();
+  rawIngredients.forEach((ing, i) => {
+    if (findUnknownMacros(ing).length > 0) unknownMacroIndices.add(i);
+  });
   const ingredients = rawIngredients.map((ing) => {
     const resolveNutrient = (nutrient) => {
       const p = getPlanningValue(nutrient, ing);
@@ -1369,12 +1378,12 @@ export function buildDietMilpModel(customState = state, {
   const simplicityPenalty = (penalties && typeof penalties.simplicity === 'number') ? penalties.simplicity : 0.0005;
   const quantityPenalty = (penalties && typeof penalties.quantity === 'number') ? penalties.quantity : 0.00001;
 
-  const minIngPerMeal = mealConstraints && typeof mealConstraints.minIngredients === 'number' ? mealConstraints.minIngredients : 0;
-  const maxIngPerMeal = mealConstraints && typeof mealConstraints.maxIngredients === 'number' ? mealConstraints.maxIngredients : 0;
+  const minIng = mealConstraints && typeof mealConstraints.minIngredients === 'number' ? mealConstraints.minIngredients : 0;
+  const maxIng = mealConstraints && typeof mealConstraints.maxIngredients === 'number' ? mealConstraints.maxIngredients : 0;
 
   // Determine if discrete integer/binary selection constraints are actively required
-  const needsBinaries = (minIngPerMeal > 1) ||
-    (maxIngPerMeal > 0 && maxIngPerMeal < ingredients.length) ||
+  const needsBinaries = (minIng > 1) ||
+    (maxIng > 0 && maxIng < ingredients.length) ||
     ingredients.some(ing => typeof ing.minServings === 'number' && ing.minServings > 0);
 
   const hasDiscrete = ingredients.some(ing => ing.quantityMode === 'discrete');
@@ -1535,9 +1544,16 @@ export function buildDietMilpModel(customState = state, {
   //     Represented as two standard upper-bound constraints:
   //       sum_i d_i x_i - e_macroKcal <= 0  (macro_reconcile_pos)
   //      -sum_i d_i x_i - e_macroKcal <= 0  (macro_reconcile_neg)
-  const macroReconcileWeight = (weights && typeof weights.macroReconciliation === 'number')
-    ? weights.macroReconciliation
-    : 0.5;
+  // Reported energy need not equal 4P+4C+9F (fiber, label rounding), so this term is only a tie-breaker.
+  // Moving a total by 1 unit changes e_macroKcal by at most k kcal (k = 1, 4, 4, 9). Keeping r*k/kcalTarget
+  // below weight/target for every term means a plan that meets all four targets always beats one that does not.
+  const tieBreakLimits = macros
+    .map((m, idx) => (targets[m] > 0 ? (mw[idx] * targets.calories) / ([1, 4, 4, 9][idx] * targets[m]) : null))
+    .filter(limit => limit !== null);
+  const macroReconcileWeight = Math.min(
+    (weights && typeof weights.macroReconciliation === 'number') ? weights.macroReconciliation : 0.5,
+    ...tieBreakLimits.map(limit => 0.9 * limit)
+  );
   const reconcileCoeff = targets.calories > 0
     ? (macroReconcileWeight / targets.calories)
     : 0.0005;
@@ -1550,31 +1566,10 @@ export function buildDietMilpModel(customState = state, {
     macro_reconcile_neg: -1
   };
 
-  // 2. Meal calorie allocation constraints (soft target per meal)
-  //    Subtract custom foods assigned to each meal from that meal's allocation.
-  meals.forEach((meal, j) => {
-    const mealCalTarget = (meal.pct / 100) * targets.calories;
-    if (mealCalTarget <= 0) return;
-    const mealRemaining = getRemainingMealTarget(
-      { id: meal.id || `meal_${j}`, name: meal.name }, mealCalTarget, customFoods, { meals }
-    );
-    const c = `meal_${j}`;
-    model.constraints[c] = { equal: mealRemaining.value };
-    const coeff = targets.calories > 0 ? (weights.mealAllocation / targets.calories) : 0.001;
-    model.variables[`mdP_${j}`] = { cost: coeff, [c]: -1 };
-    model.variables[`mdM_${j}`] = { cost: coeff, [c]: 1 };
-  });
-
-  // 3. Per-meal ingredient count constraints (if binaries needed)
+  // 2. Ingredient-count limits for the plan (if binaries needed)
   if (needsBinaries) {
-    meals.forEach((_, j) => {
-      if (minIngPerMeal > 0) {
-        model.constraints[`meal_ing_min_${j}`] = { min: minIngPerMeal };
-      }
-      if (maxIngPerMeal > 0) {
-        model.constraints[`meal_ing_max_${j}`] = { max: maxIngPerMeal };
-      }
-    });
+    if (minIng > 0) model.constraints.ing_min = { min: minIng };
+    if (maxIng > 0) model.constraints.ing_max = { max: maxIng };
   }
 
   const boundaryExcessPenalty = (penalties && typeof penalties.boundaryExcess === 'number') ? penalties.boundaryExcess : 0.002;
@@ -1619,10 +1614,12 @@ export function buildDietMilpModel(customState = state, {
       (ing.legacyId && String(ing.legacyId).toUpperCase() === excludedIdUpper)
     ));
 
-    meals.forEach((meal, j) => {
-      const v_x = `x_${i}_${j}`;
-      const v_z = `z_${i}_${j}`;
-      const v_excess = `excess_${i}_${j}`;
+    {
+      const meal = meals[0];
+      const j = 0;
+      const v_x = `x_${i}`;
+      const v_z = `z_${i}`;
+      const v_excess = `excess_${i}`;
 
       const actualRec = getActualRecord(meal, ing, j, i, actuals);
       const eatenRec = getEatenItemRecord(meal, ing, j, i, eatenItems);
@@ -1661,7 +1658,6 @@ export function buildDietMilpModel(customState = state, {
             }
           });
         }
-        xEntry[`meal_${j}`] = ing.calories;
         xEntry['macro_reconcile_pos'] = dMacro;
         xEntry['macro_reconcile_neg'] = -dMacro;
 
@@ -1669,7 +1665,7 @@ export function buildDietMilpModel(customState = state, {
         // (daily_cap_i is reserved for unrecorded allocation going forward)
 
         // Lock variable exactly to recorded physical portion
-        const fixBnd = `fix_${i}_${j}`;
+        const fixBnd = `fix_${i}`;
         model.constraints[fixBnd] = { equal: sActual };
         xEntry[fixBnd] = 1;
 
@@ -1680,21 +1676,21 @@ export function buildDietMilpModel(customState = state, {
           }
           const isSelected = sActual > 0.001;
           const zEntry = { cost: 0 };
-          const fixZ = `fix_z_${i}_${j}`;
+          const fixZ = `fix_z_${i}`;
           model.constraints[fixZ] = { equal: isSelected ? 1 : 0 };
           zEntry[fixZ] = 1;
 
           if (isSelected) {
-            if (minIngPerMeal > 0) zEntry[`meal_ing_min_${j}`] = 1;
-            if (maxIngPerMeal > 0) zEntry[`meal_ing_max_${j}`] = 1;
+            if (minIng > 0) zEntry.ing_min = 1;
+            if (maxIng > 0) zEntry.ing_max = 1;
           }
           model.variables[v_z] = zEntry;
         }
 
         model.variables[v_x] = xEntry;
-      } else if (ing.availability === 'out' || isMeasuredEaten || isTargetExcluded || nutrientBandModel.excludedIngredientIndices.has(i) || (excludedVarSet && excludedVarSet.has(v_x))) {
+      } else if (ing.availability === 'out' || isMeasuredEaten || isTargetExcluded || nutrientBandModel.excludedIngredientIndices.has(i) || unknownMacroIndices.has(i) || (excludedVarSet && excludedVarSet.has(v_x))) {
         // Unrecorded item for an OUT ingredient, already-consumed measured ingredient, or target override cannot receive additional planned allocations
-        const fixBnd = `fix_${i}_${j}`;
+        const fixBnd = `fix_${i}`;
         model.constraints[fixBnd] = { equal: 0 };
         model.variables[v_x] = { cost: 0, [fixBnd]: 1 };
 
@@ -1703,7 +1699,7 @@ export function buildDietMilpModel(customState = state, {
             if (!model.binaries) model.binaries = {};
             model.binaries[v_z] = 1;
           }
-          const fixZ = `fix_z_${i}_${j}`;
+          const fixZ = `fix_z_${i}`;
           model.constraints[fixZ] = { equal: 0 };
           model.variables[v_z] = { cost: 0, [fixZ]: 1 };
         }
@@ -1732,7 +1728,6 @@ export function buildDietMilpModel(customState = state, {
             }
           });
         }
-        xEntry[`meal_${j}`] = ing.calories;
         xEntry['macro_reconcile_pos'] = dMacro;
         xEntry['macro_reconcile_neg'] = -dMacro;
 
@@ -1742,7 +1737,7 @@ export function buildDietMilpModel(customState = state, {
 
         // Soft boundary preference: penalize servings above preferred baseline
         if (maxS > prefS) {
-          const softBnd = `soft_pref_${i}_${j}`;
+          const softBnd = `soft_pref_${i}`;
           model.constraints[softBnd] = { max: prefS };
           xEntry[softBnd] = 1;
           model.variables[v_excess] = {
@@ -1761,37 +1756,37 @@ export function buildDietMilpModel(customState = state, {
             model.binaries[v_z] = 1;
           } else {
             // In continuous LP relaxation, enforce upper bound 0 <= z_ij <= 1
-            const zBound = `z_bnd_${i}_${j}`;
+            const zBound = `z_bnd_${i}`;
             model.constraints[zBound] = { max: 1 };
             zEntry[zBound] = 1;
           }
 
           // Link upper bound: x_ij - maxServings_i * z_ij <= 0
-          const linkMax = `link_max_${i}_${j}`;
+          const linkMax = `link_max_${i}`;
           model.constraints[linkMax] = { max: 0 };
           xEntry[linkMax] = 1;
           zEntry[linkMax] = -maxS;
 
           // Link lower bound: x_ij - minServings_i * z_ij >= 0 (if minServings > 0)
           if (minS > 0) {
-            const linkMin = `link_min_${i}_${j}`;
+            const linkMin = `link_min_${i}`;
             model.constraints[linkMin] = { min: 0 };
             xEntry[linkMin] = 1;
             zEntry[linkMin] = -minS;
           }
 
-          if (minIngPerMeal > 0) zEntry[`meal_ing_min_${j}`] = 1;
-          if (maxIngPerMeal > 0) zEntry[`meal_ing_max_${j}`] = 1;
+          if (minIng > 0) zEntry.ing_min = 1;
+          if (maxIng > 0) zEntry.ing_max = 1;
 
           model.variables[v_z] = zEntry;
         } else {
           // Direct bounds for continuous LP
-          const bndMax = `bound_max_${i}_${j}`;
+          const bndMax = `bound_max_${i}`;
           model.constraints[bndMax] = { max: maxS };
           xEntry[bndMax] = 1;
 
           if (minS > 0) {
-            const bndMin = `bound_min_${i}_${j}`;
+            const bndMin = `bound_min_${i}`;
             model.constraints[bndMin] = { min: minS };
             xEntry[bndMin] = 1;
           }
@@ -1808,7 +1803,7 @@ export function buildDietMilpModel(customState = state, {
 
         model.variables[v_x] = xEntry;
       }
-    });
+    }
   });
 
   return {
@@ -3444,10 +3439,6 @@ export const Optimization = {
       });
     }
     return { result: state.result };
-  },
-
-  copyMeal(sourceMealId, customState = state) {
-    return copyMeal(sourceMealId, customState);
   },
 
   _extract(raw) {

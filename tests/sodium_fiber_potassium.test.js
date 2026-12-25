@@ -418,7 +418,7 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.strictEqual(mixed.potassiumUnknown, true);
 
     // Empty meal does NOT turn an all-missing meal into 0 in daily totals
-    const mockRaw = { x_0_0: 1, z_0_0: 1, x_0_1: 0, z_0_1: 0 };
+    const mockRaw = { x_0: 1, z_0: 1, x_0_1: 0, z_0_1: 0 };
     const extracted = extractResults(mockRaw, {
       targets: { calories: 300, protein: 20, carbs: 30, fat: 5 },
       meals: [{ id: 'm1', name: 'M1', pct: 50 }, { id: 'm2', name: 'M2', pct: 50 }],

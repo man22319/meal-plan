@@ -325,9 +325,6 @@ export const UI = {
       </div>`;
 
     const syncTargetChange = (key) => {
-      if (key === 'calories') {
-        UI.updateMealKcals();
-      }
       Persistence.save();
       if (state.result) {
         UI.renderResults({ scroll: false });
@@ -381,91 +378,6 @@ export const UI = {
   },
 
   // ── MEALS ──
-  renderMeals() {
-    const countDisplay = document.getElementById('meal-count-display');
-    if (countDisplay) {
-      countDisplay.textContent = state.meals.length;
-    }
-    const decBtn = document.getElementById('meal-count-dec');
-    const incBtn = document.getElementById('meal-count-inc');
-    if (decBtn) decBtn.disabled = state.meals.length <= 1;
-    if (incBtn) incBtn.disabled = state.meals.length >= 6;
-
-    UI.renderMealRows();
-  },
-
-  renderMealRows() {
-    const container = document.getElementById('meal-rows');
-    if (!container) return;
-
-    const dailyCal = state.targets.calories || 0;
-
-    container.innerHTML = state.meals.map((m, i) => {
-      const mealKcal = Math.round(dailyCal * ((m.pct || 0) / 100));
-      return `
-        <div class="meal-row" data-idx="${i}">
-          <input type="text" class="meal-name-input" value="${escAttr(m.name)}" data-idx="${i}" data-f="name"
-                 placeholder="Meal name" />
-          <div class="meal-pct-wrap">
-            <input type="number" class="meal-pct-input" value="${m.pct}" min="0" max="100" step="1"
-                   data-idx="${i}" data-f="pct" inputmode="numeric" aria-label="Meal percentage" />
-            <span class="pct-suffix">%</span>
-          </div>
-          <div class="meal-kcal-val" data-idx="${i}">${mealKcal} kcal</div>
-        </div>
-      `;
-    }).join('');
-
-    container.querySelectorAll('input').forEach(input => {
-      input.addEventListener('input', function () {
-        const idx = parseInt(this.dataset.idx, 10);
-        if (this.dataset.f === 'name') {
-          state.meals[idx].name = this.value;
-        } else {
-          const val = parseFloat(this.value);
-          state.meals[idx].pct = isNaN(val) ? 0 : val;
-          UI.updateMealKcals();
-          UI.updateMealTotal();
-        }
-        Persistence.save();
-      });
-    });
-
-    UI.updateMealTotal();
-  },
-
-  updateMealKcals() {
-    const dailyCal = state.targets.calories || 0;
-    state.meals.forEach((m, i) => {
-      const el = document.querySelector(`.meal-kcal-val[data-idx="${i}"]`);
-      if (el) {
-        const kcal = Math.round(dailyCal * ((m.pct || 0) / 100));
-        el.textContent = `${kcal} kcal`;
-      }
-    });
-  },
-
-  updateMealTotal() {
-    const total = state.meals.reduce((sum, m) => sum + (m.pct || 0), 0);
-    const isValid = Math.abs(total - 100) < EPSILON;
-    const el = document.getElementById('meal-total-value');
-    if (el) {
-      el.textContent = formatPercent(total, 1, false);
-      el.className = 'meal-total-value ' + (isValid ? 'valid' : 'invalid');
-    }
-
-    const solveBtn = document.getElementById('solve-btn');
-    if (solveBtn) {
-      solveBtn.disabled = !isValid;
-      solveBtn.classList.toggle('btn-disabled', !isValid);
-      if (!isValid) {
-        solveBtn.setAttribute('title', 'Total meal allocation must equal 100%');
-      } else {
-        solveBtn.removeAttribute('title');
-      }
-    }
-  },
-
   // ── INGREDIENTS ──
   getIngredientSortState() {
     return { ...activeIngredientSort };
@@ -1441,10 +1353,9 @@ export const UI = {
       { key: 'protein', label: 'Protein Weight', group: 'weights', step: '0.1', min: 0, val: state.weights.protein },
       { key: 'carbs', label: 'Carbs Weight', group: 'weights', step: '0.1', min: 0, val: state.weights.carbs },
       { key: 'fat', label: 'Fat Weight', group: 'weights', step: '0.1', min: 0, val: state.weights.fat },
-      { key: 'mealAllocation', label: 'Meal Alloc. Weight', group: 'weights', step: '0.1', min: 0, val: state.weights.mealAllocation },
       { key: 'preference', label: 'Preference Weight', group: 'weights', step: '0.05', min: 0, val: (typeof state.weights?.preference === 'number' && Number.isFinite(state.weights.preference) && state.weights.preference >= 0) ? state.weights.preference : DEFAULT_PREFERENCE_WEIGHT },
-      { key: 'minIngredients', label: 'Min Items / Meal', group: 'mealConstraints', step: '1', min: 0, val: state.mealConstraints?.minIngredients ?? 1 },
-      { key: 'maxIngredients', label: 'Max Items / Meal', group: 'mealConstraints', step: '1', min: 1, val: state.mealConstraints?.maxIngredients ?? 4 }
+      { key: 'minIngredients', label: 'Min Items', group: 'mealConstraints', step: '1', min: 0, val: state.mealConstraints?.minIngredients ?? 1 },
+      { key: 'maxIngredients', label: 'Max Items', group: 'mealConstraints', step: '1', min: 1, val: state.mealConstraints?.maxIngredients ?? 4 }
     ];
     const container = document.getElementById('weight-fields');
     if (!container) return;
@@ -1823,16 +1734,6 @@ export const UI = {
 
       <div class="cf-micros-grid">
         ${microColsHtml}
-      </div>
-
-      <div class="cf-form-field">
-        <label for="cf-select-meal">Meal</label>
-        <select id="cf-select-meal" class="cf-select">
-          <option value="" ${!mealVal ? 'selected' : ''}>Unassigned</option>
-          ${state.meals.map(m => `
-            <option value="${escAttr(m.id)}" ${mealVal === m.id || mealVal === m.name ? 'selected' : ''}>${esc(m.name)}</option>
-          `).join('')}
-        </select>
       </div>
 
       <div id="cf-form-error" class="cf-form-error-msg hidden"></div>
@@ -2680,7 +2581,6 @@ export const UI = {
           <div class="result-card" data-meal-id="${escAttr(meal.id || mealIdx)}" data-meal-idx="${mealIdx}">
             <div class="result-card-header">
               <span class="result-meal-name">${esc(meal.name)}</span>
-              <span class="result-meal-pct">${meal.pct}%</span>
             </div>
             <div class="result-meal-calories">
               <span class="result-cal-actual">${fmtMealCal(mealTotals.calories, mealTotals.caloriesUnknown)}</span>
@@ -3752,7 +3652,7 @@ export const UI = {
     // Weights & Penalties
     lines.push(`---`);
     lines.push(`Optimization Weights & Penalties:`);
-    lines.push(`  Weights: Calories=${state.weights?.calories ?? 1}, Protein=${state.weights?.protein ?? 1}, Carbs=${state.weights?.carbs ?? 0.5}, Fat=${state.weights?.fat ?? 0.5}, MealAllocation=${state.weights?.mealAllocation ?? 0.2}, Preference=${state.weights?.preference ?? DEFAULT_PREFERENCE_WEIGHT}`);
+    lines.push(`  Weights: Calories=${state.weights?.calories ?? 1}, Protein=${state.weights?.protein ?? 1}, Carbs=${state.weights?.carbs ?? 0.5}, Fat=${state.weights?.fat ?? 0.5}, Preference=${state.weights?.preference ?? DEFAULT_PREFERENCE_WEIGHT}`);
     lines.push(`  Penalties: Simplicity=${state.penalties?.simplicity ?? 0.0005}, Quantity=${state.penalties?.quantity ?? 0.00001}, BoundaryExcess=${state.penalties?.boundaryExcess ?? 0.002}`);
 
     return lines.join('\n');
@@ -5590,7 +5490,6 @@ export const UI = {
 
         // Applied successfully
         UI.renderIngredients();
-        UI.renderMeals();
         UI.renderTargets();
         UI.renderResults({ scroll: false });
         UI.clearErrors();
@@ -5631,7 +5530,6 @@ export const UI = {
 
         // Applied successfully
         UI.renderIngredients();
-        UI.renderMeals();
         UI.renderTargets();
         UI.renderResults({ scroll: false });
         UI.clearErrors();
@@ -5939,7 +5837,6 @@ export const UI = {
    */
   COLLAPSIBLE_SECTION_IDS: [
     'targets-section',
-    'meals-section',
     'weights-section',
     'custom-foods-section',
     'measured-food-section',
@@ -6282,7 +6179,7 @@ export const UI = {
     const ac = cfg.availabilityCounts || {};
     const im = cfg.ingredientModes || {};
     const mc = cfg.mealConstraints || {};
-    const weightsStr = `cal=${nw.calories}, pro=${nw.protein}, carb=${nw.carbs}, fat=${nw.fat}, meal=${nw.mealAllocation}, rec=${nw.macroReconciliation}`;
+    const weightsStr = `cal=${nw.calories}, pro=${nw.protein}, carb=${nw.carbs}, fat=${nw.fat}, rec=${nw.macroReconciliation}`;
     const penStr = `simp=${pen.simplicity}, qty=${pen.quantity}, bnd=${pen.boundaryExcess}`;
     const prefCountsStr = `pref=${pc.preferred ?? 0}, neu=${pc.neutral ?? 0}, non-pref=${pc.not_preferred ?? 0}`;
     const availStr = `norm=${ac.normal ?? 0}, low=${ac.low ?? 0}, lim=${ac.limited ?? 0}, out=${ac.out ?? 0}`;

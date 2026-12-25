@@ -15,7 +15,6 @@ import {
   executeMilpSolve,
   solveModel,
   extractResults,
-  isMeaningfulSolverQuantity,
   sortIngredientsCanonically,
   getActualRecord,
   getEatenItemRecord
@@ -365,18 +364,13 @@ function buildFallbackMealModeModel(s, ingredient, meta, bounds, lpThreshold, {
     timeout: 3000,
     tolerance: 0
   });
-  const { model, ingredients, meals } = built;
+  const { model, ingredients } = built;
   const targetIdx = ingredients.findIndex(ing => String(ing.id).toUpperCase() === String(ingredient.id).toUpperCase());
   if (targetIdx === -1) return { built, targetVarNames: [] };
 
   const targetVarNames = [];
-  meals.forEach((_, j) => {
-    const vName = `x_${targetIdx}_${j}`;
-    const vObj = model.variables[vName];
-    if (vObj && !model.constraints[`fix_${targetIdx}_${j}`]) {
-      targetVarNames.push(vName);
-    }
-  });
+  const targetVar = `x_${targetIdx}`;
+  if (model.variables[targetVar] && !model.constraints[`fix_${targetIdx}`]) targetVarNames.push(targetVar);
 
   if (maximize) {
     model.optimize = 'maxQObj';
@@ -401,25 +395,6 @@ function buildFallbackMealModeModel(s, ingredient, meta, bounds, lpThreshold, {
   return { built, targetVarNames };
 }
 
-function findDroppedMicroServingVars(raw, ingredients, meals) {
-  if (!raw || typeof raw !== 'object') return [];
-  const dropped = [];
-  ingredients.forEach((ing, i) => {
-    meals.forEach((_, j) => {
-      const vName = `x_${i}_${j}`;
-      const sVal = raw[vName];
-      if (typeof sVal === 'number' && sVal > PRECISION.NUMERICAL_ZERO_EPS) {
-        const sSize = Number(ing.servingSize) > 0 ? Number(ing.servingSize) : 100;
-        const qty = sVal * sSize;
-        if (ing.quantityMode !== 'discrete' && !isMeaningfulSolverQuantity(qty, ing.unit, ing.quantityMode)) {
-          dropped.push(vName);
-        }
-      }
-    });
-  });
-  return dropped;
-}
-
 function evaluateCandidateQuantity(qtyInUnit, {
   baseState,
   ingredient,
@@ -430,24 +405,13 @@ function evaluateCandidateQuantity(qtyInUnit, {
   fallbackMealMode
 }) {
   const servings = meta.mode === 'discrete' ? qtyInUnit : (qtyInUnit / meta.servingSize);
-  let excludeVars = [];
-
-  for (let attempt = 0; attempt < 4; attempt++) {
+  {
     let outcome;
     if (fallbackMealMode) {
       const { built } = buildFallbackMealModeModel(baseState, ingredient, meta, bounds, lpThreshold, {
         maximize: false,
         fixedServings: servings
       });
-      if (excludeVars.length > 0) {
-        excludeVars.forEach(vn => {
-          const fixC = `drop_fix_${vn}`;
-          built.model.constraints[fixC] = { equal: 0 };
-          if (built.model.variables[vn]) {
-            built.model.variables[vn][fixC] = 1;
-          }
-        });
-      }
       const exec = executeMilpSolve(built.model);
       if (!exec.ok) {
         return { verified: false, feasible: false, totalError: Infinity, exec };
@@ -480,7 +444,6 @@ function evaluateCandidateQuantity(qtyInUnit, {
       outcome = solveModel(cloneState, {
         validate: false,
         excludeUnrecordedIngredientId: ingredient.id,
-        excludeVars,
         includeTotalErrorConstraint: lpThreshold,
         timeout: 3000
       });
@@ -505,19 +468,6 @@ function evaluateCandidateQuantity(qtyInUnit, {
       };
     }
 
-    // Check if extractResults dropped a non-meaningful continuous micro-serving (e.g. <= 2 g) that pushed error above limit
-    const builtRef = outcome.result;
-    const dropped = findDroppedMicroServingVars(
-      outcome.raw,
-      sortIngredientsCanonically(baseState.ingredients || []),
-      baseState.meals || []
-    ).filter(v => !excludeVars.includes(v));
-
-    if (dropped.length > 0 && builtRef) {
-      excludeVars = [...excludeVars, ...dropped];
-      continue;
-    }
-
     return {
       verified: false,
       feasible: true,
@@ -525,8 +475,6 @@ function evaluateCandidateQuantity(qtyInUnit, {
       result: outcome.result
     };
   }
-
-  return { verified: false, feasible: false, totalError: Infinity };
 }
 
 function runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {

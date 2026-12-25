@@ -108,6 +108,11 @@ export const Validation = {
       errors.push('At least one ingredient is required.');
       return errors;
     }
+    const recordKeys = [
+      ...Object.keys((customState?.actuals ?? state.actuals) || {}),
+      ...Object.keys((customState?.eatenItems ?? state.eatenItems) || {})
+    ];
+    const isRecorded = ing => recordKeys.some(key => key.endsWith(`_${ing.id}`) || key.endsWith(`_${ing.name}`));
     ingredients.forEach((ing, i) => {
       const label = ing.name || `#${i + 1}`;
       if (!ing.name || ing.name.trim() === '') {
@@ -119,7 +124,9 @@ export const Validation = {
         const p = getPlanningValue(k, ing);
         if (p !== null && typeof p === 'number' && !isNaN(p)) return p;
         const v = ing[k];
-        return (v === '' || typeof v === 'undefined') ? 0 : v;
+        if (v !== '' && v !== null && typeof v !== 'undefined') return v;
+        // Blank is unknown. It only blocks the solve if the food can be planned or has been recorded.
+        return (ing.availability === 'out' && !isRecorded(ing)) ? 0 : null;
       };
       const calories = resolveMacro('calories');
       const protein = resolveMacro('protein');
@@ -137,7 +144,9 @@ export const Validation = {
       const macros = { calories, protein, carbs, fat };
       ['calories', 'protein', 'carbs', 'fat'].forEach(k => {
         if (typeof macros[k] !== 'number' || !Number.isFinite(macros[k])) {
-          errors.push(`"${label}": ${k} must be a number.`);
+          errors.push(macros[k] === null
+            ? `"${label}": ${k} is blank. Enter the value (0 only if it is really zero).`
+            : `"${label}": ${k} must be a number.`);
         } else if (macros[k] < 0) {
           errors.push(`"${label}": ${k} cannot be negative.`);
         }

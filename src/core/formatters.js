@@ -167,6 +167,8 @@ function formatItemMacro(val) {
  */
 export function formatQuantity(qty) {
   if (typeof qty !== 'number' || isNaN(qty)) return '0';
+  // A real amount must never read as zero.
+  if (qty > 0 && qty < 0.05) return '<0.1';
   const rounded = Math.round(qty * 10) / 10;
   if (Math.abs(rounded - Math.round(rounded)) < 0.001) {
     return Math.round(rounded).toString();

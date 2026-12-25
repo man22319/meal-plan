@@ -163,9 +163,7 @@ export const DEFAULT_TARGET_MODES = Object.freeze({
   potassium: 'min'
 });
 export const DEFAULT_MEALS = [
-  { id: 'meal_breakfast', name: 'Breakfast', pct: 40 },
-  { id: 'meal_lunch', name: 'Lunch', pct: 20 },
-  { id: 'meal_dinner', name: 'Dinner', pct: 40 }
+  { id: 'plan', name: 'Plan', pct: 100 }
 ];
 
 export const DEFAULT_INGREDIENTS = [
@@ -187,9 +185,9 @@ export const state = {
   ingredients: JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS)),
   mealConstraints: {
     minIngredients: 1,
-    maxIngredients: 4
+    maxIngredients: 12
   },
-  weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT },
+  weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT },
   penalties: {
     simplicity: 0.0005,
     quantity: 0.00001,
@@ -209,77 +207,6 @@ export const state = {
   result: null,
   backfillReport: null
 };
-
-export function copyMeal(sourceMealId, customState = state) {
-  const s = customState || state;
-  const meals = s.meals || [];
-  const sourceMeal = meals.find(m => m.id === sourceMealId || m.name === sourceMealId);
-  if (!sourceMeal) {
-    return { error: `Source meal "${sourceMealId}" not found.` };
-  }
-  if (meals.length >= 6) {
-    return { error: 'Maximum limit of 6 meals reached.' };
-  }
-
-  const newMealId = generateId('meal');
-  const newMeal = {
-    id: newMealId,
-    name: `${sourceMeal.name} (Copy)`,
-    pct: 0
-  };
-  meals.push(newMeal);
-
-  // Duplicate custom food occurrences, preserving canonical foodDefinitionId
-  if (Array.isArray(s.customFoods)) {
-    const assignedCustom = s.customFoods.filter(cf => cf.meal === sourceMeal.id || cf.meal === sourceMeal.name);
-    assignedCustom.forEach(cf => {
-      const canonicalFoodDefId = cf.foodDefinitionId || cf.id;
-      const copyCf = {
-        ...JSON.parse(JSON.stringify(cf)),
-        id: generateId('cf'),
-        foodDefinitionId: canonicalFoodDefId,
-        meal: newMealId,
-        custom: true
-      };
-      s.customFoods.push(copyCf);
-    });
-  }
-
-  // Duplicate actuals and meal result item locks
-  if (!s.actuals) s.actuals = {};
-
-  // Copy existing actual records for this meal
-  Object.keys(s.actuals).forEach(key => {
-    if (key.startsWith(`${sourceMeal.id}_`)) {
-      const ingId = key.substring(`${sourceMeal.id}_`.length);
-      s.actuals[`${newMealId}_${ingId}`] = JSON.parse(JSON.stringify(s.actuals[key]));
-    } else if (sourceMeal.name && key.startsWith(`${sourceMeal.name}_`)) {
-      const ingId = key.substring(`${sourceMeal.name}_`.length);
-      s.actuals[`${newMealId}_${ingId}`] = JSON.parse(JSON.stringify(s.actuals[key]));
-    }
-  });
-
-  // If solver results exist, lock items into actuals for the new meal so it reproduces identically
-  if (s.result?.mealResults) {
-    const resMeal = s.result.mealResults.find(m => m.id === sourceMeal.id || m.name === sourceMeal.name);
-    if (resMeal && Array.isArray(resMeal.items)) {
-      resMeal.items.forEach(it => {
-        const itemFoodId = it.foodDefinitionId || it.id;
-        const actualKey = `${newMealId}_${itemFoodId}`;
-        if (!s.actuals[actualKey]) {
-          const qty = it.isActual ? it.actualQuantity : (it.quantity ?? it.plannedQuantity);
-          s.actuals[actualKey] = {
-            actualQuantity: qty,
-            plannedQuantityAtRecord: it.plannedQuantity ?? qty,
-            isActual: true
-          };
-        }
-      });
-    }
-  }
-
-  return { meal: newMeal, newMealId };
-}
 
 export function canonicalizeValue(val) {
   if (val === null || typeof val !== 'object') {

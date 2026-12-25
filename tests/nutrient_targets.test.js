@@ -403,7 +403,7 @@ export function runNutrientTargetsTestSuite() {
   // ══════════════════════════════════════════
 
   test('RR-1: Regression — extractResults includes ALL 7 nutrients in deviations and combinedDeviations', () => {
-    const mockRaw = { x_0_0: 1, z_0_0: 1, x_1_0: 1, z_1_0: 1 };
+    const mockRaw = { x_0: 1, z_0: 1, x_1: 1, z_1: 1 };
     const customState = {
       targets: {
         calories: 500,

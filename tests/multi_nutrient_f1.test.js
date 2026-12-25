@@ -311,7 +311,7 @@ export function runMultiNutrientF1TestSuite() {
         `Objective mismatch: breakdown=${bd.total}, raw=${out.raw.result}`
       );
       assert.ok(
-        Math.abs((bd.macroTotal + bd.macroReconciliation + bd.mealAllocation + bd.microTotal + bd.preference + bd.simplicity + bd.quantity + bd.boundaryExcess + bd.other) - bd.total) < 1e-9
+        Math.abs((bd.macroTotal + bd.macroReconciliation + bd.microTotal + bd.preference + bd.simplicity + bd.quantity + bd.boundaryExcess + bd.other) - bd.total) < 1e-9
       );
     }
   });
@@ -329,7 +329,7 @@ export function runMultiNutrientF1TestSuite() {
       eatenItems: {},
       customFoods: []
     };
-    const mockRaw = { x_0_0: 0.53013327, z_0_0: 0.18, result: 0 };
+    const mockRaw = { x_0: 0.53013327, z_0: 0.18, result: 0 };
 
     const lpRes = extractResults(mockRaw, mockState, { relaxIntegrality: true });
     assert.strictEqual(lpRes.mealResults[0].items.length, 1, 'Fractional discrete item must not be dropped in LP mode');

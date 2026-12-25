@@ -251,7 +251,6 @@ export function extractModelSpecsAndDimensions(built, solverInstance, raw, custo
       protein: weights.protein ?? 1.0,
       carbs: weights.carbs ?? 0.5,
       fat: weights.fat ?? 0.5,
-      mealAllocation: weights.mealAllocation ?? 0.2,
       macroReconciliation: weights.macroReconciliation ?? 0.5
     },
     preferenceWeight: (typeof weights.preference === 'number' && Number.isFinite(weights.preference))
@@ -388,24 +387,24 @@ export function computeConstraintActivity(built, raw, result, customState = stat
       const minS = typeof ing.minServings === 'number' && ing.minServings > 0 ? ing.minServings : 0;
       let dailyUnrecorded = 0;
 
-      meals.forEach((_, j) => {
-        const val = typeof raw[`x_${i}_${j}`] === 'number' ? raw[`x_${i}_${j}`] : 0;
-        const isFixed = Boolean(built?.model?.constraints?.[`fix_${i}_${j}`]);
+      {
+        const val = typeof raw[`x_${i}`] === 'number' ? raw[`x_${i}`] : 0;
+        const isFixed = Boolean(built?.model?.constraints?.[`fix_${i}`]);
         if (isFixed && val > 1e-6) {
           const lockedText = ing.quantityMode === 'discrete'
             ? formatServingLabel(val, 2)
             : `${(val * (ing.servingSize || 100)).toFixed(1)} ${ing.unit}`;
-          bindingConstraints.push(`${ing.name} (${meals[j]?.name || `Meal ${j + 1}`}): locked at ${lockedText}`);
+          bindingConstraints.push(`${ing.name} : locked at ${lockedText}`);
         } else if (!isFixed) {
           dailyUnrecorded += val;
           if (val > 1e-6 && Math.abs(val - maxS) <= 1e-3) {
-            bindingConstraints.push(`${ing.name} (${meals[j]?.name || `Meal ${j + 1}`}): at maxServings (${maxS})`);
+            bindingConstraints.push(`${ing.name}: at maxServings (${maxS})`);
           }
           if (minS > 0 && val > 1e-6 && Math.abs(val - minS) <= 1e-3) {
-            bindingConstraints.push(`${ing.name} (${meals[j]?.name || `Meal ${j + 1}`}): at minServings (${minS})`);
+            bindingConstraints.push(`${ing.name}: at minServings (${minS})`);
           }
         }
-      });
+      }
 
       if (ing.availability in availCaps) {
         const cap = availCaps[ing.availability];

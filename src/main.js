@@ -231,7 +231,6 @@ function setupEventListeners() {
           if (searchInput) searchInput.value = '';
           UI.resetIngredientRecencyTracker();
           UI.renderTargets();
-          UI.renderMeals();
           UI.renderIngredients();
           UI.renderWeights();
           UI.renderCustomFoods();
@@ -260,7 +259,6 @@ function setupEventListeners() {
     UI.resetIngredientSort({ render: false });
     UI.resetIngredientRecencyTracker();
     UI.renderTargets();
-    UI.renderMeals();
     UI.renderIngredients();
     UI.renderWeights();
     UI.renderCustomFoods();
@@ -407,41 +405,6 @@ function setupEventListeners() {
     UI.renderWeightTab();
   });
 
-  // Meal count stepper
-  document.getElementById('meal-count-dec')?.addEventListener('click', () => {
-    if (state.meals.length > 1) {
-      const removed = state.meals.pop();
-      if (removed) {
-        const matchKey = (key) => Boolean(removed.id && key.startsWith(`${removed.id}_`));
-
-        if (state.eatenItems) {
-          Object.keys(state.eatenItems).forEach(key => {
-            if (matchKey(key)) delete state.eatenItems[key];
-          });
-        }
-        if (state.actuals) {
-          Object.keys(state.actuals).forEach(key => {
-            if (matchKey(key)) delete state.actuals[key];
-          });
-        }
-      }
-      if (state.result) {
-        state.result = null;
-        UI.hideResults();
-      }
-      Persistence.save();
-      UI.renderMeals();
-    }
-  });
-
-  document.getElementById('meal-count-inc')?.addEventListener('click', () => {
-    if (state.meals.length < 6) {
-      const id = generateId('meal');
-      state.meals.push({ id, name: `Meal ${state.meals.length + 1}`, pct: 0 });
-      Persistence.save();
-      UI.renderMeals();
-    }
-  });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -451,7 +414,6 @@ document.addEventListener('DOMContentLoaded', () => {
   Persistence.load();
   UI.resetIngredientRecencyTracker();
   UI.renderTargets();
-  UI.renderMeals();
   UI.renderIngredients();
   UI.renderWeights();
   UI.renderCustomFoods();

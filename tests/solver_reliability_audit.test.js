@@ -347,22 +347,22 @@ export function runSolverReliabilityAuditTestSuite() {
     const raw = {
       feasible: true,
       result: 0,
-      x_0_0: 0.0004,         // 0.04 g -> excluded
-      x_1_0: 0.46 / 7,       // 0.46 g -> excluded
-      x_2_0: 0.0199,         // 1.99 g -> excluded
-      x_3_0: 0.02,           // 2.00 g -> excluded (strictly > 2 g)
-      x_4_0: 0.0201,         // 2.01 g -> retained
-      x_5_0: 0,              // 0 g -> silently excluded
-      z_5_0: 1,              // z=1 with x=0 must never leak
-      x_6_0: 2,              // 2 discrete eggs -> retained
-      z_6_0: 1,
-      x_7_0: 0.2,            // fractional discrete -> rounded to 0, reported in omittedItems
-      x_8_0: 1,              // 1 discrete 2 g packet -> retained (discrete unaffected by >2 g)
-      x_9_0: 1,              // 1 discrete 0.5 egg -> retained (discrete unaffected by >2 g)
-      x_10_0: 0.01,          // 1.0 mL -> excluded
-      x_11_0: 0.02,          // 2.0 mL -> retained (preserves existing mL >= 2 semantics)
-      x_12_0: 0.0007,        // 2.1 g (0.0007 * 3000) -> retained (not dropped by SERVING_MIN_EPS)
-      x_13_0: 0.5            // degenerate servingSize 0 => 0 g -> excluded
+      x_0: 0.0004,         // 0.04 g -> excluded
+      x_1: 0.46 / 7,       // 0.46 g -> excluded
+      x_2: 0.0199,         // 1.99 g -> excluded
+      x_3: 0.02,           // 2.00 g -> excluded (strictly > 2 g)
+      x_4: 0.0201,         // 2.01 g -> retained
+      x_5: 0,              // 0 g -> silently excluded
+      z_5: 1,              // z=1 with x=0 must never leak
+      x_6: 2,              // 2 discrete eggs -> retained
+      z_6: 1,
+      x_7: 0.2,            // fractional discrete -> rounded to 0, reported in omittedItems
+      x_8: 1,              // 1 discrete 2 g packet -> retained (discrete unaffected by >2 g)
+      x_9: 1,              // 1 discrete 0.5 egg -> retained (discrete unaffected by >2 g)
+      x_10: 0.01,          // 1.0 mL -> excluded
+      x_11: 0.02,          // 2.0 mL -> retained (preserves existing mL >= 2 semantics)
+      x_12: 0.0007,        // 2.1 g (0.0007 * 3000) -> retained (not dropped by SERVING_MIN_EPS)
+      x_13: 0.5            // degenerate servingSize 0 => 0 g -> excluded
     };
     const res = extractResults(raw, customState);
     const byId = new Map(res.mealResults[0].items.map(it => [it.id, it]));
@@ -466,12 +466,12 @@ export function runSolverReliabilityAuditTestSuite() {
     const raw = {
       feasible: true,
       result: 0,
-      x_0_0: 0.01,
-      x_1_0: 0,
-      x_2_0: 0.01,
-      x_3_0: 0,
-      z_3_0: 1, // must NOT leak BAD0 when !isActual and lockQuantity === 0
-      x_4_0: 1.5
+      x_0: 0.01,
+      x_1: 0,
+      x_2: 0.01,
+      x_3: 0,
+      z_3: 1, // must NOT leak BAD0 when !isActual and lockQuantity === 0
+      x_4: 1.5
     };
     const res = extractResults(raw, customState);
     const byId = new Map(res.mealResults[0].items.map(it => [it.id, it]));

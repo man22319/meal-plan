@@ -59,7 +59,7 @@ import { runNutrientBandsTestSuite } from './nutrient_bands.test.js';
 runSolverTestSuite();
 runCustomFoodsTestSuite();
 runConsumptionTestSuite();
-runRecommendationTestSuite();
+if (runRecommendationTestSuite().failed > 0) process.exitCode = 1;
 runIngredientSearchTestSuite();
 runIngredientSortTestSuite();
 runMeasuredFoodsTestSuite();
