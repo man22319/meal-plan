@@ -8,6 +8,11 @@ import { Optimization, recalculateSolverResultMicros, validateSolutionMinQuantit
 import { getStatsForNerdsSnapshot } from '../core/solverStats.js';
 import { findMaxIngredientConsumption } from '../core/maxConsumption.js';
 import { bindPressAndHold } from './pressHold.js';
+import {
+  collectEnvironmentDiagnostics,
+  formatEnvironmentDiagnostics,
+  bindEnvironmentDiagnosticsRefresh
+} from './environmentDiagnostics.js';
 import { getRecommendationsAsync, applyRecommendation } from '../recommendation/recommendation.js';
 import {
   getLocalDateString,
@@ -3722,6 +3727,13 @@ export const UI = {
           toggleBtn.textContent = isHidden ? 'SHOW CALCULATION DEBUG LOG' : 'HIDE CALCULATION DEBUG LOG';
         });
       }
+
+      bindEnvironmentDiagnosticsRefresh(() => {
+        const liveDebugLogEl = document.getElementById('solver-debug-log');
+        if (liveDebugLogEl && state.result) {
+          liveDebugLogEl.textContent = UI.generateSolverDebugLog(state);
+        }
+      });
     }
 
     section.classList.add('visible');
@@ -4060,7 +4072,8 @@ export const UI = {
 
   generateSolverDebugLog(state) {
     const r = state.result;
-    if (!r) return 'No solver result available.';
+    const envBlock = formatEnvironmentDiagnostics(collectEnvironmentDiagnostics());
+    if (!r) return `No solver result available.\n---\n${envBlock}`;
 
     const fp = generateStateFingerprint(state);
     const lines = [];
@@ -4128,6 +4141,9 @@ export const UI = {
     lines.push(`Optimization Weights & Penalties:`);
     lines.push(`  Weights: Calories=${state.weights?.calories ?? 1}, Protein=${state.weights?.protein ?? 1}, Carbs=${state.weights?.carbs ?? 0.5}, Fat=${state.weights?.fat ?? 0.5}, Preference=${state.weights?.preference ?? DEFAULT_PREFERENCE_WEIGHT}`);
     lines.push(`  Penalties: Simplicity=${state.penalties?.simplicity ?? 0.0005}, Quantity=${state.penalties?.quantity ?? 0.00001}, BoundaryExcess=${state.penalties?.boundaryExcess ?? 0.002}`);
+
+    lines.push(`---`);
+    lines.push(envBlock);
 
     return lines.join('\n');
   },
