@@ -1019,12 +1019,39 @@ export function collectSolveTelemetry({
   let reportedRootRelGap = rootRelGap;
   let reportedRootRelGapSym = rootRelGapSym;
 
-  // Two-stage override: never allow Stage 2's OPTIMAL status to mask Stage 1 timeout/unproven status.
+  const twoStageLimitingStage = twoStageInfo?.enabled
+    ? (overallClassification?.limitingStage ?? twoStageInfo.limitingStage ?? null)
+    : null;
+  const twoStageLargerGapStage = twoStageInfo?.enabled
+    ? (() => {
+        if (twoStageInfo.stage2?.skipped === true || !twoStageInfo.stage1 || !twoStageInfo.stage2) {
+          return null;
+        }
+        if (overallClassification && 'largerGapStage' in overallClassification && overallClassification.largerGapStage !== undefined) {
+          return overallClassification.largerGapStage;
+        }
+        if ('largerGapStage' in twoStageInfo && twoStageInfo.largerGapStage !== undefined) {
+          return twoStageInfo.largerGapStage;
+        }
+        const g1 = twoStageInfo.stage1.relativeGap;
+        const g2 = twoStageInfo.stage2.relativeGap;
+        if (typeof g1 !== 'number' || !Number.isFinite(g1) || typeof g2 !== 'number' || !Number.isFinite(g2)) {
+          return null;
+        }
+        if (Math.abs(g1 - g2) <= 1e-9) return 'tie';
+        return g1 > g2 ? 'stage1' : 'stage2';
+      })()
+    : null;
+
+  // Two-stage override: always report Stage 1 (primary nutrition objective) metrics as headline
+  // bestObjective / dual bound / gap / node counters so Stage 2's preference/tiebreaker objective
+  // and gap never mask Stage 1 — regardless of whether limitingStage is 'stage1', 'both', or 'stage2'.
+  // Overall certification/status/terminationReason/limitingStage still honestly reflect the worse stage.
   if (twoStageInfo?.enabled && overallClassification && isSuccess) {
     certification = overallClassification.certification || certification;
     isProvenOptimal = Boolean(overallClassification.isProvenOptimal);
     reportedTermReason = overallClassification.terminationReason || reportedTermReason;
-    if (overallClassification.limitingStage === 'stage1' && twoStageInfo.stage1) {
+    if (twoStageInfo.stage1) {
       const s1 = twoStageInfo.stage1;
       const s1Tel = s1.telemetry && typeof s1.telemetry === 'object' ? s1.telemetry : null;
       reportedBestObjective = typeof s1.objective === 'number' && Number.isFinite(s1.objective) ? s1.objective : null;
@@ -1046,13 +1073,16 @@ export function collectSolveTelemetry({
       reportedRootAbsGap = null;
       reportedRootRelGap = null;
       reportedRootRelGapSym = null;
-      absGap = s1.absoluteGap;
-      relGap = s1.relativeGap;
-      relGapSym = s1.relativeGapSym;
-      relGapDenom = s1.relGapDenom;
-      denomSym = s1.denomSym;
-      gapTrigger = s1.gapTrigger;
-      reportedOpenNodes = s1.remainingOpenNodes;
+      absGap = typeof s1.absoluteGap === 'number' && Number.isFinite(s1.absoluteGap) ? s1.absoluteGap : null;
+      relGap = typeof s1.relativeGap === 'number' && Number.isFinite(s1.relativeGap) ? s1.relativeGap : null;
+      relGapSym = typeof s1.relativeGapSym === 'number' && Number.isFinite(s1.relativeGapSym) ? s1.relativeGapSym : null;
+      relGapDenom = typeof s1.relGapDenom === 'number' && Number.isFinite(s1.relGapDenom) ? s1.relGapDenom : null;
+      denomSym = typeof s1.denomSym === 'number' && Number.isFinite(s1.denomSym) ? s1.denomSym : null;
+      gapTrigger = s1.gapTrigger ?? null;
+      reportedOpenNodes = typeof s1.remainingOpenNodes === 'number' && Number.isFinite(s1.remainingOpenNodes) ? s1.remainingOpenNodes : null;
+    }
+    if (twoStageLimitingStage === 'stage1' && twoStageInfo.stage1) {
+      const s1 = twoStageInfo.stage1;
       finalStatus = certification === 'FEASIBLE_TIMEOUT'
         ? 'FEASIBLE (TIMEOUT / NON-OPTIMAL)'
         : (certification === 'FEASIBLE_UNPROVEN'
@@ -1062,6 +1092,14 @@ export function collectSolveTelemetry({
     } else if (twoStageInfo.stage2?.fellBackToStage1 && certification === 'FEASIBLE_TIMEOUT') {
       finalStatus = 'FEASIBLE (TIMEOUT / NON-OPTIMAL)';
       terminationReason = `Two-stage fell back to Stage 1 because Stage 2 timed out (${twoStageInfo.stage2.terminationReason || 'TIMEOUT'})`;
+    } else if (twoStageLimitingStage === 'stage2' && twoStageInfo.stage2 && !twoStageInfo.stage2.skipped) {
+      const s2 = twoStageInfo.stage2;
+      finalStatus = certification === 'FEASIBLE_TIMEOUT'
+        ? 'FEASIBLE (TIMEOUT / NON-OPTIMAL)'
+        : (certification === 'FEASIBLE_UNPROVEN'
+          ? 'FEASIBLE (UNPROVEN OPTIMALITY)'
+          : overallClassification.solverStatus || finalStatus);
+      terminationReason = `Two-stage limited by Stage 2 (${s2.solverStatus || s2.certification}: ${s2.terminationReason || 'UNPROVEN'}${typeof s2.remainingOpenNodes === 'number' ? `, ${s2.remainingOpenNodes} open node(s)` : ''})`;
     } else if (certification === 'PROVEN_OPTIMAL') {
       finalStatus = 'PROVEN_OPTIMAL';
       terminationReason = 'Both Stage 1 and Stage 2 proven globally optimal';
@@ -1114,6 +1152,8 @@ export function collectSolveTelemetry({
     finalStatus,
     certification,
     isProvenOptimal,
+    limitingStage: twoStageLimitingStage,
+    largerGapStage: twoStageLargerGapStage,
     twoStage: twoStageInfo || null,
     isIntegral
   };
@@ -1178,7 +1218,7 @@ export function collectSolveTelemetry({
       solveMs !== null ? `Optimization Time: ${solveMs.toFixed(2)} ms` : null,
       performance.simplexLPSolves !== null ? `Simplex LP Solves: ${performance.simplexLPSolves}` : null,
       hasDiscreteOrBinary && bcIters !== null ? `Branch-and-Cut Nodes: ${bcIters}` : null,
-      bestObjective !== null ? `Objective: ${bestObjective.toFixed(6)}` : null
+      reportedBestObjective !== null ? `Objective: ${reportedBestObjective.toFixed(6)}` : null
     ].filter(Boolean),
     infeasibilityDiagnostics,
     constraintViolations,

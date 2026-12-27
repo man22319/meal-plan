@@ -846,6 +846,23 @@ export function extractModelDimensionsOnly(model, solverInstance = null) {
   };
 }
 
+/**
+ * Identifies which stage has the larger finite relative optimality gap (%) in a two-stage solve.
+ * Separate from certification-based `limitingStage` (which compares certification ranks).
+ * Returns 'stage1' | 'stage2' | 'tie' | null (null when either stage's gap is unavailable/skipped).
+ */
+export function computeLargerGapStage(s1, s2, tol = 1e-9) {
+  if (!s1 || !s2 || typeof s1 !== 'object' || typeof s2 !== 'object') return null;
+  if (s2.skipped === true) return null;
+  const g1 = s1.relativeGap;
+  const g2 = s2.relativeGap;
+  if (typeof g1 !== 'number' || !Number.isFinite(g1) || typeof g2 !== 'number' || !Number.isFinite(g2)) {
+    return null;
+  }
+  if (Math.abs(g1 - g2) <= tol) return 'tie';
+  return g1 > g2 ? 'stage1' : 'stage2';
+}
+
 export function combineTwoStageOutcome(cls1, cls2, { fellBackToStage1 = false } = {}) {
   const c1Cert = cls1?.certification || CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION;
   if (!cls1?.ok || !cls1?.hasFeasibleIncumbent || c1Cert === CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION) {
@@ -854,7 +871,8 @@ export function combineTwoStageOutcome(cls1, cls2, { fellBackToStage1 = false } 
       isOptimal: false,
       isProvenOptimal: false,
       certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
-      limitingStage: 'stage1'
+      limitingStage: 'stage1',
+      largerGapStage: null
     };
   }
 
@@ -864,13 +882,15 @@ export function combineTwoStageOutcome(cls1, cls2, { fellBackToStage1 = false } 
       isOptimal: Boolean(cls1.isOptimal),
       isProvenOptimal: Boolean(cls1.isProvenOptimal),
       certification: c1Cert,
-      limitingStage: 'stage1'
+      limitingStage: 'stage1',
+      largerGapStage: null
     };
   }
 
   const c2Cert = cls2?.certification || CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION;
   const r1 = CERTIFICATION_RANK[c1Cert] ?? 0;
   const r2 = CERTIFICATION_RANK[c2Cert] ?? 0;
+  const largerGapStage = computeLargerGapStage(cls1, cls2);
   const stage2TimedOut = cls2.certification === CERTIFICATION_STATUS.FEASIBLE_TIMEOUT ||
     cls2.terminationReason === 'TIMEOUT' ||
     cls2.terminationReason === 'TIMEOUT_NO_INCUMBENT';
@@ -898,7 +918,8 @@ export function combineTwoStageOutcome(cls1, cls2, { fellBackToStage1 = false } 
       certification: fallbackCert,
       solverStatus: fallbackStatus,
       terminationReason: fallbackReason,
-      limitingStage: r1 < r2 ? 'stage1' : 'stage2'
+      limitingStage: r1 < r2 ? 'stage1' : 'stage2',
+      largerGapStage
     };
   }
 
@@ -928,9 +949,12 @@ export function combineTwoStageOutcome(cls1, cls2, { fellBackToStage1 = false } 
       : `STAGE1_${cls1.terminationReason || 'UNKNOWN'}+STAGE2_${cls2.terminationReason || 'UNKNOWN'}`;
   }
 
-  // When Stage 1 is the limiting stage, surface Stage 1's gap/bound/open-node metadata as primary
-  // so diagnostics never show Stage 2's small gap while Stage 1 timed out.
-  const primary = r1 < r2 ? cls1 : cls2;
+  // Always surface Stage 1 (primary nutrition objective) bound/gap/open-node metadata
+  // as the headline nutrition telemetry — never promote Stage 2 when ranks tie (r1 === r2)
+  // or silently replace Stage 1's objective/gap with Stage 2's preference/tiebreaker values.
+  // Overall certification, solverStatus, terminationReason, and limitingStage still reflect
+  // the worse (minimum rank) stage so incomplete Stage 2 never claims full optimality.
+  const primary = cls1;
 
   return {
     ...primary,
@@ -942,7 +966,8 @@ export function combineTwoStageOutcome(cls1, cls2, { fellBackToStage1 = false } 
     certification: overallCert,
     solverStatus: overallStatus,
     terminationReason: overallReason,
-    limitingStage
+    limitingStage,
+    largerGapStage
   };
 }
 
@@ -3307,6 +3332,7 @@ export function solveModel(customState = state, {
         twoStageInfo = {
           enabled: true,
           limitingStage: 'stage1',
+          largerGapStage: null,
           stage1: makeStageSnapshot(cls1, null, s1Ms, stage1Tab, stage1Dimensions),
           stage2: { skipped: true, fellBackToStage1: false, reason: 'stage1_no_incumbent' }
         };
@@ -3349,6 +3375,7 @@ export function solveModel(customState = state, {
           twoStageInfo = {
             enabled: true,
             limitingStage: 'stage1',
+            largerGapStage: null,
             stage1Tolerance: capTol,
             stage1: stage1Snap,
             stage2: { skipped: true, fellBackToStage1: false, reason: 'no_stage2_terms' }
@@ -3387,6 +3414,7 @@ export function solveModel(customState = state, {
             twoStageInfo = {
               enabled: true,
               limitingStage: cls.limitingStage,
+              largerGapStage: cls.largerGapStage,
               stage1Tolerance: capTol,
               stage1: stage1Snap,
               stage2: {
@@ -3404,6 +3432,7 @@ export function solveModel(customState = state, {
             twoStageInfo = {
               enabled: true,
               limitingStage: cls.limitingStage,
+              largerGapStage: cls.largerGapStage,
               stage1Tolerance: capTol,
               stage1: stage1Snap,
               stage2: {
@@ -3657,7 +3686,7 @@ export function solveModel(customState = state, {
     feasible: true,
     hasFeasibleIncumbent: true,
     isProvenInfeasible: false,
-    objective: raw.result, // Deprecated scalar alias — internal callers must use `objectives`
+    objective: useTwoStage ? evalStage1 : raw.result, // Deprecated scalar alias — Stage 1 nutrition objective in two-stage mode; internal callers should use `objectives`
     objectives,
     raw,
     result,

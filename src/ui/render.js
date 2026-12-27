@@ -6898,11 +6898,26 @@ export const UI = {
     const finalRelGapSymText = typeof p.relativeGapSym === 'number' && Number.isFinite(p.relativeGapSym)
       ? `${p.relativeGapSym.toFixed(4)}%`
       : null;
-    const s1Summary = p.twoStage?.stage1
-      ? `${p.twoStage.stage1.certification || p.twoStage.stage1.solverStatus} · obj=${fmtNum(p.twoStage.stage1.objective, 6) ?? '—'} · open=${p.twoStage.stage1.remainingOpenNodes ?? '—'}`
-      : null;
+    const fmtStageSummary = (snap) => {
+      if (!snap || typeof snap !== 'object') return null;
+      const status = snap.certification || snap.solverStatus || 'UNKNOWN';
+      const obj = fmtNum(snap.objective, 6) ?? '—';
+      const bound = fmtNum(snap.bestBound, 6) ?? '—';
+      const gap = typeof snap.relativeGap === 'number' && Number.isFinite(snap.relativeGap)
+        ? `${snap.relativeGap.toFixed(4)}%`
+        : '—';
+      const open = snap.remainingOpenNodes ?? '—';
+      return `${status} · obj=${obj} · bound=${bound} · gap=${gap} · open=${open}`;
+    };
+    const s1Summary = p.twoStage?.stage1 ? fmtStageSummary(p.twoStage.stage1) : null;
     const s2Summary = p.twoStage?.stage2 && !p.twoStage.stage2.skipped
-      ? `${p.twoStage.stage2.certification || p.twoStage.stage2.solverStatus} · obj=${fmtNum(p.twoStage.stage2.objective, 6) ?? '—'} · open=${p.twoStage.stage2.remainingOpenNodes ?? '—'}`
+      ? fmtStageSummary(p.twoStage.stage2)
+      : null;
+    const limitingStageText = p.twoStage?.enabled
+      ? (p.limitingStage ?? p.twoStage.limitingStage ?? null)
+      : null;
+    const largerGapStageText = p.twoStage?.enabled
+      ? (p.largerGapStage ?? p.twoStage.largerGapStage ?? 'Unavailable')
       : null;
     parts.push(`
       <div class="sfn-group" data-sfn-group="performance">
@@ -6910,6 +6925,8 @@ export const UI = {
         <div class="sfn-grid">
           ${kv('Final Status', p.finalStatus, { cls: statusCls })}
           ${kv('Certification', p.certification)}
+          ${limitingStageText ? kv('Certification Limiting Stage', limitingStageText) : ''}
+          ${largerGapStageText ? kv('Larger Relative Gap Stage', largerGapStageText) : ''}
           ${kv('Solver Exit Reason', p.solverTerminationReason)}
           ${kv('Gap Trigger', p.gapTrigger)}
           ${kv('Search Strategy', p.searchStrategy)}
@@ -6931,16 +6948,16 @@ export const UI = {
           ${kv('Feasible Integer Solutions', fmtInt(p.feasibleIntegerSolutionsFound))}
           ${kv('Incumbent Improvements', fmtInt(p.incumbentImprovements))}
           ${kv('Incumbent Solutions', fmtInt(p.incumbentSolutions))}
-          ${kv('Best Objective Value', fmtNum(p.bestObjective, 6))}
+          ${kv(p.twoStage?.enabled ? 'Best Objective Value (Stage 1 Nutrition)' : 'Best Objective Value', fmtNum(p.bestObjective, 6))}
           ${kv('Root LP Relaxation Bound', fmtNum(p.rootLpBound, 6))}
           ${kv('Root LP Relaxation Gap', rootRelGapText)}
           ${kv('Final Dual Bound', bestBoundText)}
           ${kv('Final Absolute Gap', typeof p.absoluteGap === 'number' && Number.isFinite(p.absoluteGap) ? p.absoluteGap.toExponential(3) : null)}
           ${kv('Symmetric Relative Gap', finalRelGapSymText)}
-          ${kv('Final MIP Optimality Gap', finalRelGapText)}
+          ${kv(p.twoStage?.enabled ? 'Final MIP Optimality Gap (Stage 1 Nutrition)' : 'Final MIP Optimality Gap', finalRelGapText)}
           ${kv('Rel Gap Denominator', fmtNum(p.relGapDenom, 6))}
-          ${s1Summary ? kv('Stage 1 Status', s1Summary) : ''}
-          ${s2Summary ? kv('Stage 2 Status', s2Summary) : ''}
+          ${s1Summary ? kv('Stage 1 (Nutrition)', s1Summary) : ''}
+          ${s2Summary ? kv('Stage 2 (Preference / Tie-Breaker)', s2Summary) : ''}
         </div>
       </div>
     `);

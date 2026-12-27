@@ -1,12 +1,28 @@
-scripts
-FIXME
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Documentation and scripts
+docs/
+scripts/
+
+# Project data and local configuration
 ingredients.json
-.scratch
-bench_tmp
-docs
-*.zip
-visualizations
 settings.json
-node_modules
+
+# Temporary files
+.scratch/
+bench_tmp/
+
+# Benchmarks and diagnostics
+FIXME
+
+# Generated visualizations
+visualizations/
+
+# Archives and media
+*.zip
 *.mp4
 *.gif
