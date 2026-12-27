@@ -92,6 +92,34 @@ export function computeSigmoidScore(deltaJ, k = 5.0) {
 }
 
 /**
+ * True when the candidate's returned plan is better than the baseline's returned plan
+ * by more than the solver can resolve. This compares incumbents (what Apply delivers),
+ * never dual bounds: a bound below the baseline says nothing about this plan.
+ */
+function incumbentImproves(after, before, objEps) {
+  const tolFor = (a, b) => Math.max(
+    objEps,
+    PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE,
+    PRECISION.SOLVER_MIP_GAP_TOLERANCE * Math.max(Math.abs(a), Math.abs(b))
+  );
+  if (after.mode === 'two_stage' && before.mode === 'two_stage') {
+    const a1 = after.stage1.upper;
+    const b1 = before.stage1.upper;
+    const tol1 = tolFor(a1, b1);
+    if (b1 - a1 > tol1) return true;
+    // Never let a better Stage 2 rescue a worse Stage 1 incumbent (even within MIP gap tolerance).
+    if (a1 > b1 + PRECISION.NUMERICAL_ZERO_EPS) return false;
+    const a2 = after.stage2?.upper ?? null;
+    const b2 = before.stage2?.upper ?? null;
+    if (a2 === null || b2 === null) return false;
+    return b2 - a2 > tolFor(a2, b2);
+  }
+  const a = after.total.upper;
+  const b = before.total.upper;
+  return b - a > tolFor(a, b);
+}
+
+/**
  * Checks whether a simulation result is eligible for recommendation.
  * Requires the candidate to actually be utilized in the solution and to provide
  * meaningful improvement (avoiding fractional LP penalty jitter).
@@ -128,20 +156,6 @@ export function isCandidateEligible(simResult) {
   const improvesObjective = objCmp
     ? (objCmp.winner === 'a' && objCmp.status !== 'unresolved')
     : false;
-  // Preserve feasible timeout/unresolved candidates that may still improve on the baseline
-  // (overlapping intervals, better incumbent upper bound, or lower bound below baseline upper bound).
-  const hasPotentialUnresolvedImprovement = Boolean(
-    objCmp &&
-    objCmp.status === 'unresolved' &&
-    outAfter?.usable &&
-    outBefore?.usable &&
-    typeof outAfter.primary?.upper === 'number' &&
-    typeof outBefore.primary?.upper === 'number' &&
-    (
-      outAfter.primary.upper < outBefore.primary.upper - objEps ||
-      (outAfter.primary.valid && outAfter.primary.lower < outBefore.primary.upper - objEps)
-    )
-  );
   const improvesMacros = (simResult.totalNormalizedMacroImprovement || 0) >= PRECISION.SERVING_MIN_EPS;
 
   // D5: null improvements (unevaluable nutrients) are incomparable — never trigger eligibility.
@@ -151,14 +165,22 @@ export function isCandidateEligible(simResult) {
     (typeof simResult.carbImprovement === 'number' && simResult.carbImprovement >= PRECISION.MACRO_DIRECT_IMP_EPS) ||
     (typeof simResult.fatImprovement === 'number' && simResult.fatImprovement >= PRECISION.MACRO_DIRECT_IMP_EPS);
 
-  const eligible = improvesObjective || hasPotentialUnresolvedImprovement || improvesMacros || improvesAnyMacroDirect;
+  // With both plans in hand, the objective decides: a macro that got closer never excuses
+  // a plan that is unchanged or worse overall. Macro signals apply only without that comparison.
+  const eligible = (outAfter?.usable && outBefore?.usable)
+    ? improvesObjective || (
+      objCmp?.winner !== 'b' &&
+      !(outAfter.isProvenOptimal && outBefore.isProvenOptimal) &&
+      incumbentImproves(outAfter, outBefore, objEps)
+    )
+    : improvesObjective || improvesMacros || improvesAnyMacroDirect;
   if (!eligible && simResult.candidate && !simResult.candidate.rejectionReason) {
     const isUnresolved = objCmp?.status === 'unresolved';
     simResult.candidate.rejectionReason = {
       code: isUnresolved ? 'UNRESOLVED_COMPARISON' : 'SUB_THRESHOLD',
       details: isUnresolved
-        ? `Comparison against baseline is unresolved (${objCmp.reason || 'non-optimal or missing bounds'})`
-        : `Objective improvement ΔJ = ${(typeof simResult.objectiveImprovement === 'number' ? simResult.objectiveImprovement : 0).toFixed(6)} < threshold ${objEps}`
+        ? `Comparison against baseline is unresolved (${objCmp.reason || 'non-optimal or missing bounds'}) and the returned plan is not better`
+        : `Objective improvement ΔJ = ${(typeof simResult.objectiveImprovement === 'number' ? simResult.objectiveImprovement : 0).toFixed(6)} is not a gain beyond threshold/solver tolerance`
     };
   }
   return eligible;

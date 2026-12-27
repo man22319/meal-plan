@@ -279,8 +279,9 @@ test('renderRecommendationsTab renders compact monochrome 5-column Plan Adjustme
 
     // Heading & action header
     assert.ok(html.includes('Plan Adjustments'));
-    assert.ok(html.includes('Add 1 serving of Premier Protein Latte Shake'));
-    assert.ok(html.includes('1 → 2 servings'));
+    assert.ok(html.includes('Eat 1 more serving of Premier Protein Latte Shake'));
+    assert.ok(html.includes('1 → 2 servings today. Apply raises the limit from 1 to 2.'));
+    assert.ok(/pa-status-text[^>]*>(Closes|Cuts) your /.test(html), 'status row leads with the payoff');
 
     // Exact 5-column headers
     for (const h of ['Nutrient', 'Now', 'After', 'Change', 'Target']) {

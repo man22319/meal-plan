@@ -9,6 +9,7 @@ import { getStatsForNerdsSnapshot } from '../core/solverStats.js';
 import { findMaxIngredientConsumption } from '../core/maxConsumption.js';
 import { bindPressAndHold } from './pressHold.js';
 import { getRecommendationsAsync, applyRecommendation } from '../recommendation/recommendation.js';
+import { computeGapChanges, foodAmount, formatPayoff } from '../recommendation/payoff.js';
 import {
   getLocalDateString,
   calculateCurrentWeight,
@@ -5962,8 +5963,25 @@ export const UI = {
           ? `<div class="pa-incomplete-note">≥ Incomplete total: some foods lack data for this nutrient.</div>`
           : '';
 
+        if (rec.type === 'INCREASE_CAPACITY') {
+          const planNow = cache.baselineSummary?.result || baselineResultRef;
+          if (planNow && afterResult) {
+            const now = foodAmount(planNow, rec.ingredientId);
+            const after = foodAmount(afterResult, rec.ingredientId);
+            const extra = after.servings - now.servings;
+            if (extra > PRECISION.SERVING_MIN_EPS) {
+              const extraText = formatServingNumber(extra, 2);
+              const grams = after.quantityMode === QUANTITY_MODES.DISCRETE
+                ? '' : ` (+${formatQuantity(after.quantity - now.quantity)} ${after.unit})`;
+              actionTitle = `Eat ${extraText} more serving${extraText === '1' ? '' : 's'} of ${rec.ingredientName}${grams}`;
+              transitionText = `${formatServingNumber(now.servings, 2)} → ${formatServingNumber(after.servings, 2)} servings today. Apply raises the limit from ${fromNum} to ${toNum}.`;
+            }
+          }
+        }
+
         const statusInfo = formatPlanAdjustmentSolverStatus(rec);
-        const statusText = isStale ? `Outdated · ${statusInfo.text}` : statusInfo.text;
+        const payoff = formatPayoff(computeGapChanges(nowTotals, afterTotals, state)) || statusInfo.text;
+        const statusText = isStale ? `Outdated · ${payoff}` : payoff;
 
         // Progressive disclosure Details: solver codes, chips, ΔJ, objective interval, other changed foods
         const isUnresolved = Boolean(rec.isUnresolved || rec.rankingCertainty === 'unresolved');
@@ -6050,6 +6068,8 @@ export const UI = {
                   <span class="pa-diag-val">${esc(deltaJText)}</span>
                   <span class="pa-diag-label">Interval</span>
                   <span class="pa-diag-val">${esc(intervalText)}</span>
+                  <span class="pa-diag-label">Status</span>
+                  <span class="pa-diag-val">${esc(statusInfo.text)}</span>
                   ${rec.solverStatus ? `<span class="pa-diag-label">Solver</span><span class="pa-diag-val">${esc(rec.solverStatus)}</span>` : ''}
                 </div>
                 ${uncertaintyDetailHtml}
@@ -6063,16 +6083,11 @@ export const UI = {
         `;
       }).join('');
 
-      const hasUncertainty = Boolean(cache.auditTrail?.hasUncertainty);
-      const uncertaintyLineHtml = hasUncertainty
-        ? `<div class="pa-section-status">Unconfirmed solver comparisons (${esc(cache.auditTrail?.rankingCertainty || 'unresolved')})</div>`
-        : '';
 
       planHtml = `
         <section class="recommend-section-block pa-section" aria-label="Plan Adjustments">
           <div class="pa-section-header">
             <h2 class="pa-section-heading">Plan Adjustments</h2>
-            ${uncertaintyLineHtml}
           </div>
           <div class="pa-cards-list">
             ${planCardsHtml}
@@ -6100,14 +6115,14 @@ export const UI = {
       let bannerText;
       if (!baseFeasible) {
         bannerText = 'Current plan is infeasible. No single-step adjustments resolved the constraint conflicts.';
-      } else if (!baseProvenOptimal) {
+      } else if (!baseProvenOptimal && baseSummary.certification !== 'OPTIMAL_WITHIN_TOLERANCE') {
         bannerText = `No verified adjustments returned (baseline: ${baseSummary.certification || 'NON_OPTIMAL'}).`;
       } else if (isTrulyOptimal) {
         bannerText = "Today's plan is optimal (0.0 macro error). No adjustments needed.";
       } else if (anyUnevaluable) {
         bannerText = 'No single-step adjustments found. Incomplete intake data prevents confirming optimality.';
       } else {
-        bannerText = 'No single-step adjustment improved upon the current plan.';
+        bannerText = 'Nothing worth changing today.';
       }
 
       planHtml = `

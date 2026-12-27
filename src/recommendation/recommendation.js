@@ -7,8 +7,10 @@ import { solveModel, Optimization } from '../core/solver.js';
 import { extractObjectiveOutcome } from '../core/objectives.js';
 import { Persistence } from '../io/persistence.js';
 import { generateCandidates } from './candidates.js';
-import { simulateCandidates, simulateCandidatesAsync } from './simulation.js';
-import { rankRecommendations, computeSigmoidScore } from './scoring.js';
+import { simulateCandidate, simulateCandidates, simulateCandidatesAsync } from './simulation.js';
+import { rankRecommendations, computeSigmoidScore, isCandidateEligible } from './scoring.js';
+import { computeGapChanges, closesMaterialGap, foodAmount } from './payoff.js';
+import { PRECISION } from '../core/precision.js';
 import { getGroceryRecommendations, createSolverMarginalEvaluator } from './grocery.js';
 
 export { getGroceryRecommendations, createSolverMarginalEvaluator };
@@ -263,13 +265,70 @@ export function formatResult(ranked, stateFingerprint, baselineSolve, candidateC
       remainingOpenNodes: baselineOutcome.remainingOpenNodes,
       totals: baselineSolve.result?.combinedTotals || baselineSolve.result?.totals || null,
       deviations: baselineSolve.result?.combinedDeviations || baselineSolve.result?.deviations || null,
-      optimizerTotals: baselineSolve.result?.totals || null
+      optimizerTotals: baselineSolve.result?.totals || null,
+      result: baselineSolve.result || null
     },
     planAdjustments: formattedRecommendations,
     groceryRecommendations: groceryRecs,
     recommendations: formattedRecommendations,
     rawSimulations: allSimResults
   };
+}
+
+/**
+ * Makes capacity cards match what the person would do. An increase must have them eating
+ * more of that food, raises its limit only as far as that needs, and every card must close
+ * a target gap worth naming. `all` feeds the audit trail; `rankable` feeds ranking.
+ */
+function refineCapacityResults(state, baselineSolve, simResults, options) {
+  const rankable = [];
+  const all = simResults.map(original => {
+    let sim = original;
+    const type = sim.candidate?.type;
+    if (!['INCREASE_CAPACITY', 'REDUCE_CAPACITY'].includes(type) || !sim.result || !isCandidateEligible(sim)) {
+      rankable.push(sim);
+      return sim;
+    }
+    const reject = details => {
+      sim.candidate.rejectionReason = { code: 'SUB_THRESHOLD', details };
+      return sim;
+    };
+    if (type === 'INCREASE_CAPACITY') {
+      const { ingredientId, ingredientName, from, to } = sim.candidate;
+      const used = foodAmount(sim.result, ingredientId).servings;
+      const usedNow = foodAmount(baselineSolve.result, ingredientId).servings;
+      if (used <= Math.max(from, usedNow) + PRECISION.SERVING_MIN_EPS) {
+        return reject('The gain does not come from eating more of this food');
+      }
+      const needed = Math.ceil(used - PRECISION.SERVING_MIN_EPS);
+      if (needed < to) {
+        const delta = needed - from;
+        const tight = simulateCandidate(state, {
+          ...sim.candidate,
+          id: `capacity_${ingredientId || ingredientName}_${needed}`,
+          to: needed,
+          deltaServings: delta,
+          label: `Increase ${ingredientName} by ${delta} serving${delta === 1 ? '' : 's'} (from ${from} to ${needed})`,
+          mutation: { field: 'maxServings', value: needed }
+        }, baselineSolve, options);
+        if (
+          isCandidateEligible(tight) &&
+          tight.result &&
+          foodAmount(tight.result, ingredientId).servings > Math.max(from, usedNow) + PRECISION.SERVING_MIN_EPS
+        ) {
+          sim = tight;
+        }
+      }
+    }
+    const totals = solve => solve?.combinedTotals || solve?.totals || null;
+    const changes = computeGapChanges(totals(baselineSolve.result), totals(sim.result), state);
+    if (changes.length && !closesMaterialGap(changes)) {
+      return reject('No target gap closes by at least 1% of its target');
+    }
+    rankable.push(sim);
+    return sim;
+  });
+  return { all, rankable };
 }
 
 /**
@@ -284,8 +343,10 @@ export function getRecommendations(state, options = {}) {
 
   const planOnly = options.planOnly ?? true;
   const candidates = generateCandidates(state, { ...options, baselineSolve, planOnly });
-  const simResults = simulateCandidates(state, candidates, baselineSolve, options);
-  const ranked = rankRecommendations(simResults, options);
+  const { all: simResults, rankable } = refineCapacityResults(
+    state, baselineSolve, simulateCandidates(state, candidates, baselineSolve, options), options
+  );
+  const ranked = rankRecommendations(rankable, options);
 
   const groceryLimit = typeof options.groceryLimit === 'number' ? options.groceryLimit : 5;
   const groceryRecs = getGroceryRecommendations(state, { ...options, limit: groceryLimit });
@@ -306,11 +367,11 @@ export async function getRecommendationsAsync(state, options = {}) {
   const planOnly = options.planOnly ?? true;
   const candidates = generateCandidates(state, { ...options, baselineSolve, planOnly });
 
-  const simResults = await simulateCandidatesAsync(
+  const { all: simResults, rankable } = refineCapacityResults(state, baselineSolve, await simulateCandidatesAsync(
     state, candidates, baselineSolve, options.onProgress || null, options
-  );
+  ), options);
 
-  const ranked = rankRecommendations(simResults, options);
+  const ranked = rankRecommendations(rankable, options);
 
   const groceryLimit = typeof options.groceryLimit === 'number' ? options.groceryLimit : 5;
   const groceryRecs = getGroceryRecommendations(state, { ...options, limit: groceryLimit });
