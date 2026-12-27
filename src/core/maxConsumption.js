@@ -15,6 +15,7 @@ import {
   executeMilpSolve,
   solveModel,
   extractResults,
+  computeMinHardServings,
   sortIngredientsCanonically,
   getActualRecord,
   getEatenItemRecord
@@ -328,10 +329,14 @@ function attachTargetVariableToModel(built, ingredient, macroCheck, meta, bounds
       sVar['target_upper_cap'] = 1;
     }
 
-    if (bounds.minServings > 0) {
+    const minHardInfo = computeMinHardServings(ingredient);
+    const effectiveMinS = minHardInfo.enforced
+      ? Math.max(bounds.minServings, minHardInfo.minServings)
+      : bounds.minServings;
+    if (effectiveMinS > 0) {
       const bigM = Number.isFinite(bounds.upperServings)
-        ? Math.max(bounds.upperServings, bounds.minServings)
-        : Math.max(bounds.minServings * 10, 10000);
+        ? Math.max(bounds.upperServings, effectiveMinS)
+        : Math.max(effectiveMinS * 10, 10000);
       model.constraints['target_link_max'] = { max: 0 };
       model.constraints['target_link_min'] = { min: 0 };
       sVar['target_link_max'] = 1;
@@ -341,7 +346,7 @@ function attachTargetVariableToModel(built, ingredient, macroCheck, meta, bounds
       model.variables['z_target'] = {
         ...(maximize ? { maxQObj: 0 } : { cost: 0 }),
         target_link_max: -bigM,
-        target_link_min: -bounds.minServings
+        target_link_min: -effectiveMinS
       };
     }
   }

@@ -38,7 +38,7 @@ import { distributeConsolidatedEaten } from '../core/consumption.js';
 import { normalizeEatenItemRecord } from '../core/consumptionLock.js';
 import { resolveServingSize } from '../core/units.js';
 import { recalculateIntakeHistory } from '../core/history.js';
-import { getEatenItemRecord, recalculateSolverResultMicros } from '../core/solver.js';
+import { getEatenItemRecord, recalculateSolverResultMicros, validateSolutionMinQuantity } from '../core/solver.js';
 
 const LEGACY_CONSUMPTION_KEY = 'macroSolver_' + 'ateSoFar';
 
@@ -73,6 +73,17 @@ export const Persistence = {
 
   /** Returns true if everything was written, false if nothing was changed. */
   save() {
+    if (state.result) {
+      const minCheck = validateSolutionMinQuantity(state.result, { ingredients: state.ingredients });
+      if (!minCheck.ok) {
+        const err = new Error(minCheck.error);
+        err.code = 'MIN_QUANTITY_INVARIANT_VIOLATION';
+        err.violations = minCheck.violations;
+        console.error('Save rejected:', err);
+        this.onSaveError?.(err);
+        return false;
+      }
+    }
     let previous = null;
     try {
       previous = SAVED_KEYS.map((key) => [key, localStorage.getItem(key)]);
@@ -314,43 +325,52 @@ export const Persistence = {
       if (rawResult) {
         const parsedResult = JSON.parse(rawResult);
         if (parsedResult && typeof parsedResult === 'object' && Array.isArray(parsedResult.mealResults) && parsedResult.totals && parsedResult.deviations) {
-          state.result = parsedResult;
-          if (parsedResult.actuals && typeof parsedResult.actuals === 'object') {
-            state.actuals = parsedResult.actuals;
-          }
-          if (parsedResult.eatenItems && typeof parsedResult.eatenItems === 'object' && !Array.isArray(parsedResult.eatenItems)) {
-            const normalizedEatenItems = {};
-            Object.entries(parsedResult.eatenItems).forEach(([k, v]) => {
-              const norm = normalizeEatenItemRecord(v);
-              if (norm) normalizedEatenItems[k] = norm;
-            });
-            state.eatenItems = normalizedEatenItems;
-            state.result.mealResults.forEach((meal, mealIdx) => {
-              if (Array.isArray(meal.items)) {
-                meal.items.forEach(item => {
-                  const mealId = item.mealId || meal.id;
-                  const ingId = item.id || item.foodDefinitionId;
-                  const key = `${mealId}_${ingId}`;
-                  const rawRec = parsedResult.eatenItems[key] || getEatenItemRecord(meal, item, mealIdx, 0, parsedResult.eatenItems);
-                  if (rawRec !== null && rawRec !== undefined) {
-                    const plannedQty = item.plannedQuantity ?? item.quantity ?? 0;
-                    const canonical = normalizeEatenItemRecord(rawRec, {
-                      plannedQuantity: plannedQty,
-                      servingSize: resolveServingSize(item, state.ingredients),
-                      plannedServings: item.servings ?? null,
-                    });
-                    if (!canonical) return;
-                    state.eatenItems[key] = canonical;
-                    item.eatenQuantity = canonical.eatenQuantity;
-                    item.eatenServings = canonical.eatenServings;
-                    item.remainingServings = canonical.remainingServings;
-                    item.lockQuantity = canonical.lockQuantity;
-                    item.isLocked = canonical.isLocked;
-                    item.isCompleted = canonical.isCompleted;
-                  }
-                });
-              }
-            });
+          const minCheck = validateSolutionMinQuantity(parsedResult, { ingredients: state.ingredients });
+          if (!minCheck.ok) {
+            // Reject invalid persisted solution — do not load, round, or silently repair it.
+            state.result = null;
+            state.resultValidationError = minCheck.error;
+            console.error('Rejected invalid persisted meal plan:', minCheck.error);
+          } else {
+            state.resultValidationError = null;
+            state.result = parsedResult;
+            if (parsedResult.actuals && typeof parsedResult.actuals === 'object') {
+              state.actuals = parsedResult.actuals;
+            }
+            if (parsedResult.eatenItems && typeof parsedResult.eatenItems === 'object' && !Array.isArray(parsedResult.eatenItems)) {
+              const normalizedEatenItems = {};
+              Object.entries(parsedResult.eatenItems).forEach(([k, v]) => {
+                const norm = normalizeEatenItemRecord(v);
+                if (norm) normalizedEatenItems[k] = norm;
+              });
+              state.eatenItems = normalizedEatenItems;
+              state.result.mealResults.forEach((meal, mealIdx) => {
+                if (Array.isArray(meal.items)) {
+                  meal.items.forEach(item => {
+                    const mealId = item.mealId || meal.id;
+                    const ingId = item.id || item.foodDefinitionId;
+                    const key = `${mealId}_${ingId}`;
+                    const rawRec = parsedResult.eatenItems[key] || getEatenItemRecord(meal, item, mealIdx, 0, parsedResult.eatenItems);
+                    if (rawRec !== null && rawRec !== undefined) {
+                      const plannedQty = item.plannedQuantity ?? item.quantity ?? 0;
+                      const canonical = normalizeEatenItemRecord(rawRec, {
+                        plannedQuantity: plannedQty,
+                        servingSize: resolveServingSize(item, state.ingredients),
+                        plannedServings: item.servings ?? null,
+                      });
+                      if (!canonical) return;
+                      state.eatenItems[key] = canonical;
+                      item.eatenQuantity = canonical.eatenQuantity;
+                      item.eatenServings = canonical.eatenServings;
+                      item.remainingServings = canonical.remainingServings;
+                      item.lockQuantity = canonical.lockQuantity;
+                      item.isLocked = canonical.isLocked;
+                      item.isCompleted = canonical.isCompleted;
+                    }
+                  });
+                }
+              });
+            }
           }
         }
       }

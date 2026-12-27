@@ -4,7 +4,7 @@ import { hasAnyConsumptionState } from '../core/consumptionLock.js';
 // Transient UI-only draft map for unapplied consolidated consumption inputs (never persisted).
 const consolidatedDraftByFoodId = new Map();
 import { Persistence } from '../io/persistence.js';
-import { Optimization } from '../core/solver.js';
+import { Optimization, recalculateSolverResultMicros, validateSolutionMinQuantity } from '../core/solver.js';
 import { getStatsForNerdsSnapshot } from '../core/solverStats.js';
 import { findMaxIngredientConsumption } from '../core/maxConsumption.js';
 import { bindPressAndHold } from './pressHold.js';
@@ -116,6 +116,282 @@ import { PRECISION } from '../core/precision.js';
 
 
 
+const PA_NUTRIENT_LABELS = Object.freeze({
+  calories: 'Calories',
+  protein: 'Protein',
+  carbs: 'Carbs',
+  fat: 'Fat',
+  fiber: 'Fiber',
+  sodium: 'Sodium',
+  potassium: 'Potassium'
+});
+
+function formatCompactObjInterval(interval) {
+  if (!interval || typeof interval.upper !== 'number' || !Number.isFinite(interval.upper)) {
+    return 'unavailable';
+  }
+  if (!interval.valid || typeof interval.lower !== 'number' || !Number.isFinite(interval.lower)) {
+    return `[unavailable, ${interval.upper.toFixed(6)}]`;
+  }
+  if (interval.exact) {
+    return interval.upper.toFixed(6);
+  }
+  return `[${interval.lower.toFixed(6)}, ${interval.upper.toFixed(6)}]`;
+}
+
+/**
+ * Resolves full-day nutrient totals for a plan result without modifying the solver
+ * or duplicating nutrition calculation logic. If fiber, sodium, or potassium are
+ * missing on the result totals, delegates to recalculateSolverResultMicros().
+ */
+export function resolveCompletePlanTotals(resultObj, fallbackTotals = null, ingredients = [], customFoods = [], meals = []) {
+  const pickBase = (r) => (r && typeof r === 'object' ? (r.combinedTotals || r.totals || null) : null);
+  let effectiveResult = resultObj && typeof resultObj === 'object' ? resultObj : null;
+  let totals = pickBase(effectiveResult) || (fallbackTotals && typeof fallbackTotals === 'object' ? fallbackTotals : null);
+
+  if (effectiveResult && Array.isArray(effectiveResult.mealResults)) {
+    const microsMissing = ['fiber', 'sodium', 'potassium'].some(k => (
+      !totals || !Object.prototype.hasOwnProperty.call(totals, k) || totals[k] === undefined
+    ));
+    if (microsMissing) {
+      const recalc = recalculateSolverResultMicros(effectiveResult, ingredients, customFoods, meals);
+      if (recalc?.result) {
+        effectiveResult = recalc.result;
+        totals = pickBase(effectiveResult) || totals;
+      }
+    }
+  }
+
+  return totals || null;
+}
+
+/**
+ * Formats actual solver status honestly as a compact single-line message.
+ * Never fabricates feasibility or optimality.
+ */
+export function formatPlanAdjustmentSolverStatus(rec) {
+  if (!rec || typeof rec !== 'object') {
+    return { text: 'Solver status unavailable', code: 'UNKNOWN', isUnconfirmed: true };
+  }
+  const cert = rec.certification || rec.solverStatus || null;
+  const isUnresolved = Boolean(rec.isUnresolved || rec.comparisonStatus === 'unresolved' || rec.rankingCertainty === 'unresolved');
+
+  if (rec.isProvenOptimal === true || cert === 'PROVEN_OPTIMAL') {
+    return isUnresolved
+      ? { text: 'Proven optimal · comparison unresolved', code: cert || 'PROVEN_OPTIMAL', isUnconfirmed: true }
+      : { text: 'Proven optimal', code: cert || 'PROVEN_OPTIMAL', isUnconfirmed: false };
+  }
+  if (cert === 'OPTIMAL_WITHIN_TOLERANCE') {
+    return isUnresolved
+      ? { text: 'Optimal within tolerance · unresolved', code: cert, isUnconfirmed: true }
+      : { text: 'Optimal within tolerance', code: cert, isUnconfirmed: false };
+  }
+  if (cert === 'FEASIBLE_TIMEOUT') {
+    return isUnresolved
+      ? { text: 'Feasible (time limit) · unresolved', code: cert, isUnconfirmed: true }
+      : { text: 'Feasible (time limit reached)', code: cert, isUnconfirmed: false };
+  }
+  if (cert === 'FEASIBLE_UNPROVEN' || cert === 'FEASIBLE_SUBOPTIMAL') {
+    return isUnresolved
+      ? { text: 'Feasible (unproven) · unresolved', code: cert, isUnconfirmed: true }
+      : { text: 'Feasible (optimality unproven)', code: cert, isUnconfirmed: false };
+  }
+  if (cert === 'INFEASIBLE' || cert === 'NO_FEASIBLE_SOLUTION') {
+    return { text: 'No feasible solution', code: cert, isUnconfirmed: true };
+  }
+  if (cert === 'TIMEOUT_NO_INCUMBENT') {
+    return { text: 'Timed out (no incumbent)', code: cert, isUnconfirmed: true };
+  }
+  if (isUnresolved) {
+    return { text: 'Comparison unresolved', code: cert || 'UNRESOLVED', isUnconfirmed: true };
+  }
+  if (cert) {
+    return { text: String(cert).replace(/_/g, ' ').toLowerCase().replace(/^\w/, c => c.toUpperCase()), code: cert, isUnconfirmed: true };
+  }
+  return { text: 'Solver status unavailable', code: 'UNKNOWN', isUnconfirmed: true };
+}
+
+/**
+ * Builds the 7-row full-day nutritional comparison dataset (Now / After / Change / Target)
+ * for a Plan Adjustment card.
+ * Missing values stay strictly '—' (never '0'). Incomplete totals are flagged with '≥'.
+ */
+export function buildPlanAdjustmentNutritionRows(nowTotals, afterTotals, targets = {}, targetModes = {}) {
+  const safeNum = (totals, key) => {
+    if (!totals || typeof totals !== 'object') return null;
+    const val = totals[key];
+    return (typeof val === 'number' && Number.isFinite(val)) ? val : null;
+  };
+  const isIncomplete = (totals, key) => Boolean(totals && typeof totals === 'object' && totals[`${key}Unknown`] === true);
+
+  return ALL_NUTRIENTS.map(key => {
+    const meta = NUTRIENT_META[key] || { key, label: key, unit: '', decimals: 1 };
+    const label = PA_NUTRIENT_LABELS[key] || meta.label;
+    const decimals = meta.decimals ?? 1;
+    const unit = meta.unit || '';
+
+    const nowVal = safeNum(nowTotals, key);
+    const afterVal = safeNum(afterTotals, key);
+    const nowInc = nowVal !== null && isIncomplete(nowTotals, key);
+    const afterInc = afterVal !== null && isIncomplete(afterTotals, key);
+
+    const fmtValNum = (val, inc) => {
+      if (val === null) return '—';
+      const numStr = decimals === 0 ? String(Math.round(val)) : formatCleanNutrient(val, { decimals });
+      return inc ? `≥${numStr}` : numStr;
+    };
+    const fmtValWithUnit = (val, inc) => {
+      if (val === null) return '—';
+      return `${fmtValNum(val, inc)} ${unit}`;
+    };
+
+    const changeVal = (nowVal !== null && afterVal !== null) ? (afterVal - nowVal) : null;
+    const changeInc = changeVal !== null && (nowInc || afterInc);
+    const fmtDelta = (val, inc, withUnit) => {
+      if (val === null) return '—';
+      const factor = decimals === 0 ? 1 : Math.pow(10, decimals);
+      const rounded = Math.round(val * factor) / factor;
+      const zeroTol = decimals === 0 ? 0.5 : 0.05;
+      if (Math.abs(rounded) < zeroTol) {
+        return `${inc ? '~' : ''}0${withUnit ? ` ${unit}` : ''}`;
+      }
+      const sign = rounded > 0 ? '+' : '-';
+      const magStr = decimals === 0
+        ? String(Math.round(Math.abs(rounded)))
+        : formatCleanNutrient(Math.abs(rounded), { decimals });
+      return `${inc ? '~' : ''}${sign}${magStr}${withUnit ? ` ${unit}` : ''}`;
+    };
+
+    const cfg = normalizeTargetConfig(key, targets?.[key], targetModes);
+    let targetText = '—';
+    let targetNumText = '—';
+    let deviationTag = null;
+
+    if (cfg.configured && cfg.valid) {
+      const evalObj = {
+        nutrient: key,
+        configured: true,
+        mode: cfg.mode,
+        target: cfg.value,
+        targetRange: cfg.mode === TARGET_MODES.RANGE ? { min: cfg.min, max: cfg.max } : null
+      };
+      targetText = formatNutrientTarget(evalObj, { includeUnit: true });
+      targetNumText = formatNutrientTarget(evalObj, { includeUnit: false });
+
+      const tol = decimals === 0 ? 0.5 : 0.05;
+      if (afterVal !== null) {
+        if (cfg.mode === TARGET_MODES.MAX && cfg.value !== null && afterVal > cfg.value + tol) {
+          // Even a partial lower bound that already exceeds the max is definitively over.
+          deviationTag = 'over';
+        } else if (cfg.mode === TARGET_MODES.MIN && !afterInc && cfg.value !== null && afterVal < cfg.value - tol) {
+          deviationTag = 'short';
+        } else if (cfg.mode === TARGET_MODES.RANGE) {
+          if (cfg.max !== null && afterVal > cfg.max + tol) {
+            deviationTag = 'over';
+          } else if (!afterInc && cfg.min !== null && afterVal < cfg.min - tol) {
+            deviationTag = 'short';
+          }
+        }
+      }
+    }
+
+    return {
+      key,
+      label,
+      unit,
+      nowVal,
+      afterVal,
+      changeVal,
+      nowIncomplete: nowInc,
+      afterIncomplete: afterInc,
+      changeIncomplete: changeInc,
+      nowNum: fmtValNum(nowVal, nowInc),
+      afterNum: fmtValNum(afterVal, afterInc),
+      changeNum: fmtDelta(changeVal, changeInc, false),
+      nowText: fmtValWithUnit(nowVal, nowInc),
+      afterText: fmtValWithUnit(afterVal, afterInc),
+      changeText: fmtDelta(changeVal, changeInc, true),
+      targetText,
+      targetNumText,
+      deviationTag
+    };
+  });
+}
+
+/**
+ * Computes all other foods whose quantities/servings change between the baseline
+ * plan and the complete recommended plan (for progressive disclosure in Details).
+ */
+export function computePlanFoodChanges(baselineResult, afterResult, { excludeIngredientId = null } = {}) {
+  if (!baselineResult?.mealResults || !afterResult?.mealResults) {
+    return null;
+  }
+
+  const collect = (res) => {
+    const map = new Map();
+    for (const meal of res.mealResults) {
+      for (const item of (meal.items || [])) {
+        const id = item.foodDefinitionId || item.id;
+        if (!id) continue;
+        const prev = map.get(id) || {
+          id,
+          name: item.name || id,
+          quantity: 0,
+          servings: 0,
+          unit: item.unit || 'g',
+          quantityMode: item.quantityMode || 'continuous',
+          servingSize: item.servingSize || 100
+        };
+        prev.quantity += Number(item.quantity) || 0;
+        prev.servings += Number(item.servings) || 0;
+        map.set(id, prev);
+      }
+    }
+    return map;
+  };
+
+  const beforeMap = collect(baselineResult);
+  const afterMap = collect(afterResult);
+  const allIds = new Set([...beforeMap.keys(), ...afterMap.keys()]);
+  const changes = [];
+
+  for (const id of allIds) {
+    if (excludeIngredientId && id === excludeIngredientId) continue;
+    const b = beforeMap.get(id);
+    const a = afterMap.get(id);
+    const fromServ = b ? b.servings : 0;
+    const toServ = a ? a.servings : 0;
+    const fromQty = b ? b.quantity : 0;
+    const toQty = a ? a.quantity : 0;
+    const mode = a?.quantityMode || b?.quantityMode || 'continuous';
+    const unit = a?.unit || b?.unit || 'g';
+    const name = a?.name || b?.name || id;
+    const servDiff = Math.abs(toServ - fromServ);
+    const qtyDiff = Math.abs(toQty - fromQty);
+
+    if (servDiff < 1e-3 && qtyDiff < 0.1) continue;
+
+    let changeType = 'changed';
+    if (!b && a) changeType = 'added';
+    else if (b && !a) changeType = 'removed';
+
+    changes.push({
+      id,
+      name,
+      fromQty,
+      toQty,
+      fromServings: fromServ,
+      toServings: toServ,
+      unit,
+      quantityMode: mode,
+      changeType
+    });
+  }
+
+  changes.sort((x, y) => x.name.localeCompare(y.name));
+  return changes;
+}
+
 const EPSILON = 0.001;
 let activeNutritionWindowDays = 7;
 let activeCalendarWeekOffset = 0; // 0 = current week (Mon-Sun), -1 = previous completed week
@@ -205,6 +481,149 @@ export function formatGroceryCardSolverMeta(item) {
     return { badgeLabel: 'PROVEN', marginalPillText: defaultPill, uncertaintyNote: note, isUnconfirmed: false };
   }
   return { badgeLabel: null, marginalPillText: defaultPill, uncertaintyNote: note, isUnconfirmed: false };
+}
+
+/**
+ * Computes relative fit scores for a complete grocery candidate set:
+ *   R_i = 100 * (S_i / S_max)
+ *
+ * Call on the full eligible list BEFORE any display limit or truncation.
+ * Does not mutate input objects or alter recommendation ordering.
+ *
+ * Edge cases:
+ * - Missing, non-number, NaN, or non-finite scores yield relativeFit: null.
+ * - Non-positive S_max (0, negative, or no finite positive scores) yields relativeFit: null for all items.
+ * - Individual negative scores when S_max > 0 yield relativeFit: null (outside the non-negative ratio scale).
+ * - Individual score of 0 when S_max > 0 yields relativeFit: 0.
+ *
+ * @param {Array<object>} items
+ * @returns {Array<{ item: object, rawScore: number|null, maxScore: number|null, relativeFit: number|null }>}
+ */
+export function normalizeGroceryRelativeScores(items) {
+  if (!Array.isArray(items) || items.length === 0) {
+    return [];
+  }
+  let maxScore = -Infinity;
+  for (const item of items) {
+    const raw = item?.score;
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw > maxScore) {
+      maxScore = raw;
+    }
+  }
+  const hasValidMax = Number.isFinite(maxScore) && maxScore > 0;
+  return items.map(item => {
+    const raw = item?.score;
+    const isValid = typeof raw === 'number' && Number.isFinite(raw);
+    if (!hasValidMax || !isValid || raw < 0) {
+      return {
+        item,
+        rawScore: isValid ? raw : null,
+        maxScore: hasValidMax ? maxScore : null,
+        relativeFit: null
+      };
+    }
+    const relativeFit = raw === maxScore ? 100 : (100 * (raw / maxScore));
+    return {
+      item,
+      rawScore: raw,
+      maxScore,
+      relativeFit
+    };
+  });
+}
+
+/**
+ * Formats a relative fit score for display without a "/100" suffix.
+ * Shows "100" only for the maximum candidate; keeps one decimal if a smaller
+ * score would otherwise round up to 100.
+ *
+ * @param {number|null|undefined} relativeFit
+ * @returns {string}
+ */
+export function formatRelativeFit(relativeFit) {
+  if (typeof relativeFit !== 'number' || !Number.isFinite(relativeFit)) {
+    return '—';
+  }
+  if (Math.abs(relativeFit - 100) < 1e-9) {
+    return '100';
+  }
+  const rounded = Math.round(relativeFit);
+  if (rounded === 100 && relativeFit < 100) {
+    return relativeFit >= 99.95 ? '99.9' : relativeFit.toFixed(1);
+  }
+  return String(rounded);
+}
+
+/**
+ * Returns one concise, honest explanation for a grocery card.
+ * Gates affirmative improvement claims strictly on proven/separated solver outcomes;
+ * missing certification metadata never produces fabricated certainty.
+ *
+ * @param {object} item
+ * @returns {string}
+ */
+export function formatGroceryPrimaryReason(item) {
+  if (!item || typeof item !== 'object') return '';
+  const source = item.metrics?.marginalSource || null;
+  const status = item.marginalStatus || null;
+  const cmpStatus = item.comparisonStatus || null;
+  const cert = item.certification || null;
+  const reasons = Array.isArray(item.reasons) ? item.reasons.filter(r => typeof r === 'string' && r.trim() !== '') : [];
+
+  if (status === 'unusable') return 'No usable solver result; impact unconfirmed';
+  if (status === 'infeasible') return 'Infeasible in solver check';
+  if (status === 'unresolved') return 'Solver comparison unresolved; impact unconfirmed';
+  if (status === 'worsens') return 'Did not improve meal-plan objective';
+  if (status === 'neutral') return 'No meaningful objective gain in solver check';
+
+  if (source === 'solver') {
+    if (status === 'improves') {
+      if (cmpStatus === 'proven' || cert === 'PROVEN_OPTIMAL') {
+        return 'Expands meal-plan options';
+      }
+      if (cmpStatus === 'separated' && cert && cert !== 'PROVEN_OPTIMAL') {
+        return 'Likely improves plan (non-optimal bound)';
+      }
+      return 'Possible improvement (certification unavailable)';
+    }
+    return reasons[0] || '';
+  }
+
+  // Heuristic / legacy items: prefer a concise, ordinary-language nutritional reason
+  if (reasons.some(r => /strongly complements/i.test(r))) {
+    return 'Fills gaps in your current macros';
+  }
+  if (reasons.some(r => /distinct, non-redundant/i.test(r))) {
+    return 'Adds variety to your macro mix';
+  }
+  if (reasons.some(r => /overlaps heavily/i.test(r))) {
+    return 'Similar macros to foods you already have';
+  }
+  if (reasons.some(r => /useful planning capacity/i.test(r))) {
+    return 'Supports current macro targets';
+  }
+  return reasons[0] || '';
+}
+
+/**
+ * Returns a concise stock label for pantry items that need restocking.
+ * Returns null for normal/candidate/unknown availability to avoid redundant clutter.
+ *
+ * @param {object} item
+ * @returns {string|null}
+ */
+export function formatGroceryAvailabilityLabel(item) {
+  if (!item || typeof item !== 'object') return null;
+  switch (item.availability) {
+    case 'out':
+      return 'Out of stock';
+    case 'limited':
+      return 'Limited stock';
+    case 'low':
+      return 'Low stock';
+    default:
+      return null;
+  }
 }
 
 export function esc(str) {
@@ -2361,6 +2780,19 @@ export const UI = {
 
     const section = document.getElementById('results-section');
     if (!section) return;
+
+    // Final invariant gate: never display a meal plan containing sub-2 g or active 0 g solver items.
+    const minCheck = validateSolutionMinQuantity(r, { ingredients: state.ingredients });
+    if (!minCheck.ok) {
+      const cardsEl = document.getElementById('meal-result-cards');
+      if (cardsEl) {
+        cardsEl.innerHTML = `<div class="plan-adjustment-warning" role="alert"><div class="plan-adjustment-title">SOLUTION VALIDATION FAILED</div><div class="plan-adjustment-body">${esc(minCheck.error)}</div></div>`;
+      }
+      const consEl = document.getElementById('consumption-container');
+      if (consEl) consEl.innerHTML = '';
+      section.classList.remove('hidden');
+      return;
+    }
 
     UI.initActualModal();
 
@@ -5185,8 +5617,10 @@ export const UI = {
 
       logLines.push(`\n[3] GROCERY STOCKING RECOMMENDATIONS (Future Flexibility & Store Shopping):`);
       if (outcome.groceryRecommendations && outcome.groceryRecommendations.length > 0) {
-        outcome.groceryRecommendations.forEach((g, i) => {
-          logLines.push(`    #${i + 1} [${g.roleLabel || g.role}] ${g.ingredientName} (Score: ${g.score}/100, ${g.urgencyLabel})`);
+        const logNormalized = normalizeGroceryRelativeScores(outcome.groceryRecommendations);
+        logNormalized.forEach(({ item: g, relativeFit }, i) => {
+          const fitText = formatRelativeFit(relativeFit);
+          logLines.push(`    #${i + 1} [${g.roleLabel || g.role}] ${g.ingredientName} (Relative fit: ${fitText}, Raw: ${g.score ?? '-'}, ${g.urgencyLabel})`);
           logLines.push(`        Metrics: Marginal=${g.metrics?.marginalValue ?? '-'} (${g.metrics?.marginalSource || 'heur'}${g.marginalStatus ? `, status=${g.marginalStatus}` : ''}) | Complement=${g.metrics?.complementarity ?? '-'} | Redundancy=${g.metrics?.macroRedundancy ?? g.metrics?.redundancy ?? '-'}`);
           if (g.uncertaintyNote) {
             logLines.push(`        Uncertainty: ${g.uncertaintyNote}`);
@@ -5313,199 +5747,337 @@ export const UI = {
       `;
     }
 
-    // ── 1. Grocery Recommendations HTML (Monochrome & No Emojis) ──
+    // ── 1. Grocery Recommendations HTML (Compact, Monochrome, Relative Fit) ──
     let groceryHtml = '';
     if (groceryRecs.length > 0) {
-      const groceryCardsHtml = groceryRecs.map((g, idx) => {
-        const roleClass = `role-${(g.role || 'balanced_staple').toLowerCase()}`;
-        const isUrgent = g.availability !== 'normal';
-        const urgencyClass = isUrgent ? '' : 'avail-in_stock';
-        const canRestock = isUrgent;
+      // Normalize against the complete eligible list before any display limit/truncation
+      const normalizedGrocery = normalizeGroceryRelativeScores(groceryRecs);
 
-        const reasonsListHtml = (g.reasons || []).map(r => `
-          <li class="grocery-reason-item">
-            <span class="grocery-reason-bullet">•</span>
-            <span>${esc(r)}</span>
-          </li>
-        `).join('');
+      const groceryCardsHtml = normalizedGrocery.map(({ item: g, rawScore, relativeFit }, idx) => {
+        const avail = g.availability || null;
+        const isPool = g.isPoolItem === true || avail === 'candidate';
+        const needsRestock = avail === 'out' || avail === 'limited' || avail === 'low';
+        const isInStock = avail === 'normal';
+
+        const fitLabel = formatRelativeFit(relativeFit);
+        const fitTitle = relativeFit !== null && rawScore !== null
+          ? `Relative fit to top option (${rawScore} raw utility)`
+          : 'Relative fit unavailable';
+
+        const primaryReason = formatGroceryPrimaryReason(g);
+        const stockLabel = formatGroceryAvailabilityLabel(g);
+        const roleText = g.roleLabel || g.role || '';
 
         const solverMeta = formatGroceryCardSolverMeta(g);
-        const solverBadgeHtml = solverMeta.badgeLabel
-          ? `<span class="recommend-type-badge"${solverMeta.uncertaintyNote ? ` title="${escAttr(solverMeta.uncertaintyNote)}"` : ''}>${esc(solverMeta.badgeLabel)}</span>`
+        const isSeparated = Boolean(
+          g.marginalStatus === 'improves' &&
+          g.comparisonStatus === 'separated' &&
+          g.certification &&
+          g.certification !== 'PROVEN_OPTIMAL'
+        );
+        const certClass = solverMeta.isUnconfirmed
+          ? 'cert-unconfirmed'
+          : (isSeparated ? 'cert-separated' : 'cert-proven');
+        const solverIndicatorHtml = solverMeta.badgeLabel
+          ? `<span class="grocery-cert-indicator ${certClass}"${solverMeta.uncertaintyNote ? ` title="${escAttr(solverMeta.uncertaintyNote)}"` : ''}>${esc(solverMeta.badgeLabel)}</span>`
           : '';
-        const groceryUncertaintyHtml = solverMeta.uncertaintyNote
-          ? `<div class="recommend-summary-hint" style="margin-bottom:0.45rem;">${esc(solverMeta.uncertaintyNote)}</div>`
+
+        const servingLabel = resolveFoodQuantityMode(g, state.ingredients) === QUANTITY_MODES.DISCRETE
+          ? '1 serving'
+          : `${g.servingSize || 100} ${esc(g.unit || 'g')}`;
+
+        const metaParts = [];
+        if (roleText) metaParts.push(`<span class="grocery-meta-text">${esc(roleText)}</span>`);
+        if (stockLabel) metaParts.push(`<span class="grocery-meta-text">${esc(stockLabel)}</span>`);
+        const metaLineHtml = metaParts.join('<span class="grocery-meta-sep" aria-hidden="true">·</span>');
+
+        const rawReasons = Array.isArray(g.reasons) ? g.reasons.filter(r => typeof r === 'string' && r.trim() !== '') : [];
+        const detailsReasonsHtml = rawReasons.length > 0
+          ? `<ul class="grocery-details-reasons">${rawReasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>`
           : '';
+
+        const detailMetrics = [esc(solverMeta.marginalPillText)];
+        if (typeof g.metrics?.complementarity === 'number' && Number.isFinite(g.metrics.complementarity)) {
+          detailMetrics.push(`Complement: ${g.metrics.complementarity.toFixed(2)}`);
+        }
+        const redundancyVal = g.metrics?.macroRedundancy ?? g.metrics?.redundancy;
+        if (typeof redundancyVal === 'number' && Number.isFinite(redundancyVal)) {
+          detailMetrics.push(`Redundancy: ${redundancyVal.toFixed(2)}`);
+        }
+        if (rawScore !== null) {
+          detailMetrics.push(`Raw: ${rawScore}`);
+        }
+
+        const uncertaintyDetailHtml = solverMeta.uncertaintyNote
+          ? `<div class="grocery-details-note">${esc(solverMeta.uncertaintyNote)}</div>`
+          : '';
+
+        let actionHtml = '';
+        if (needsRestock) {
+          actionHtml = `<button type="button" class="btn btn-sm btn-apply-grocery" data-ing-id="${escAttr(g.ingredientId || '')}" data-ing-name="${escAttr(g.ingredientName)}">Restock</button>`;
+        } else if (isPool) {
+          actionHtml = `<button type="button" class="btn btn-sm btn-apply-grocery" data-ing-id="${escAttr(g.ingredientId || '')}" data-ing-name="${escAttr(g.ingredientName)}">Add</button>`;
+        } else if (isInStock) {
+          actionHtml = `<span class="grocery-stock-state">In stock</span>`;
+        }
 
         return `
-          <div class="recommend-card grocery-card" data-ing-id="${escAttr(g.ingredientId || g.ingredientName)}">
-            <div class="recommend-card-header">
-              <div class="recommend-badges-wrap">
-                <span class="recommend-rank-badge">#${idx + 1}</span>
-                <span class="recommend-role-badge ${roleClass}">${esc(g.roleLabel || g.role)}</span>
-                <span class="recommend-urgency-badge ${urgencyClass}">${esc(g.urgencyLabel || g.availability)}</span>
-                ${solverBadgeHtml}
+          <article class="recommend-card grocery-card" data-ing-id="${escAttr(g.ingredientId || g.ingredientName)}">
+            <div class="grocery-card-top">
+              <div class="grocery-card-identity">
+                <div class="grocery-title-row">
+                  <span class="grocery-rank">#${idx + 1}</span>
+                  <h3 class="grocery-card-title">${esc(g.ingredientName)}</h3>
+                </div>
+                <div class="grocery-nutrition-line">
+                  ${Math.round(g.calories || 0)} kcal · P ${(g.protein || 0).toFixed(1)}g · C ${(g.carbs || 0).toFixed(1)}g · F ${(g.fat || 0).toFixed(1)}g · ${servingLabel}
+                </div>
               </div>
-              <span class="recommend-score-pill" title="Grocery Utility Score">${g.score} / 100</span>
-            </div>
-
-            <div class="recommend-card-title">${esc(g.ingredientName)}</div>
-
-            <div class="recommend-transition-row">
-              <span>Per serving:</span>
-              <span class="recommend-to-val">${Math.round(g.calories || 0)} kcal · P ${(g.protein || 0).toFixed(1)}g · C ${(g.carbs || 0).toFixed(1)}g · F ${(g.fat || 0).toFixed(1)}g (${resolveFoodQuantityMode(g, state.ingredients) === QUANTITY_MODES.DISCRETE ? '1 serving' : `${g.servingSize || 100} ${esc(g.unit || 'g')}`})</span>
-            </div>
-
-            ${groceryUncertaintyHtml}
-            <ul class="grocery-reasons-list">
-              ${reasonsListHtml}
-            </ul>
-
-            <div class="recommend-card-footer">
-              <div class="recommend-hint-pills">
-                <span class="recommend-hint-pill">${esc(solverMeta.marginalPillText)}</span>
-                <span class="recommend-hint-pill">Complement: ${(g.metrics?.complementarity ?? 0).toFixed(2)}</span>
-                <span class="recommend-hint-pill">Redundancy: ${(g.metrics?.macroRedundancy ?? g.metrics?.redundancy ?? 0).toFixed(2)}</span>
+              <div class="grocery-fit-block" title="${escAttr(fitTitle)}">
+                <span class="grocery-fit-value">${esc(fitLabel)}</span>
+                <span class="grocery-fit-label">Relative fit</span>
               </div>
-              ${canRestock ? `
-                <button type="button" class="btn btn-sm btn-apply-grocery" data-ing-id="${escAttr(g.ingredientId || '')}" data-ing-name="${escAttr(g.ingredientName)}">
-                  RESTOCK
-                </button>
-              ` : `
-                <span class="recommend-metric-val neutral" style="font-size:0.75rem;">IN STOCK</span>
-              `}
             </div>
-          </div>
+
+            <div class="grocery-action-row">
+              <p class="grocery-primary-reason">${esc(primaryReason)}</p>
+              ${actionHtml}
+            </div>
+
+            <details class="grocery-details">
+              <summary class="grocery-details-summary">
+                <span class="grocery-details-meta">
+                  ${solverIndicatorHtml}
+                  ${metaLineHtml}
+                </span>
+                <span class="grocery-details-toggle">Details</span>
+              </summary>
+              <div class="grocery-details-body">
+                ${uncertaintyDetailHtml}
+                ${detailsReasonsHtml}
+                <div class="grocery-details-metrics">${detailMetrics.join(' <span class="grocery-meta-sep" aria-hidden="true">·</span> ')}</div>
+              </div>
+            </details>
+          </article>
         `;
       }).join('');
 
       groceryHtml = `
         <div class="recommend-section-block">
           <div class="recommend-section-heading-wrap">
-            <div class="recommend-section-heading">GROCERY RECOMMENDATIONS</div>
-            <div class="recommend-section-desc">High-utility pantry staples to stock up on for future meal plan flexibility and minimal solver error.</div>
+            <div class="recommend-section-heading">Grocery Recommendations</div>
+            <div class="recommend-section-desc">Scores show relative fit to the top option in this list (100).</div>
           </div>
-          <div class="recommendation-cards-container">
+          <div class="recommendation-cards-container grocery-cards-list">
             ${groceryCardsHtml}
           </div>
         </div>
       `;
     }
 
-    // ── 2. Plan Adjustments HTML (Explicit Serving Deltas & Monochrome) ──
+    // ── 2. Plan Adjustments HTML (Compact, Responsive ≤440px, Monochrome) ──
     let planHtml = '';
     if (planRecs.length > 0) {
+      const baselineResultRef = (!isStale && state.result?.mealResults)
+        ? state.result
+        : (cache.baselineResult?.mealResults ? cache.baselineResult : null);
+      const rawNowTotals = cache.baselineSummary?.totals || baselineResultRef?.combinedTotals || baselineResultRef?.totals || null;
+      const nowTotals = resolveCompletePlanTotals(
+        baselineResultRef,
+        rawNowTotals,
+        state.ingredients,
+        state.customFoods,
+        state.meals
+      );
+      const simByCandId = new Map();
+      if (Array.isArray(cache.rawSimulations)) {
+        for (const sim of cache.rawSimulations) {
+          if (sim?.candidate?.id) {
+            simByCandId.set(sim.candidate.id, sim);
+          }
+        }
+      }
+
       const planCardsHtml = planRecs.map((rec, idx) => {
-        const typeClass = `type-${rec.type.toLowerCase()}`;
-        const typeLabel = rec.type.replace(/_/g, ' ').toUpperCase();
-        const visualScorePct = Math.round((rec.normalizedScore ?? 0) * 100);
-
-        const formatDelta = (val, suffix = '') => {
-          if (typeof val !== 'number' || Math.abs(val) < 0.05) return `<span class="recommend-metric-val neutral">0${suffix}</span>`;
-          const sign = val > 0 ? '+' : '';
-          return `<span class="recommend-metric-val">${sign}${val.toFixed(1)}${suffix}</span>`;
-        };
-
-        // Explicit delta servings calculation: Δs = s_recommended - s_current
+        const typeLabel = String(rec.type || 'ADJUSTMENT').replace(/_/g, ' ').toUpperCase();
         const fromNum = typeof rec.from === 'number' ? rec.from : null;
         const toNum = typeof rec.to === 'number' ? rec.to : null;
-        let deltaServings = typeof rec.deltaServings === 'number'
+        const deltaServings = typeof rec.deltaServings === 'number'
           ? rec.deltaServings
           : (toNum !== null && fromNum !== null ? toNum - fromNum : null);
 
-        let actionTitle = esc(rec.label);
+        let actionTitle = rec.label || typeLabel;
         let transitionText = '';
-
-        if (rec.type === 'INCREASE_CAPACITY') {
-          const deltaAbs = deltaServings !== null ? Math.abs(deltaServings) : (toNum - fromNum);
-          actionTitle = `Increase ${rec.ingredientName} by ${deltaAbs} serving${deltaAbs === 1 ? '' : 's'}`;
-          transitionText = `Current: ${fromNum} serv → Recommended: ${toNum} serv (+${deltaAbs} serv)`;
-        } else if (rec.type === 'REDUCE_CAPACITY') {
-          const deltaAbs = deltaServings !== null ? Math.abs(deltaServings) : (fromNum - toNum);
-          actionTitle = `Decrease ${rec.ingredientName} by ${deltaAbs} serving${deltaAbs === 1 ? '' : 's'}`;
-          transitionText = `Current: ${fromNum} serv → Recommended: ${toNum} serv (-${deltaAbs} serv)`;
-        } else {
-          transitionText = `Current: ${rec.from} → Recommended: ${rec.to}`;
+        if (rec.type === 'INCREASE_CAPACITY' && fromNum !== null && toNum !== null) {
+          const deltaAbs = deltaServings !== null ? Math.abs(deltaServings) : Math.abs(toNum - fromNum);
+          actionTitle = `Add ${deltaAbs} serving${deltaAbs === 1 ? '' : 's'} of ${rec.ingredientName}`;
+          transitionText = `${fromNum} → ${toNum} servings`;
+        } else if (rec.type === 'REDUCE_CAPACITY' && fromNum !== null && toNum !== null) {
+          const deltaAbs = deltaServings !== null ? Math.abs(deltaServings) : Math.abs(fromNum - toNum);
+          actionTitle = `Remove ${deltaAbs} serving${deltaAbs === 1 ? '' : 's'} of ${rec.ingredientName}`;
+          transitionText = `${fromNum} → ${toNum} servings`;
+        } else if (rec.from !== undefined && rec.to !== undefined && rec.from !== null && rec.to !== null) {
+          transitionText = `${rec.from} → ${rec.to}`;
         }
 
+        const sim = simByCandId.get(rec.id) || null;
+        const afterResult = rec.result || sim?.result || null;
+        const afterTotals = resolveCompletePlanTotals(
+          afterResult,
+          rec.afterTotals || null,
+          state.ingredients,
+          state.customFoods,
+          state.meals
+        );
+
+        const nutRows = buildPlanAdjustmentNutritionRows(nowTotals, afterTotals, state.targets, state.targetModes);
+        const hasAnyIncomplete = nutRows.some(r => r.nowIncomplete || r.afterIncomplete || r.changeIncomplete);
+
+        const rowsHtml = nutRows.map(row => {
+          const devTagHtml = row.deviationTag
+            ? `<span class="pa-dev-tag">${esc(row.deviationTag)}</span>`
+            : '';
+          const incTitle = (row.nowIncomplete || row.afterIncomplete)
+            ? ` title="${escAttr(`Incomplete: some foods lack ${row.label.toLowerCase()} data`)}"`
+            : '';
+          const fmtCellHtml = (numStr, unit) => numStr === '—'
+            ? '—'
+            : `${esc(numStr)}<span class="pa-u"> ${esc(unit)}</span>`;
+          return `
+            <tr class="pa-row"${incTitle}>
+              <th scope="row" class="pa-col-nut">
+                <span class="pa-nut-name">${esc(row.label)}</span>
+                <span class="pa-nut-unit">${esc(row.unit)}</span>
+                ${devTagHtml}
+              </th>
+              <td class="pa-col-num">${fmtCellHtml(row.nowNum, row.unit)}</td>
+              <td class="pa-col-num">${fmtCellHtml(row.afterNum, row.unit)}</td>
+              <td class="pa-col-num">${fmtCellHtml(row.changeNum, row.unit)}</td>
+              <td class="pa-col-target">${esc(row.targetText)}</td>
+            </tr>
+          `;
+        }).join('');
+
+        const incompleteNoteHtml = hasAnyIncomplete
+          ? `<div class="pa-incomplete-note">≥ Incomplete total: some foods lack data for this nutrient.</div>`
+          : '';
+
+        const statusInfo = formatPlanAdjustmentSolverStatus(rec);
+        const statusText = isStale ? `Outdated · ${statusInfo.text}` : statusInfo.text;
+
+        // Progressive disclosure Details: solver codes, chips, ΔJ, objective interval, other changed foods
         const isUnresolved = Boolean(rec.isUnresolved || rec.rankingCertainty === 'unresolved');
-        const isNonOptimal = rec.isProvenOptimal === false || rec.certification === 'FEASIBLE_TIMEOUT' || rec.certification === 'FEASIBLE_UNPROVEN';
-        const rankLabel = isUnresolved ? `~#${idx + 1}` : `#${idx + 1}`;
-        const certBadgeHtml = isUnresolved
-          ? `<span class="recommend-type-badge" title="${escAttr(rec.uncertaintyNote || 'Comparison unresolved due to non-optimal solver outcome or missing bounds')}">UNRESOLVED</span>`
-          : (isNonOptimal
-            ? `<span class="recommend-type-badge" title="${escAttr(rec.uncertaintyNote || `Feasible incumbent (${rec.certification || 'NON_OPTIMAL'})`)}">${esc((rec.certification || 'NON_OPTIMAL').replace(/_/g, ' '))}</span>`
-            : '');
-        const scorePillHtml = isUnresolved || typeof rec.objectiveImprovement !== 'number'
-          ? `<span class="recommend-score-pill" title="${escAttr(rec.uncertaintyNote || 'Objective improvement unconfirmed; optimality not proven')}">ΔJ unconfirmed</span>`
-          : `<span class="recommend-score-pill" title="Raw objective improvement: +${rec.objectiveImprovement.toFixed(6)} ΔJ (${visualScorePct}% visual impact score)${isNonOptimal ? ' [non-optimal interval]' : ''}">${formatDeltaJ(rec.objectiveImprovement, visualScorePct)}</span>`;
-        const uncertaintyHtml = (isUnresolved || (isNonOptimal && rec.uncertaintyNote))
-          ? `<div class="recommend-summary-hint" style="margin-top:0.35rem;">${esc(rec.uncertaintyNote || `Non-optimal incumbent (${rec.certification || 'UNKNOWN'}); exact optimum not proven.`)}</div>`
+        const visualScorePct = Math.round((rec.normalizedScore ?? 0) * 100);
+        const deltaJText = (isUnresolved || typeof rec.objectiveImprovement !== 'number')
+          ? 'unconfirmed'
+          : `${formatDeltaJ(rec.objectiveImprovement, visualScorePct)} (${rec.objectiveImprovement >= 0 ? '+' : ''}${rec.objectiveImprovement.toFixed(6)})`;
+        const intervalText = formatCompactObjInterval(rec.objectiveInterval);
+
+        const diagChips = [
+          `<span class="pa-chip">${esc(isUnresolved ? `~#${idx + 1}` : `#${idx + 1}`)}</span>`,
+          `<span class="pa-chip">${esc(typeLabel)}</span>`,
+          `<span class="pa-chip">${esc(statusInfo.code)}</span>`
+        ];
+        if (rec.comparisonStatus) {
+          diagChips.push(`<span class="pa-chip">${esc(String(rec.comparisonStatus).replace(/_/g, ' '))}</span>`);
+        }
+        if (typeof rec.remainingOpenNodes === 'number' && Number.isFinite(rec.remainingOpenNodes)) {
+          diagChips.push(`<span class="pa-chip">nodes: ${rec.remainingOpenNodes}</span>`);
+        }
+
+        const otherChanges = computePlanFoodChanges(baselineResultRef, afterResult, {
+          excludeIngredientId: rec.ingredientId || null
+        });
+        let changedFoodsHtml;
+        if (otherChanges === null) {
+          changedFoodsHtml = `<div class="pa-details-muted">Other food changes unavailable.</div>`;
+        } else if (otherChanges.length === 0) {
+          changedFoodsHtml = `<div class="pa-details-muted">No other foods change quantity.</div>`;
+        } else {
+          changedFoodsHtml = `<ul class="pa-changed-list">${otherChanges.map(ch => {
+            const fmtItem = (qty, serv) => ch.quantityMode === QUANTITY_MODES.DISCRETE
+              ? `${formatServingNumber(serv, 2)} serv`
+              : `${formatQuantity(qty)} ${ch.unit}`;
+            const fromStr = ch.changeType === 'added' ? '0' : fmtItem(ch.fromQty, ch.fromServings);
+            const toStr = ch.changeType === 'removed' ? '0' : fmtItem(ch.toQty, ch.toServings);
+            return `<li class="pa-changed-item"><span class="pa-changed-name">${esc(ch.name)}</span><span class="pa-changed-delta">${esc(fromStr)} → ${esc(toStr)}</span></li>`;
+          }).join('')}</ul>`;
+        }
+
+        const uncertaintyDetailHtml = rec.uncertaintyNote
+          ? `<div class="pa-details-note">${esc(rec.uncertaintyNote)}</div>`
           : '';
 
         return `
-          <div class="recommend-card" data-rec-id="${escAttr(rec.id)}">
-            <div class="recommend-card-header">
-              <div class="recommend-badges-wrap">
-                <span class="recommend-rank-badge">${esc(rankLabel)}</span>
-                <span class="recommend-type-badge ${typeClass}">${esc(typeLabel)}</span>
-                ${certBadgeHtml}
-              </div>
-              ${scorePillHtml}
+          <article class="pa-card" data-rec-id="${escAttr(rec.id)}">
+            <div class="pa-card-head">
+              <div class="pa-card-title">${esc(actionTitle)}</div>
+              ${transitionText ? `<div class="pa-card-transition">${esc(transitionText)}</div>` : ''}
             </div>
 
-            <div class="recommend-card-title">${actionTitle}</div>
-
-            <div class="recommend-transition-row">
-              <span class="recommend-to-val">${esc(transitionText)}</span>
+            <div class="pa-table-wrap">
+              <table class="pa-table">
+                <thead>
+                  <tr>
+                    <th scope="col" class="pa-col-nut">Nutrient</th>
+                    <th scope="col" class="pa-col-num">Now</th>
+                    <th scope="col" class="pa-col-num">After</th>
+                    <th scope="col" class="pa-col-num">Change</th>
+                    <th scope="col" class="pa-col-target">Target</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${rowsHtml}
+                </tbody>
+              </table>
             </div>
-            ${uncertaintyHtml}
+            ${incompleteNoteHtml}
 
-            <div class="recommend-metrics-grid">
-              <div class="recommend-metric-col">
-                <span class="recommend-metric-label">Calories</span>
-                ${formatDelta(rec.calorieImprovement, ' kcal')}
-              </div>
-              <div class="recommend-metric-col">
-                <span class="recommend-metric-label">Protein</span>
-                ${formatDelta(rec.proteinImprovement, 'g')}
-              </div>
-              <div class="recommend-metric-col">
-                <span class="recommend-metric-label">Carbs</span>
-                ${formatDelta(rec.carbImprovement, 'g')}
-              </div>
-              <div class="recommend-metric-col">
-                <span class="recommend-metric-label">Fat</span>
-                ${formatDelta(rec.fatImprovement, 'g')}
-              </div>
+            <div class="pa-status-row">
+              <span class="pa-status-text" title="${escAttr(statusText)}">${esc(statusText)}</span>
+              <button type="button" class="btn-apply-rec pa-apply-btn" data-rec-id="${escAttr(rec.id)}">Apply</button>
             </div>
 
-            <div class="recommend-card-footer">
-              <div class="recommend-summary-hint">
-                ${rec.mealsImproved > 0 ? `Improves distribution across ${rec.mealsImproved} meal${rec.mealsImproved === 1 ? '' : 's'}` : 'Expands optimization feasible region'}
+            <details class="pa-details">
+              <summary class="pa-details-summary">
+                <span>Details</span>
+                <span class="pa-details-chevron" aria-hidden="true"></span>
+              </summary>
+              <div class="pa-details-body">
+                <div class="pa-chip-row">${diagChips.join('')}</div>
+                <div class="pa-diag-grid">
+                  <span class="pa-diag-label">ΔJ</span>
+                  <span class="pa-diag-val">${esc(deltaJText)}</span>
+                  <span class="pa-diag-label">Interval</span>
+                  <span class="pa-diag-val">${esc(intervalText)}</span>
+                  ${rec.solverStatus ? `<span class="pa-diag-label">Solver</span><span class="pa-diag-val">${esc(rec.solverStatus)}</span>` : ''}
+                </div>
+                ${uncertaintyDetailHtml}
+                <div class="pa-changed-section">
+                  <div class="pa-changed-heading">Other foods changed</div>
+                  ${changedFoodsHtml}
+                </div>
               </div>
-              <button type="button" class="btn btn-sm btn-apply-rec" data-rec-id="${escAttr(rec.id)}">APPLY</button>
-            </div>
-          </div>
+            </details>
+          </article>
         `;
       }).join('');
 
       const hasUncertainty = Boolean(cache.auditTrail?.hasUncertainty);
-      const uncertaintyBannerHtml = hasUncertainty
-        ? `<div class="recommend-stale-banner"><span>Some comparisons are unresolved or based on non-optimal solver incumbents (${esc(cache.auditTrail?.rankingCertainty || 'unresolved')}). Rank order reflects verified bounds and observed incumbents, not proven global optima.</span></div>`
+      const uncertaintyLineHtml = hasUncertainty
+        ? `<div class="pa-section-status">Unconfirmed solver comparisons (${esc(cache.auditTrail?.rankingCertainty || 'unresolved')})</div>`
         : '';
 
       planHtml = `
-        <div class="recommend-section-block">
-          <div class="recommend-section-heading-wrap">
-            <div class="recommend-section-heading">PLAN ADJUSTMENTS (CURRENT PLAN)</div>
-            <div class="recommend-section-desc">Tactical parameter changes that directly improve today's active meal plan solution.</div>
+        <section class="recommend-section-block pa-section" aria-label="Plan Adjustments">
+          <div class="pa-section-header">
+            <h2 class="pa-section-heading">Plan Adjustments</h2>
+            ${uncertaintyLineHtml}
           </div>
-          ${uncertaintyBannerHtml}
-          <div class="recommendation-cards-container">
+          <div class="pa-cards-list">
             ${planCardsHtml}
           </div>
-        </div>
+        </section>
       `;
     } else {
       const baseSummary = cache.baselineSummary || {};
@@ -5525,29 +6097,26 @@ export const UI = {
       const stage1WithinEps = typeof stage1Val === 'number' && Number.isFinite(stage1Val) && stage1Val <= PRECISION.OBJECTIVE_EPS;
       const isTrulyOptimal = baseFeasible && baseProvenOptimal && !anyUnevaluable && allEvaluableWithinTol && stage1WithinEps;
 
-      let bannerHtml;
+      let bannerText;
       if (!baseFeasible) {
-        bannerHtml = `<strong>Current plan is infeasible.</strong> No single-step adjustments were found that resolve the infeasibility under current constraints. Review targets, bounds, or locked items.`;
+        bannerText = 'Current plan is infeasible. No single-step adjustments resolved the constraint conflicts.';
       } else if (!baseProvenOptimal) {
-        bannerHtml = `<strong>No verified adjustments returned.</strong> Baseline solver optimality was not proven (${esc(baseSummary.certification || 'NON_OPTIMAL')}), so optimality cannot be confirmed.`;
+        bannerText = `No verified adjustments returned (baseline: ${baseSummary.certification || 'NON_OPTIMAL'}).`;
       } else if (isTrulyOptimal) {
-        bannerHtml = `<strong>Today's meal plan is optimal (0.0 macro error).</strong> No tactical parameter adjustments are needed for today's solve. Check the grocery stocking list above for forward-looking pantry opportunities.`;
+        bannerText = "Today's plan is optimal (0.0 macro error). No adjustments needed.";
       } else if (anyUnevaluable) {
-        bannerHtml = `<strong>No single-step adjustments found.</strong> One or more macronutrient targets are unevaluable due to incomplete intake data, so exact optimality cannot be confirmed.`;
+        bannerText = 'No single-step adjustments found. Incomplete intake data prevents confirming optimality.';
       } else {
-        bannerHtml = `<strong>No single-step adjustments found.</strong> Current macro error is non-zero, but no single parameter adjustment produced a meaningful improvement over today's baseline solve.`;
+        bannerText = 'No single-step adjustment improved upon the current plan.';
       }
 
       planHtml = `
-        <div class="recommend-section-block">
-          <div class="recommend-section-heading-wrap">
-            <div class="recommend-section-heading">PLAN ADJUSTMENTS (CURRENT PLAN)</div>
-            <div class="recommend-section-desc">Tactical parameter changes that directly improve today's active meal plan solution.</div>
+        <section class="recommend-section-block pa-section" aria-label="Plan Adjustments">
+          <div class="pa-section-header">
+            <h2 class="pa-section-heading">Plan Adjustments</h2>
           </div>
-          <div class="recommend-optimal-banner">
-            ${bannerHtml}
-          </div>
-        </div>
+          <div class="pa-empty-status">${esc(bannerText)}</div>
+        </section>
       `;
     }
 

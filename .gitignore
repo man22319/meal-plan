@@ -4,7 +4,7 @@ ingredients.json
 .scratch
 bench_tmp
 docs
-bench_tmp.zip
+*.zip
 visualizations
 settings.json
 node_modules

@@ -85,12 +85,26 @@ export const PRECISION = Object.freeze({
    */
   MEAL_PCT_SUM_TOLERANCE: 1e-2, // 0.01%
   /**
-   * Minimum meaningful serving quantity threshold for continuous solver-generated ingredients.
-   * Gram-based continuous servings must be strictly greater than this value (> 2 g),
-   * preventing 0 g, 1 g, and 2 g recommendations. Non-gram continuous units (e.g. mL)
-   * retain the existing >= 2 threshold.
+   * Hard minimum ingredient quantity for included solver-generated ingredients (2 g or 2 mL).
+   * Enforced as a strict MILP semi-continuous constraint: x_i = 0 OR x_i >= 2.
+   * No positive quantity below 2 g (e.g., 0.001 g, 0.5 g, 1 g, 1.5 g, 1.999 g) is valid.
    */
+  MIN_INGREDIENT_QTY_G: 2,
   MIN_MEANINGFUL_CONTINUOUS_QTY: 2,
+
+  /**
+   * Explicit tolerance below which a raw physical quantity is treated as numerical zero (excluded).
+   * Consistent with RAW_INTEGRALITY_TOL (1e-6) and vendor tableau precision (1e-8).
+   * Orders of magnitude smaller than 0.001 g so any real sub-2 g positive value is rejected.
+   */
+  MIN_QTY_ZERO_TOL: 1e-6,
+
+  /**
+   * Explicit feasibility tolerance for the >= 2 g hard minimum check.
+   * Consistent with RAW_INTEGRALITY_TOL (1e-6) and vendor tableau precision (1e-8).
+   * Orders of magnitude smaller than 1e-3 g so 1.999 g is always rejected.
+   */
+  MIN_QTY_FEASIBILITY_TOL: 1e-6,
 
   /**
    * User-facing presentation threshold for Delta J (ΔJ) objective improvement.

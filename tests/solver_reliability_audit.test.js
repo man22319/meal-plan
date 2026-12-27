@@ -320,8 +320,8 @@ export function runSolverReliabilityAuditTestSuite() {
     }
   });
 
-  // ── 3. Minimum Meaningful Serving (>2 g) Extraction & Unit Semantics ──
-  test('3. extractResults enforces >2 g for continuous grams, preserves >2 g, mL, discrete, and reports omitted items', () => {
+  // ── 3. Minimum Meaningful Serving (>= 2 g) Invariant Rejection & Unit Semantics ──
+  test('3. extractResults rejects sub-2 g values, accepts >= 2 g / mL / discrete, and excludes 0 g', () => {
     const customState = {
       targets: { calories: 500, protein: 40, carbs: 50, fat: 15 },
       targetModes: { calories: 'exact', protein: 'exact', carbs: 'exact', fat: 'exact' },
@@ -344,40 +344,54 @@ export function runSolverReliabilityAuditTestSuite() {
       ],
       actuals: {}, eatenItems: {}, customFoods: []
     };
-    const raw = {
+    const rawInvalid = {
       feasible: true,
       result: 0,
-      x_0: 0.0004,         // 0.04 g -> excluded
-      x_1: 0.46 / 7,       // 0.46 g -> excluded
-      x_2: 0.0199,         // 1.99 g -> excluded
-      x_3: 0.02,           // 2.00 g -> excluded (strictly > 2 g)
-      x_4: 0.0201,         // 2.01 g -> retained
-      x_5: 0,              // 0 g -> silently excluded
+      x_0: 0.0004,         // 0.04 g -> rejected
+      x_1: 0.46 / 7,       // 0.46 g -> rejected
+      x_2: 0.0199,         // 1.99 g -> rejected
+      x_3: 0.02,           // 2.00 g -> accepted
+      x_4: 0.0201,         // 2.01 g -> accepted
+      x_5: 0,              // 0 g -> excluded
       z_5: 1,              // z=1 with x=0 must never leak
-      x_6: 2,              // 2 discrete eggs -> retained
+      x_6: 2,              // 2 discrete eggs -> accepted
       z_6: 1,
       x_7: 0.2,            // fractional discrete -> rounded to 0, reported in omittedItems
-      x_8: 1,              // 1 discrete 2 g packet -> retained (discrete unaffected by >2 g)
-      x_9: 1,              // 1 discrete 0.5 egg -> retained (discrete unaffected by >2 g)
-      x_10: 0.01,          // 1.0 mL -> excluded
-      x_11: 0.02,          // 2.0 mL -> retained (preserves existing mL >= 2 semantics)
-      x_12: 0.0007,        // 2.1 g (0.0007 * 3000) -> retained (not dropped by SERVING_MIN_EPS)
-      x_13: 0.5            // degenerate servingSize 0 => 0 g -> excluded
+      x_8: 1,              // 1 discrete 2 g packet -> accepted
+      x_9: 1,              // 1 discrete 0.5 egg -> accepted
+      x_10: 0.01,          // 1.0 mL -> rejected
+      x_11: 0.02,          // 2.0 mL -> accepted
+      x_12: 0.0007,        // 2.1 g (0.0007 * 3000) -> accepted
+      x_13: 0.5            // degenerate servingSize 0 -> rejected
     };
-    const res = extractResults(raw, customState);
+
+    // Strict extraction MUST reject invalid sub-2 g values rather than silently dropping/rounding
+    assert.throws(
+      () => extractResults(rawInvalid, customState),
+      (err) => {
+        assert.strictEqual(err.code, 'MIN_QUANTITY_INVARIANT_VIOLATION');
+        const badIds = new Set(err.violations.map(v => v.id));
+        assert.deepStrictEqual([...badIds].sort(), ['C004', 'C046', 'C199', 'ML01', 'ZSRV']);
+        return true;
+      }
+    );
+
+    // Valid raw solution (>= 2 g, >= 2 mL, 0 g excluded) succeeds with exact totals
+    const rawValid = { ...rawInvalid, x_0: 0, x_1: 0, x_2: 0, x_10: 0, x_13: 0 };
+    const res = extractResults(rawValid, customState);
     const byId = new Map(res.mealResults[0].items.map(it => [it.id, it]));
 
-    // Excluded continuous gram items (<= 2 g) and zero items
-    for (const excl of ['C004', 'C046', 'C199', 'C200', 'ZERO', 'DFRC', 'ML01', 'ZSRV']) {
+    for (const excl of ['C004', 'C046', 'C199', 'ZERO', 'DFRC', 'ML01', 'ZSRV']) {
       assert.ok(!byId.has(excl), `Expected ${excl} to be excluded from meal items`);
     }
 
-    // Retained meaningful items
+    assert.ok(byId.has('C200') && Math.abs(byId.get('C200').quantity - 2.0) < 1e-6);
     assert.ok(byId.has('C201') && Math.abs(byId.get('C201').quantity - 2.01) < 1e-6);
     assert.strictEqual(byId.get('C201').isMicroServing, false);
-    assert.strictEqual(isMeaningfulSolverQuantity(2.0, 'g', 'continuous'), false);
+    assert.strictEqual(isMeaningfulSolverQuantity(1.999, 'g', 'continuous'), false);
+    assert.strictEqual(isMeaningfulSolverQuantity(2.0, 'g', 'continuous'), true);
     assert.strictEqual(isMeaningfulSolverQuantity(2.01, 'g', 'continuous'), true);
-    assert.strictEqual(isMeaningfulSolverQuantity(2.0, 'G', 'continuous'), false);
+    assert.strictEqual(isMeaningfulSolverQuantity(2.0, 'G', 'continuous'), true);
     assert.strictEqual(isMeaningfulSolverQuantity(2.0, 'mL', 'continuous'), true);
     assert.ok(byId.has('DISC') && byId.get('DISC').servings === 2);
     assert.ok(byId.has('DPKT') && byId.get('DPKT').servings === 1 && byId.get('DPKT').quantity === 2);
@@ -385,21 +399,16 @@ export function runSolverReliabilityAuditTestSuite() {
     assert.ok(byId.has('ML02') && Math.abs(byId.get('ML02').quantity - 2.0) < 1e-6);
     assert.ok(byId.has('BULK') && Math.abs(byId.get('BULK').quantity - 2.1) < 1e-6);
 
-    // Zero item silently skipped; omittedItems captures fractional discrete and non-meaningful continuous allocations
     const omittedById = new Map(res.omittedItems.map(it => [it.id, it]));
     assert.ok(!omittedById.has('ZERO'), 'Exact 0 g item must not clutter omittedItems');
     assert.strictEqual(omittedById.get('DFRC')?.reason, 'below_discrete_unit');
-    for (const id of ['C004', 'C046', 'C199', 'C200', 'ML01', 'ZSRV']) {
-      assert.strictEqual(omittedById.get(id)?.reason, 'below_min_meaningful_serving', `Expected ${id} in omittedItems`);
-    }
-    assert.strictEqual(res.omittedItems.length, 7);
 
     // Reconcile extracted calories strictly against retained items
-    const expectedCal = 0.0201 * 300 + 2 * 70 + 1 * 5 + 1 * 35 + 0.02 * 800 + 0.0007 * 10000;
+    const expectedCal = 0.02 * 300 + 0.0201 * 300 + 2 * 70 + 1 * 5 + 1 * 35 + 0.02 * 800 + 0.0007 * 10000;
     assert.ok(Math.abs(res.totals.calories - expectedCal) < 1e-9);
 
     // LP relaxation mode still retains fractional discrete and sub-2 g diagnostics
-    const lpRes = extractResults(raw, customState, { relaxIntegrality: true });
+    const lpRes = extractResults(rawInvalid, customState, { relaxIntegrality: true });
     const lpIds = new Set(lpRes.mealResults[0].items.map(it => it.id));
     assert.ok(lpIds.has('C004') && lpIds.has('C199') && lpIds.has('C200') && lpIds.has('DFRC'));
     assert.ok(!lpIds.has('ZERO'), 'Zero item must remain excluded even in LP relaxation mode');
@@ -493,24 +502,24 @@ export function runSolverReliabilityAuditTestSuite() {
   });
 
   // ── 3C. Reproduce Original dec19 All Food Zero-Quantity Regression End-to-End ──
-  test('3C. dec19 All Food regression excludes 45GJ (0.46g) and 9WQN (0.04g) without altering solver solution', () => {
+  test('3C. dec19 All Food regression enforces hard >= 2 g MILP constraint with consistent totals', () => {
     const st = makeDec19State();
     st.meals = [{ id: 'meal_breakfast', name: 'All Food', pct: 100 }];
     const out = solveModel(st, { twoStage: true, timeout: 5000 });
     assert.strictEqual(out.feasible, true);
 
-    // Solver mathematical objective remains unchanged
-    assert.ok(Math.abs(out.objectives.stage1 - 0.17927552772571426) < 1e-9, `Stage 1 objective changed: ${out.objectives.stage1}`);
-    assert.ok(Math.abs(out.objectives.stage2 - 0.00965056093127144) < 1e-9, `Stage 2 objective changed: ${out.objectives.stage2}`);
+    // Solver satisfies true semi-continuous MILP optimum (no sub-2 g cheating)
+    assert.ok(Math.abs(out.objectives.stage1 - 0.1800735867337143) < 1e-9, `Stage 1 objective changed: ${out.objectives.stage1}`);
+    assert.ok(Math.abs(out.objectives.stage2 - 0.008479753995700012) < 1e-9, `Stage 2 objective changed: ${out.objectives.stage2}`);
 
     const items = out.result.mealResults[0].items;
     const itemIds = items.map(it => it.id);
-    assert.strictEqual(items.length, 10, `Expected 10 meaningful items, got ${items.length}: ${itemIds.join(', ')}`);
-    assert.ok(!itemIds.includes('45GJ'), 'Crispy Fried Onions (0.4596 g) must be excluded');
-    assert.ok(!itemIds.includes('9WQN'), 'Milk Powder (0.0432 g) must be excluded');
+    assert.strictEqual(items.length, 11, `Expected 11 valid items, got ${items.length}: ${itemIds.join(', ')}`);
+    assert.ok(!itemIds.includes('45GJ'), 'Crispy Fried Onions must be excluded (0 g)');
+    const milkPowder = items.find(it => it.id === '9WQN');
+    assert.ok(milkPowder && milkPowder.quantity >= 2, `Milk Powder must be >= 2 g when included, got ${milkPowder?.quantity}`);
 
-    // All 10 legitimate ingredients remain untouched with exact quantities
-    assert.deepStrictEqual(itemIds, ['8RZA', 'AGGD', 'BXXT', 'JVW1', 'KXKD', 'N79C', 'PK0V', 'R6K8', 'SM69', 'YJ4P']);
+    // Every retained ingredient satisfies hard >= 2 g / 2 mL / 1 discrete invariant
     for (const it of items) {
       assert.ok(
         it.quantityMode === 'discrete' ? it.servings >= 1 : isMeaningfulSolverQuantity(it.quantity, it.unit, it.quantityMode),
@@ -518,22 +527,19 @@ export function runSolverReliabilityAuditTestSuite() {
       );
     }
 
-    // Omitted micro-servings remain visible to diagnostics
-    const omittedById = new Map(out.result.omittedItems.map(it => [it.id, it]));
-    assert.strictEqual(out.result.omittedItems.length, 2);
-    assert.strictEqual(omittedById.get('45GJ')?.reason, 'below_min_meaningful_serving');
-    assert.ok(Math.abs(omittedById.get('45GJ').quantity - 0.4595577) < 1e-5);
-    assert.strictEqual(omittedById.get('9WQN')?.reason, 'below_min_meaningful_serving');
-    assert.ok(Math.abs(omittedById.get('9WQN').quantity - 0.0431742) < 1e-5);
+    // Nutritional totals match retained items with ZERO post-hoc dropping
+    const sumCal = items.reduce((s, it) => s + it.calories, 0);
+    assert.ok(Math.abs(sumCal - out.result.totals.calories) < 1e-9);
+    assert.strictEqual(out.result.omittedItems.length, 0, 'Hard MILP constraint produces zero post-hoc omitted micro-servings');
 
     // Downstream aggregation & text export contain no zero-quantity leaked items
     const agg = aggregateIngredients(out.result, st.customFoods, st.eatenItems, st.ingredients);
-    assert.ok(!agg.some(g => g.foodDefinitionId === '45GJ' || g.foodDefinitionId === '9WQN'));
+    assert.ok(!agg.some(g => g.foodDefinitionId === '45GJ'));
     const summaryText = formatDailySummary(out.result, st.targets, st.customFoods, { targetModes: st.targetModes });
-    assert.ok(!summaryText.includes('Crispy Fried Onions') && !summaryText.includes('Milk Powder'));
+    assert.ok(!summaryText.includes('Crispy Fried Onions'));
     assert.ok(!summaryText.includes('(0 g)'));
 
-    // Final UI rendering contains no zero-quantity ingredients in All Food card or Consolidated Consumption
+    // Final UI rendering contains no zero-quantity or 1 g ingredients
     const makeEl = () => ({
       innerHTML: '',
       textContent: '',
@@ -593,10 +599,12 @@ export function runSolverReliabilityAuditTestSuite() {
       UI.renderResults({ scroll: false });
       const cardsHtml = elements['meal-result-cards'].innerHTML;
       const consHtml = elements['consumption-container'].innerHTML;
-      assert.ok(!cardsHtml.includes('Crispy Fried Onions') && !cardsHtml.includes('Milk Powder'));
+      assert.ok(!cardsHtml.includes('Crispy Fried Onions'));
       assert.ok(!cardsHtml.includes('>0 g<'), 'All Food card must not render 0 g ingredients');
-      assert.ok(!consHtml.includes('Crispy Fried Onions') && !consHtml.includes('Milk Powder'));
+      assert.ok(!cardsHtml.includes('>1 g<'), 'All Food card must not render 1 g ingredients');
+      assert.ok(!consHtml.includes('Crispy Fried Onions'));
       assert.ok(!consHtml.includes('>0 g<'), 'Consolidated Consumption must not render 0 g ingredients');
+      assert.ok(!consHtml.includes('>1 g<'), 'Consolidated Consumption must not render 1 g ingredients');
       assert.ok(cardsHtml.includes('Tyson Crispy Chicken Breast Strips') && cardsHtml.includes('Slate Protein Mocha Shake'));
     } finally {
       global.document = prevDocument;
