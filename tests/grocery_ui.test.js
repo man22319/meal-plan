@@ -503,3 +503,30 @@ test('legacy grocery items and live heuristic output render cleanly without fabr
     assert.ok(!html.includes('/100'));
   });
 });
+
+test('solver-verified picks lead with the payoff, and an empty result says so', () => {
+  withMockDocument((elements) => {
+    const pick = {
+      ingredientId: 'R', ingredientName: 'Rice', availability: 'out', servingSize: 100, unit: 'g',
+      calories: 130, protein: 3, carbs: 28, fat: 0.3, errorBefore: 1, errorAfter: 0.4, drop: 0.6,
+      servingsUsed: 4, quantityUsed: 400, quantityMode: 'continuous', mostEaten: 2, score: 100,
+      payoff: 'Cuts your carb gap by 112 g.', marginalStatus: 'improves', certification: 'PROVEN_OPTIMAL'
+    };
+    const cache = {
+      stateFingerprint: generateStateFingerprint({}), groceryRecommendations: [pick], groceryChecked: 1,
+      planAdjustments: [], auditTrail: {}, baselineSummary: { feasible: true, deviations: {} }
+    };
+    UI.recommendationCache = cache;
+    UI.renderRecommendationsTab();
+    let html = elements['recommendation-cards-container'].innerHTML;
+    assert.ok(html.includes('Cuts your carb gap by 112 g. You’d eat 4 servings (400 g).'));
+    assert.ok(html.includes('Your most in one day so far is 2.'));
+    assert.ok(html.includes('−60%'));
+    assert.ok(!html.includes('Relative fit'));
+
+    UI.recommendationCache = { ...cache, groceryRecommendations: [] };
+    UI.renderRecommendationsTab();
+    html = elements['recommendation-cards-container'].innerHTML;
+    assert.ok(html.includes('Nothing you could restock would lower today’s error.'));
+  });
+});

@@ -12,6 +12,7 @@ import { rankRecommendations, computeSigmoidScore, isCandidateEligible } from '.
 import { computeGapChanges, closesMaterialGap, foodAmount } from './payoff.js';
 import { PRECISION } from '../core/precision.js';
 import { getGroceryRecommendations, createSolverMarginalEvaluator } from './grocery.js';
+import { restockCandidates, selectGroceries } from './restock.js';
 
 export { getGroceryRecommendations, createSolverMarginalEvaluator };
 
@@ -349,9 +350,15 @@ export function getRecommendations(state, options = {}) {
   const ranked = rankRecommendations(rankable, options);
 
   const groceryLimit = typeof options.groceryLimit === 'number' ? options.groceryLimit : 5;
-  const groceryRecs = getGroceryRecommendations(state, { ...options, limit: groceryLimit });
+  const groceries = groceryLimit > 0 ? restockCandidates(state, options) : [];
+  const groceryRecs = selectGroceries(
+    state, baselineSolve, simulateCandidates(state, groceries, baselineSolve, options), groceryLimit
+  );
 
-  return formatResult(ranked, stateFingerprint, baselineSolve, candidates.length, simResults, groceryRecs);
+  return {
+    ...formatResult(ranked, stateFingerprint, baselineSolve, candidates.length, simResults, groceryRecs),
+    groceryChecked: groceries.length
+  };
 }
 
 /**
@@ -374,9 +381,15 @@ export async function getRecommendationsAsync(state, options = {}) {
   const ranked = rankRecommendations(rankable, options);
 
   const groceryLimit = typeof options.groceryLimit === 'number' ? options.groceryLimit : 5;
-  const groceryRecs = getGroceryRecommendations(state, { ...options, limit: groceryLimit });
+  const groceries = groceryLimit > 0 ? restockCandidates(state, options) : [];
+  const groceryRecs = selectGroceries(state, baselineSolve, await simulateCandidatesAsync(
+    state, groceries, baselineSolve, options.onProgress || null, options
+  ), groceryLimit);
 
-  return formatResult(ranked, stateFingerprint, baselineSolve, candidates.length, simResults, groceryRecs);
+  return {
+    ...formatResult(ranked, stateFingerprint, baselineSolve, candidates.length, simResults, groceryRecs),
+    groceryChecked: groceries.length
+  };
 }
 
 /**

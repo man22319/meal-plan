@@ -5760,12 +5760,26 @@ export const UI = {
         const needsRestock = avail === 'out' || avail === 'limited' || avail === 'low';
         const isInStock = avail === 'normal';
 
-        const fitLabel = formatRelativeFit(relativeFit);
-        const fitTitle = relativeFit !== null && rawScore !== null
-          ? `Relative fit to top option (${rawScore} raw utility)`
-          : 'Relative fit unavailable';
+        // Solver-verified picks say what they do; the older utility score shows relative fit.
+        const verified = typeof g.servingsUsed === 'number';
+        const dropPct = verified && g.errorBefore > 0 ? Math.round((g.drop / g.errorBefore) * 100) : null;
+        const fitLabel = verified ? (dropPct === null ? '✓' : `−${dropPct}%`) : formatRelativeFit(relativeFit);
+        const fitCaption = verified ? (dropPct === null ? 'Fixes plan' : 'Less error') : 'Relative fit';
+        const fitTitle = verified
+          ? 'How much today’s error score drops with this food'
+          : (relativeFit !== null && rawScore !== null
+            ? `Relative fit to top option (${rawScore} raw utility)`
+            : 'Relative fit unavailable');
 
-        const primaryReason = formatGroceryPrimaryReason(g);
+        let primaryReason = verified ? g.payoff : formatGroceryPrimaryReason(g);
+        if (verified) {
+          const amount = formatServingNumber(g.servingsUsed, 1);
+          const grams = g.quantityMode === QUANTITY_MODES.DISCRETE ? '' : ` (${formatQuantity(g.quantityUsed)} ${g.unit})`;
+          primaryReason += ` You’d eat ${amount} serving${amount === '1' ? '' : 's'}${grams}.`;
+          if (g.mostEaten !== null && g.servingsUsed > g.mostEaten * 1.5) {
+            primaryReason += ` Your most in one day so far is ${formatServingNumber(g.mostEaten, 1)}.`;
+          }
+        }
         const stockLabel = formatGroceryAvailabilityLabel(g);
         const roleText = g.roleLabel || g.role || '';
 
@@ -5805,7 +5819,11 @@ export const UI = {
         if (typeof redundancyVal === 'number' && Number.isFinite(redundancyVal)) {
           detailMetrics.push(`Redundancy: ${redundancyVal.toFixed(2)}`);
         }
-        if (rawScore !== null) {
+        if (verified) {
+          detailMetrics.length = 0;
+          if (g.errorBefore !== null) detailMetrics.push(`Error ${g.errorBefore.toFixed(3)} → ${g.errorAfter.toFixed(3)}`);
+          detailMetrics.push(esc(g.certification || 'UNKNOWN'));
+        } else if (rawScore !== null) {
           detailMetrics.push(`Raw: ${rawScore}`);
         }
 
@@ -5836,7 +5854,7 @@ export const UI = {
               </div>
               <div class="grocery-fit-block" title="${escAttr(fitTitle)}">
                 <span class="grocery-fit-value">${esc(fitLabel)}</span>
-                <span class="grocery-fit-label">Relative fit</span>
+                <span class="grocery-fit-label">${esc(fitCaption)}</span>
               </div>
             </div>
 
@@ -5867,11 +5885,22 @@ export const UI = {
         <div class="recommend-section-block">
           <div class="recommend-section-heading-wrap">
             <div class="recommend-section-heading">Grocery Recommendations</div>
-            <div class="recommend-section-desc">Scores show relative fit to the top option in this list (100).</div>
+            <div class="recommend-section-desc">${typeof groceryRecs[0].servingsUsed === 'number'
+              ? 'Each food is tested on its own against today’s plan. Best first.'
+              : 'Scores show relative fit to the top option in this list (100).'}</div>
           </div>
           <div class="recommendation-cards-container grocery-cards-list">
             ${groceryCardsHtml}
           </div>
+        </div>
+      `;
+    }
+
+    if (groceryRecs.length === 0 && cache.groceryChecked > 0) {
+      groceryHtml = `
+        <div class="recommend-section-block">
+          <div class="recommend-section-heading">Grocery Recommendations</div>
+          <div class="pa-empty-status">Nothing you could restock would lower today’s error.</div>
         </div>
       `;
     }
