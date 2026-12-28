@@ -1896,6 +1896,7 @@ export function buildDietMilpModel(customState = state, {
   excludeUnrecordedIngredientId = null,
   excludeVars = null,
   includeTotalErrorConstraint = null,
+  includeSevenDimErrorModel = false,
   microObjectives = null,
   nutrientBands = null,
   timeout = PRECISION.SOLVER_TIMEOUT_MS,
@@ -2053,13 +2054,59 @@ export function buildDietMilpModel(customState = state, {
   const hasTotalErrBound = typeof includeTotalErrorConstraint === 'number' &&
     Number.isFinite(includeTotalErrorConstraint) &&
     includeTotalErrorConstraint >= 0;
+  const buildErrorModel = hasTotalErrBound || Boolean(includeSevenDimErrorModel);
 
   if (hasTotalErrBound) {
     model.constraints['total_error'] = { max: includeTotalErrorConstraint };
   }
 
   // Track which constraint name tracks each macro's deviation for total_error
+  // plus canonical seven-dimension error term metadata across ALL_NUTRIENTS.
   const errorConstraintByMacro = {};
+  const errorTermsByNutrient = {};
+  const errorModelMeta = {
+    enabled: buildErrorModel,
+    configuredNutrients: [],
+    evaluatedNutrients: [],
+    unknownNutrients: [],
+    unconfiguredNutrients: [],
+    zeroTargetNutrients: [],
+    excludedMissingByNutrient: {},
+    excludedIngredientIndices: new Set(),
+    reasons: {},
+    notices: []
+  };
+
+  // Pre-compute target-excluded ID and recorded-lock checks for additional nutrients
+  // so missing values are never silently coerced to 0 in seven-dimension error constraints.
+  const excludedIdUpper = excludeUnrecordedIngredientId ? String(excludeUnrecordedIngredientId).trim().toUpperCase() : null;
+  const excludedVarSet = excludeVars instanceof Set
+    ? excludeVars
+    : (Array.isArray(excludeVars) ? new Set(excludeVars) : null);
+
+  // Pre-scan missing data for additional nutrients when the 7D error model is active
+  const precheckErrorLockInfo = ingredients.map((ing, i) => {
+    const actualRec = getActualRecord(meals[0], ing, 0, i, actuals);
+    const eatenRec = getEatenItemRecord(meals[0], ing, 0, i, eatenItems);
+    const lockInfo = resolveMealItemLock(actualRec, eatenRec);
+    const isMeasuredEaten = customFoods.some(cf =>
+      ((cf.amountEaten || 0) > 0 || cf.isCompleted === true) && (
+        (cf.foodDefId && String(cf.foodDefId).toUpperCase() === String(ing.id).toUpperCase()) ||
+        (cf.foodDefinitionId && String(cf.foodDefinitionId).toUpperCase() === String(ing.id).toUpperCase())
+      )
+    );
+    const isTargetExcluded = Boolean(excludedIdUpper && (
+      String(ing.id).toUpperCase() === excludedIdUpper ||
+      (ing.foodDefinitionId && String(ing.foodDefinitionId).toUpperCase() === excludedIdUpper) ||
+      (ing.legacyId && String(ing.legacyId).toUpperCase() === excludedIdUpper)
+    ));
+    return {
+      isRecorded: lockInfo.locked,
+      lockQty: lockInfo.lockQuantity,
+      isMeasuredEaten,
+      isTargetExcluded
+    };
+  });
 
   // 1. Daily macro constraints (with deviation variables dP and dM)
   //    Use remaining targets for constraint RHS.
@@ -2070,32 +2117,392 @@ export function buildDietMilpModel(customState = state, {
     model.constraints[c] = { equal: constraintTarget };
     // Normalize using original target so weights remain meaningful
     const coeff = targets[m] > 0 ? mw[mi] / targets[m] : 1.0;
-    const errCoeff = targets[m] > 0 ? 100 / targets[m] : 0;
 
     const dP = { cost: coeff, [c]: -1 };
     const dM = { cost: coeff, [c]: 1 };
 
-    if (hasTotalErrBound) {
+    if (buildErrorModel) {
+      const cfg = normalizeTargetConfig(m, targets[m], targetModes);
       const customKnownM = (customFoodTotals && customFoodTotals[`${m}HasKnown`] && typeof customFoodTotals[m] === 'number')
         ? customFoodTotals[m]
         : 0;
-      const exactRemainingM = targets[m] - customKnownM;
-      if (Math.abs(exactRemainingM - constraintTarget) <= 1e-9) {
-        dP['total_error'] = errCoeff;
-        dM['total_error'] = errCoeff;
-        errorConstraintByMacro[m] = c;
-      } else {
-        const errC = `err_daily_${m}`;
-        model.constraints[errC] = { equal: exactRemainingM };
-        model.variables[`errP_${m}`] = { cost: 0, [errC]: -1, total_error: errCoeff };
-        model.variables[`errM_${m}`] = { cost: 0, [errC]: 1, total_error: errCoeff };
+      const cfUnknownM = Boolean(customFoodTotals?.[`${m}Unknown`]);
+
+      if (!cfg.configured || !cfg.valid) {
+        if (cfg.configured && !cfg.valid) {
+          errorModelMeta.configuredNutrients.push(m);
+          errorModelMeta.unknownNutrients.push(m);
+          errorModelMeta.reasons[m] = 'invalid_target';
+        } else {
+          errorModelMeta.unconfiguredNutrients.push(m);
+        }
+      } else if (cfUnknownM) {
+        errorModelMeta.configuredNutrients.push(m);
+        errorModelMeta.unknownNutrients.push(m);
+        errorModelMeta.reasons[m] = 'incomplete_custom_food_intake';
+        errorModelMeta.notices.push(`Custom foods have incomplete ${m} data; ${m} error cannot be evaluated.`);
+      } else if (cfg.mode === TARGET_MODES.EXACT) {
+        errorModelMeta.configuredNutrients.push(m);
+        errorModelMeta.evaluatedNutrients.push(m);
+        const exactRemainingM = cfg.value - customKnownM;
+        const errCoeff = cfg.value > 0 ? 100 / cfg.value : 0;
+        if (cfg.value === 0) errorModelMeta.zeroTargetNutrients.push(m);
+
+        if (Math.abs(exactRemainingM - constraintTarget) <= 1e-9) {
+          if (hasTotalErrBound && errCoeff > 0) {
+            dP['total_error'] = errCoeff;
+            dM['total_error'] = errCoeff;
+          }
+          errorConstraintByMacro[m] = c;
+          errorTermsByNutrient[m] = {
+            nutrient: m,
+            mode: TARGET_MODES.EXACT,
+            evaluable: true,
+            target: cfg.value,
+            targetRange: null,
+            remainingTarget: exactRemainingM,
+            constraintNames: [c],
+            exactConstraint: c,
+            usesPrimaryDeviations: true,
+            errPlusVar: `dP_${m}`,
+            errMinusVar: `dM_${m}`,
+            coeffPlus: errCoeff,
+            coeffMinus: errCoeff
+          };
+        } else {
+          const errC = `err_daily_${m}`;
+          model.constraints[errC] = { equal: exactRemainingM };
+          const errP = { cost: 0, [errC]: -1 };
+          const errM = { cost: 0, [errC]: 1 };
+          if (hasTotalErrBound && errCoeff > 0) {
+            errP['total_error'] = errCoeff;
+            errM['total_error'] = errCoeff;
+          }
+          if (cfg.value > 0) {
+            model.variables[`errP_${m}`] = errP;
+            model.variables[`errM_${m}`] = errM;
+          }
+          errorConstraintByMacro[m] = errC;
+          errorTermsByNutrient[m] = {
+            nutrient: m,
+            mode: TARGET_MODES.EXACT,
+            evaluable: true,
+            target: cfg.value,
+            targetRange: null,
+            remainingTarget: exactRemainingM,
+            constraintNames: [errC],
+            exactConstraint: errC,
+            usesPrimaryDeviations: false,
+            errPlusVar: cfg.value > 0 ? `errP_${m}` : null,
+            errMinusVar: cfg.value > 0 ? `errM_${m}` : null,
+            coeffPlus: errCoeff,
+            coeffMinus: errCoeff
+          };
+        }
+      } else if (cfg.mode === TARGET_MODES.MIN) {
+        errorModelMeta.configuredNutrients.push(m);
+        errorModelMeta.evaluatedNutrients.push(m);
+        if (cfg.value === 0) {
+          errorModelMeta.zeroTargetNutrients.push(m);
+          errorTermsByNutrient[m] = {
+            nutrient: m,
+            mode: TARGET_MODES.MIN,
+            evaluable: true,
+            target: 0,
+            targetRange: null,
+            constraintNames: [],
+            zeroTargetSatisfied: true
+          };
+        } else {
+          const remL = cfg.value - customKnownM;
+          const errC = `err_L_${m}`;
+          const errCoeff = 100 / cfg.value;
+          model.constraints[errC] = { min: remL };
+          const errM = { cost: 0, [errC]: 1 };
+          if (hasTotalErrBound) errM['total_error'] = errCoeff;
+          model.variables[`errM_${m}`] = errM;
+          errorConstraintByMacro[m] = errC;
+          errorTermsByNutrient[m] = {
+            nutrient: m,
+            mode: TARGET_MODES.MIN,
+            evaluable: true,
+            target: cfg.value,
+            targetRange: null,
+            remainingLower: remL,
+            constraintNames: [errC],
+            lowerConstraint: errC,
+            errMinusVar: `errM_${m}`,
+            coeffMinus: errCoeff
+          };
+        }
+      } else if (cfg.mode === TARGET_MODES.MAX) {
+        errorModelMeta.configuredNutrients.push(m);
+        errorModelMeta.evaluatedNutrients.push(m);
+        const remU = cfg.value - customKnownM;
+        const errC = `err_U_${m}`;
+        model.constraints[errC] = { max: remU };
+        const errCoeff = cfg.value > 0 ? 100 / cfg.value : 0;
+        if (cfg.value === 0) {
+          errorModelMeta.zeroTargetNutrients.push(m);
+        } else {
+          const errP = { cost: 0, [errC]: -1 };
+          if (hasTotalErrBound) errP['total_error'] = errCoeff;
+          model.variables[`errP_${m}`] = errP;
+        }
         errorConstraintByMacro[m] = errC;
+        errorTermsByNutrient[m] = {
+          nutrient: m,
+          mode: TARGET_MODES.MAX,
+          evaluable: true,
+          target: cfg.value,
+          targetRange: null,
+          remainingUpper: remU,
+          constraintNames: [errC],
+          upperConstraint: errC,
+          errPlusVar: cfg.value > 0 ? `errP_${m}` : null,
+          coeffPlus: errCoeff
+        };
+      } else if (cfg.mode === TARGET_MODES.RANGE) {
+        errorModelMeta.configuredNutrients.push(m);
+        errorModelMeta.evaluatedNutrients.push(m);
+        const constraintNames = [];
+        const term = {
+          nutrient: m,
+          mode: TARGET_MODES.RANGE,
+          evaluable: true,
+          target: null,
+          targetRange: { min: cfg.min, max: cfg.max },
+          constraintNames
+        };
+        if (cfg.min !== null && cfg.min > 0) {
+          const errCL = `err_L_${m}`;
+          const coeffL = 100 / cfg.min;
+          model.constraints[errCL] = { min: cfg.min - customKnownM };
+          const errM = { cost: 0, [errCL]: 1 };
+          if (hasTotalErrBound) errM['total_error'] = coeffL;
+          model.variables[`errM_${m}`] = errM;
+          constraintNames.push(errCL);
+          term.lowerConstraint = errCL;
+          term.errMinusVar = `errM_${m}`;
+          term.coeffMinus = coeffL;
+        }
+        if (cfg.max !== null) {
+          const errCU = `err_U_${m}`;
+          model.constraints[errCU] = { max: cfg.max - customKnownM };
+          constraintNames.push(errCU);
+          term.upperConstraint = errCU;
+          if (cfg.max > 0) {
+            const coeffU = 100 / cfg.max;
+            const errP = { cost: 0, [errCU]: -1 };
+            if (hasTotalErrBound) errP['total_error'] = coeffU;
+            model.variables[`errP_${m}`] = errP;
+            term.errPlusVar = `errP_${m}`;
+            term.coeffPlus = coeffU;
+          } else {
+            errorModelMeta.zeroTargetNutrients.push(m);
+          }
+        }
+        errorConstraintByMacro[m] = constraintNames[0] || c;
+        errorTermsByNutrient[m] = term;
       }
     }
 
     model.variables[`dP_${m}`] = dP;
     model.variables[`dM_${m}`] = dM;
   });
+
+  // 1b-err. Additional nutrient (fiber, sodium, potassium) exact/directional constraints
+  //         for the unified seven-dimension total error model.
+  if (buildErrorModel) {
+    ADDITIONAL_NUTRIENTS.forEach(k => {
+      const cfg = normalizeTargetConfig(k, targets[k], targetModes);
+      if (!cfg.configured) {
+        errorModelMeta.unconfiguredNutrients.push(k);
+        return;
+      }
+      errorModelMeta.configuredNutrients.push(k);
+      if (!cfg.valid) {
+        errorModelMeta.unknownNutrients.push(k);
+        errorModelMeta.reasons[k] = 'invalid_target';
+        return;
+      }
+      if (customFoodTotals?.[`${k}Unknown`]) {
+        errorModelMeta.unknownNutrients.push(k);
+        errorModelMeta.reasons[k] = 'incomplete_custom_food_intake';
+        errorModelMeta.notices.push(`Custom foods have incomplete ${k} data; ${k} cannot be evaluated without imputing zero.`);
+        return;
+      }
+
+      // Check locked/recorded items for missing data (never impute 0)
+      let lockedMissing = false;
+      const missingIds = [];
+      ingredients.forEach((ing, i) => {
+        const info = precheckErrorLockInfo[i];
+        const val = ing[k];
+        if (info.isRecorded) {
+          if (info.lockQty > PRECISION.NUMERICAL_ZERO_EPS && (val === null || val === undefined || !Number.isFinite(val))) {
+            lockedMissing = true;
+          }
+          return;
+        }
+        if (ing.availability === 'out' || info.isMeasuredEaten || info.isTargetExcluded || unknownMacroIndices.has(i) || (excludedVarSet && excludedVarSet.has(`x_${i}`))) {
+          return;
+        }
+        if (val === null || val === undefined || !Number.isFinite(val)) {
+          missingIds.push(ing.id || ing.name || `ing_${i}`);
+          errorModelMeta.excludedIngredientIndices.add(i);
+        }
+      });
+
+      if (lockedMissing) {
+        errorModelMeta.unknownNutrients.push(k);
+        errorModelMeta.reasons[k] = 'incomplete_locked_intake';
+        errorModelMeta.notices.push(`A recorded item lacks ${k} data; ${k} cannot be evaluated without imputing zero.`);
+        return;
+      }
+
+      if (missingIds.length > 0) {
+        errorModelMeta.excludedMissingByNutrient[k] = missingIds;
+        errorModelMeta.notices.push(`${missingIds.length} ingredient(s) lack ${k} data and were excluded from ${k}-constrained selection (not treated as 0).`);
+      }
+
+      const cfKnown = (customFoodTotals && customFoodTotals[`${k}HasKnown`] && typeof customFoodTotals[k] === 'number' && Number.isFinite(customFoodTotals[k]))
+        ? customFoodTotals[k]
+        : 0;
+
+      errorModelMeta.evaluatedNutrients.push(k);
+
+      if (cfg.mode === TARGET_MODES.MIN) {
+        if (cfg.value === 0) {
+          errorModelMeta.zeroTargetNutrients.push(k);
+          errorTermsByNutrient[k] = {
+            nutrient: k,
+            mode: TARGET_MODES.MIN,
+            evaluable: true,
+            target: 0,
+            targetRange: null,
+            constraintNames: [],
+            zeroTargetSatisfied: true
+          };
+          return;
+        }
+        const remL = cfg.value - cfKnown;
+        const errC = `err_L_${k}`;
+        const coeffL = 100 / cfg.value;
+        model.constraints[errC] = { min: remL };
+        const errM = { cost: 0, [errC]: 1 };
+        if (hasTotalErrBound) errM['total_error'] = coeffL;
+        model.variables[`errM_${k}`] = errM;
+        errorTermsByNutrient[k] = {
+          nutrient: k,
+          mode: TARGET_MODES.MIN,
+          evaluable: true,
+          target: cfg.value,
+          targetRange: null,
+          remainingLower: remL,
+          constraintNames: [errC],
+          lowerConstraint: errC,
+          errMinusVar: `errM_${k}`,
+          coeffMinus: coeffL
+        };
+      } else if (cfg.mode === TARGET_MODES.MAX) {
+        const remU = cfg.value - cfKnown;
+        const errC = `err_U_${k}`;
+        model.constraints[errC] = { max: remU };
+        const coeffU = cfg.value > 0 ? 100 / cfg.value : 0;
+        if (cfg.value === 0) {
+          errorModelMeta.zeroTargetNutrients.push(k);
+        } else {
+          const errP = { cost: 0, [errC]: -1 };
+          if (hasTotalErrBound) errP['total_error'] = coeffU;
+          model.variables[`errP_${k}`] = errP;
+        }
+        errorTermsByNutrient[k] = {
+          nutrient: k,
+          mode: TARGET_MODES.MAX,
+          evaluable: true,
+          target: cfg.value,
+          targetRange: null,
+          remainingUpper: remU,
+          constraintNames: [errC],
+          upperConstraint: errC,
+          errPlusVar: cfg.value > 0 ? `errP_${k}` : null,
+          coeffPlus: coeffU
+        };
+      } else if (cfg.mode === TARGET_MODES.EXACT) {
+        const remT = cfg.value - cfKnown;
+        const errC = `err_daily_${k}`;
+        model.constraints[errC] = { equal: remT };
+        const coeff = cfg.value > 0 ? 100 / cfg.value : 0;
+        if (cfg.value === 0) {
+          errorModelMeta.zeroTargetNutrients.push(k);
+        } else {
+          const errP = { cost: 0, [errC]: -1 };
+          const errM = { cost: 0, [errC]: 1 };
+          if (hasTotalErrBound) {
+            errP['total_error'] = coeff;
+            errM['total_error'] = coeff;
+          }
+          model.variables[`errP_${k}`] = errP;
+          model.variables[`errM_${k}`] = errM;
+        }
+        errorTermsByNutrient[k] = {
+          nutrient: k,
+          mode: TARGET_MODES.EXACT,
+          evaluable: true,
+          target: cfg.value,
+          targetRange: null,
+          remainingTarget: remT,
+          constraintNames: [errC],
+          exactConstraint: errC,
+          usesPrimaryDeviations: false,
+          errPlusVar: cfg.value > 0 ? `errP_${k}` : null,
+          errMinusVar: cfg.value > 0 ? `errM_${k}` : null,
+          coeffPlus: coeff,
+          coeffMinus: coeff
+        };
+      } else if (cfg.mode === TARGET_MODES.RANGE) {
+        const constraintNames = [];
+        const term = {
+          nutrient: k,
+          mode: TARGET_MODES.RANGE,
+          evaluable: true,
+          target: null,
+          targetRange: { min: cfg.min, max: cfg.max },
+          constraintNames
+        };
+        if (cfg.min !== null && cfg.min > 0) {
+          const errCL = `err_L_${k}`;
+          const coeffL = 100 / cfg.min;
+          model.constraints[errCL] = { min: cfg.min - cfKnown };
+          const errM = { cost: 0, [errCL]: 1 };
+          if (hasTotalErrBound) errM['total_error'] = coeffL;
+          model.variables[`errM_${k}`] = errM;
+          constraintNames.push(errCL);
+          term.lowerConstraint = errCL;
+          term.errMinusVar = `errM_${k}`;
+          term.coeffMinus = coeffL;
+        }
+        if (cfg.max !== null) {
+          const errCU = `err_U_${k}`;
+          model.constraints[errCU] = { max: cfg.max - cfKnown };
+          constraintNames.push(errCU);
+          term.upperConstraint = errCU;
+          if (cfg.max > 0) {
+            const coeffU = 100 / cfg.max;
+            const errP = { cost: 0, [errCU]: -1 };
+            if (hasTotalErrBound) errP['total_error'] = coeffU;
+            model.variables[`errP_${k}`] = errP;
+            term.errPlusVar = `errP_${k}`;
+            term.coeffPlus = coeffU;
+          } else {
+            errorModelMeta.zeroTargetNutrients.push(k);
+          }
+        }
+        errorTermsByNutrient[k] = term;
+      }
+    });
+  }
 
   // 1a. Unified two-segment piecewise-linear nutrient bands (no directional rewards, no stacking).
   //     Lower side (when configured):
@@ -2209,10 +2616,6 @@ export function buildDietMilpModel(customState = state, {
     }
   });
 
-  const excludedIdUpper = excludeUnrecordedIngredientId ? String(excludeUnrecordedIngredientId).trim().toUpperCase() : null;
-  const excludedVarSet = excludeVars instanceof Set
-    ? excludeVars
-    : (Array.isArray(excludeVars) ? new Set(excludeVars) : null);
   const prefCostByVar = {};
 
   // 5. Decision variables: x_i_j (servings), optional z_i_j (binary selection), and soft boundary excess
@@ -2268,10 +2671,20 @@ export function buildDietMilpModel(customState = state, {
 
         macros.forEach(m => {
           xEntry[`daily_${m}`] = ing[m];
-          if (errorConstraintByMacro[m] && errorConstraintByMacro[m] !== `daily_${m}`) {
-            xEntry[errorConstraintByMacro[m]] = ing[m];
-          }
         });
+        if (buildErrorModel) {
+          ALL_NUTRIENTS.forEach(k => {
+            const term = errorTermsByNutrient[k];
+            if (!term || !term.evaluable || !Array.isArray(term.constraintNames)) return;
+            const val = ing[k];
+            if (typeof val !== 'number' || !Number.isFinite(val)) return;
+            term.constraintNames.forEach(cName => {
+              if (cName !== `daily_${k}`) {
+                xEntry[cName] = val;
+              }
+            });
+          });
+        }
         if (nutrientBandModel.enabled && nutrientBandModel.participants.length > 0) {
           nutrientBandModel.participants.forEach(p => {
             const val = nutrientBandModel.valuesByNutrient[p.nutrient]?.[i];
@@ -2320,7 +2733,7 @@ export function buildDietMilpModel(customState = state, {
         }
 
         model.variables[v_x] = xEntry;
-      } else if (ing.availability === 'out' || isMeasuredEaten || isTargetExcluded || cannotReachMinQty || nutrientBandModel.excludedIngredientIndices.has(i) || unknownMacroIndices.has(i) || (excludedVarSet && excludedVarSet.has(v_x))) {
+      } else if (ing.availability === 'out' || isMeasuredEaten || isTargetExcluded || cannotReachMinQty || nutrientBandModel.excludedIngredientIndices.has(i) || errorModelMeta.excludedIngredientIndices.has(i) || unknownMacroIndices.has(i) || (excludedVarSet && excludedVarSet.has(v_x))) {
         // Unrecorded item for an OUT ingredient, already-consumed measured ingredient, or target override cannot receive additional planned allocations
         const fixBnd = `fix_${i}`;
         model.constraints[fixBnd] = { equal: 0 };
@@ -2343,10 +2756,20 @@ export function buildDietMilpModel(customState = state, {
 
         macros.forEach(m => {
           xEntry[`daily_${m}`] = ing[m];
-          if (errorConstraintByMacro[m] && errorConstraintByMacro[m] !== `daily_${m}`) {
-            xEntry[errorConstraintByMacro[m]] = ing[m];
-          }
         });
+        if (buildErrorModel) {
+          ALL_NUTRIENTS.forEach(k => {
+            const term = errorTermsByNutrient[k];
+            if (!term || !term.evaluable || !Array.isArray(term.constraintNames)) return;
+            const val = ing[k];
+            if (typeof val !== 'number' || !Number.isFinite(val)) return;
+            term.constraintNames.forEach(cName => {
+              if (cName !== `daily_${k}`) {
+                xEntry[cName] = val;
+              }
+            });
+          });
+        }
         if (nutrientBandModel.enabled && nutrientBandModel.participants.length > 0) {
           nutrientBandModel.participants.forEach(p => {
             const val = nutrientBandModel.valuesByNutrient[p.nutrient]?.[i];
@@ -2451,6 +2874,11 @@ export function buildDietMilpModel(customState = state, {
     customFoodTotals,
     remainingTargets,
     errorConstraintByMacro,
+    errorTermsByNutrient,
+    errorModelMeta: {
+      ...errorModelMeta,
+      excludedIngredientIndices: Array.from(errorModelMeta.excludedIngredientIndices)
+    },
     activeMicroObjectives,
     nutrientBands: {
       enabled: nutrientBandModel.enabled,
@@ -3178,6 +3606,7 @@ export function solveModel(customState = state, {
   excludeUnrecordedIngredientId = null,
   excludeVars = null,
   includeTotalErrorConstraint = null,
+  includeSevenDimErrorModel = false,
   microObjectives = null,
   nutrientBands = null,
   twoStage = undefined,
@@ -3222,6 +3651,7 @@ export function solveModel(customState = state, {
       excludeUnrecordedIngredientId,
       excludeVars,
       includeTotalErrorConstraint,
+      includeSevenDimErrorModel,
       microObjectives: effectiveBandConfig,
       nutrientBands: effectiveBandConfig,
       timeout: effectiveTimeout,

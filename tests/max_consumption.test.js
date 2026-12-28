@@ -41,6 +41,10 @@ import { Persistence } from '../src/io/persistence.js';
 import { solveModel } from '../src/core/solver.js';
 import {
   calculateTotalError,
+  calculateTotalErrorDetails,
+  computeNutrientErrorTerm,
+  getNutrientContributors,
+  formatNutrientContributors,
   validateThreshold,
   validateMaxConsumptionInputs,
   findMaxIngredientConsumption
@@ -50,9 +54,24 @@ import { UI } from '../src/ui/render.js';
 function resetTestState() {
   global.localStorage.clear();
   state.targets = JSON.parse(JSON.stringify(DEFAULT_TARGETS));
+  state.targetModes = {
+    calories: 'exact',
+    protein: 'exact',
+    carbs: 'exact',
+    fat: 'exact',
+    fiber: 'min',
+    sodium: 'max',
+    potassium: 'min'
+  };
   state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
   state.ingredients = JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS));
-  state.ingredients.forEach(ing => ensureIngredientId(ing, state.ingredients));
+  // Single-plan baseline: scale default per-meal caps to cover daily targets
+  state.ingredients.forEach(ing => {
+    ensureIngredientId(ing, state.ingredients);
+    if (ing.name === 'Chicken') ing.maxServings = 15;
+    if (ing.name === 'Yuca') ing.maxServings = 15;
+    if (ing.name === 'Whole Milk') ing.maxServings = 6;
+  });
   state.customFoods = [];
   state.actuals = {};
   state.eatenItems = {};
@@ -150,8 +169,10 @@ export function runMaxConsumptionTestSuite() {
     assert.ok(res.totalError <= 3.0, `Expected error <= 3.0%, got ${res.totalError}`);
     assert.ok(Math.abs(res.equivalentServings - (res.maxQuantity / 50)) < 1e-6);
     assert.ok(res.rawMaxQuantity >= res.maxQuantity - 0.1);
-    assert.ok(res.optimizedResult && res.optimizedResult.mealResults.length === 3);
+    assert.ok(res.optimizedResult && res.optimizedResult.mealResults.length === 1);
     assert.ok(res.limitingConstraints.length > 0);
+    assert.ok(Array.isArray(res.perNutrientBreakdown) && res.perNutrientBreakdown.length === 7, 'Must include all 7 dimensions in breakdown');
+    assert.ok(res.stageCertification && res.stageCertification.stageA && res.stageCertification.stageB);
     // Verify the reported max passes safety self-check via unified findMaxIngredientConsumption
     const verify = findMaxIngredientConsumption('TWIX', { threshold: 3.0, checkQuantity: res.maxQuantity }, state);
     assert.ok(verify.success && verify.compatible && verify.requestedCheck.compatible);
@@ -506,33 +527,53 @@ export function runMaxConsumptionTestSuite() {
     dom['calc-max-consumption-btn'].click();
 
     assert.strictEqual(state.maxTotalError, 4.2, 'Feature-specific override MUST NOT mutate persisted state.maxTotalError');
-    assert.ok(dom['max-consumption-result'].className.includes('result-yes'));
+    assert.ok(dom['max-consumption-result'].className.includes('mc-outcome-feasible'));
+    assert.ok(!dom['max-consumption-result'].className.includes('result-yes'));
     assert.ok(dom['max-consumption-result'].innerHTML.includes('Twix'));
     assert.ok(dom['max-consumption-result'].innerHTML.includes('2.50%'));
-    assert.ok(dom['max-consumption-result'].innerHTML.includes('YES'));
+    assert.ok(dom['max-consumption-result'].innerHTML.includes('FEASIBLE'));
+    assert.ok(dom['max-consumption-result'].innerHTML.includes('Seven-Dimension Nutritional Breakdown'));
+    assert.ok(dom['max-consumption-result'].innerHTML.includes('Dietary Fiber'));
+    assert.ok(dom['max-consumption-result'].innerHTML.includes('Sodium'));
+    assert.ok(dom['max-consumption-result'].innerHTML.includes('Potassium'));
 
     // Check unsafe target amount in UI alongside max safe amount
     dom['max-consumption-check-input'].value = '500';
     dom['calc-max-consumption-btn'].click();
-    assert.ok(dom['max-consumption-result'].className.includes('result-no'));
-    assert.ok(dom['max-consumption-result'].innerHTML.includes('CHECKED AMOUNT EXCEEDS LIMIT'));
-    assert.ok(dom['max-consumption-result'].innerHTML.includes('Maximum safe quantity'));
+    assert.ok(dom['max-consumption-result'].className.includes('mc-outcome-infeasible'));
+    assert.ok(!dom['max-consumption-result'].className.includes('result-no'));
+    assert.ok(dom['max-consumption-result'].innerHTML.includes('EXCEEDS LIMIT'));
+    assert.ok(dom['max-consumption-result'].innerHTML.includes('Maximum feasible quantity'));
 
     // Check safe target amount in UI
     dom['max-consumption-check-input'].value = '50';
     dom['calc-max-consumption-btn'].click();
-    assert.ok(dom['max-consumption-result'].className.includes('result-yes'));
-    assert.ok(dom['max-consumption-result'].innerHTML.includes('CHECKED AMOUNT IS SAFE'));
+    assert.ok(dom['max-consumption-result'].className.includes('mc-outcome-feasible'));
+    assert.ok(dom['max-consumption-result'].innerHTML.includes('WITHIN LIMITS'));
 
     global.document = prevDoc;
 
-    // Verify monochrome CSS (no blue accent hex/rgb) & zero Safety Checker HTML remnants
+    // Verify strictly monochrome CSS (no red/green status tokens or legacy classes)
     const css = fs.readFileSync(path.resolve(__dirname, '../styles/components/max-consumption.css'), 'utf8');
     assert.ok(!css.includes('#3b82f6') && !css.includes('59, 130, 246'), 'CSS must be strictly monochrome');
+    for (const forbidden of [
+      '--status-success', '--status-success-bg', '--status-success-border',
+      '--status-error', '--status-error-bg', '--status-error-border',
+      'result-yes', 'result-no', 'value-yes', 'value-no', 'badge-yes', 'badge-no'
+    ]) {
+      assert.ok(!css.includes(forbidden), `max-consumption.css must not contain forbidden token/selector: ${forbidden}`);
+    }
+    const renderSrc = fs.readFileSync(path.resolve(__dirname, '../src/ui/render.js'), 'utf8');
+    const mscStart = renderSrc.indexOf('renderMaxConsumptionSection(');
+    const mscEnd = renderSrc.indexOf('COLLAPSIBLE_SECTION_IDS:', mscStart);
+    const mscBlock = renderSrc.slice(mscStart, mscEnd);
+    for (const forbidden of ['result-yes', 'result-no', 'value-yes', 'value-no', 'badge-yes', 'badge-no', '--status-success', '--status-error']) {
+      assert.ok(!mscBlock.includes(forbidden), `render.js MSC block must not contain forbidden class/token: ${forbidden}`);
+    }
     const html = fs.readFileSync(path.resolve(__dirname, '../index.html'), 'utf8');
     assert.ok(!html.includes('safety-checker-section'), 'Legacy safety-checker-section must be removed from index.html');
 
-    logPass('MC-10', 'UI auto unit derivation, check amount safety + max calculation, threshold isolation, and monochrome CSS');
+    logPass('MC-10', 'UI auto unit derivation, 7D breakdown, check amount + max, threshold isolation, and monochrome CSS');
   } catch (e) {
     logFail('MC-10', 'UI DOM & CSS verification', e.message);
   }
@@ -676,6 +717,302 @@ export function runMaxConsumptionTestSuite() {
     logPass('MC-13', 'Inventory bound violations & non-monotonic requested-quantity safety verified');
   } catch (e) {
     logFail('MC-13', 'Bound & non-monotonic safety validation', e.message);
+  }
+
+  // [MC-14] Seven-dimension aggregate error & directional min/max semantics
+  try {
+    const mockDeviations = {
+      calories: { state: 'evaluable', mode: 'exact', configured: true, actual: 2040, target: 2000, signedDifference: 40, percentage: 2.0 },
+      protein: { state: 'evaluable', mode: 'exact', configured: true, actual: 147, target: 150, signedDifference: -3, percentage: -2.0 },
+      carbs: { state: 'evaluable', mode: 'exact', configured: true, actual: 200, target: 200, signedDifference: 0, percentage: 0 },
+      fat: { state: 'evaluable', mode: 'exact', configured: true, actual: 60, target: 60, signedDifference: 0, percentage: 0 },
+      // Directional bounds SATISFIED -> must contribute 0% (no penalty!)
+      fiber: { state: 'evaluable', mode: 'min', configured: true, actual: 35, target: 25, signedDifference: 10, percentage: 0 },
+      sodium: { state: 'evaluable', mode: 'max', configured: true, actual: 1800, target: 2300, signedDifference: -500, percentage: 0 },
+      potassium: { state: 'evaluable', mode: 'min', configured: true, actual: 4000, target: 3400, signedDifference: 600, percentage: 0 }
+    };
+    const satDetails = calculateTotalErrorDetails(mockDeviations);
+    assert.ok(Math.abs(satDetails.totalError - 4.0) < 1e-9, `Satisfied directional bounds must add 0%, got ${satDetails.totalError}`);
+    assert.strictEqual(satDetails.evaluatedNutrients.length, 7);
+    assert.strictEqual(satDetails.perNutrient.fiber.errorContribution, 0);
+    assert.strictEqual(satDetails.perNutrient.sodium.errorContribution, 0);
+    assert.strictEqual(satDetails.perNutrient.potassium.errorContribution, 0);
+    const satContribs = getNutrientContributors(mockDeviations).map(c => c.nutrient);
+    assert.ok(!satContribs.includes('fiber') && !satContribs.includes('sodium') && !satContribs.includes('potassium'),
+      'Satisfied directional bounds must never be reported as contributors');
+
+    // Directional bounds VIOLATED -> must contribute exact unfavorable percentage deviations
+    const violDeviations = {
+      ...mockDeviations,
+      fiber: { state: 'evaluable', mode: 'min', configured: true, actual: 20, target: 25, signedDifference: -5, percentage: 20 },
+      sodium: { state: 'evaluable', mode: 'max', configured: true, actual: 2760, target: 2300, signedDifference: 460, percentage: 20 },
+      potassium: { state: 'evaluable', mode: 'min', configured: true, actual: 3060, target: 3400, signedDifference: -340, percentage: 10 }
+    };
+    const violDetails = calculateTotalErrorDetails(violDeviations);
+    assert.ok(Math.abs(violDetails.totalError - 54.0) < 1e-9, `Expected 2+2+20+20+10 = 54%, got ${violDetails.totalError}`);
+    assert.strictEqual(violDetails.perNutrient.fiber.direction, 'below_min');
+    assert.strictEqual(violDetails.perNutrient.sodium.direction, 'above_max');
+    assert.strictEqual(violDetails.perNutrient.potassium.direction, 'below_min');
+
+    // Contributors sorted descending by actual errorContribution
+    const sortedContribs = getNutrientContributors(violDeviations);
+    assert.ok(sortedContribs[0].errorContribution >= sortedContribs[1].errorContribution);
+    assert.ok(sortedContribs[sortedContribs.length - 1].errorContribution <= 2.0 + 1e-9);
+    const formatted = formatNutrientContributors(violDeviations);
+    assert.ok(formatted.some(s => s.includes('Fiber') && s.includes('below min')));
+    assert.ok(formatted.some(s => s.includes('Sodium') && s.includes('above max')));
+    assert.ok(formatted.some(s => s.includes('Potassium') && s.includes('below min')));
+    logPass('MC-14', '7D aggregate error, directional min/max semantics & contributor sorting verified');
+  } catch (e) {
+    logFail('MC-14', '7D error accounting & directional semantics', e.message);
+  }
+
+  // [MC-15] Zero targets, missing/unknown nutrients, and precision checks
+  try {
+    // Zero max target satisfied at 0
+    const zMaxOk = computeNutrientErrorTerm('sodium', { state: 'evaluable', mode: 'max', configured: true, actual: 0, target: 0, signedDifference: 0 });
+    assert.strictEqual(zMaxOk.errorContribution, 0);
+    assert.strictEqual(zMaxOk.zeroTargetViolation, false);
+    assert.strictEqual(zMaxOk.met, true);
+
+    // Zero max target violated at > 0 -> no divide-by-zero, flagged explicitly
+    const zMaxBad = computeNutrientErrorTerm('sodium', { state: 'evaluable', mode: 'max', configured: true, actual: 50, target: 0, signedDifference: 50 });
+    assert.strictEqual(zMaxBad.zeroTargetViolation, true);
+    assert.strictEqual(zMaxBad.percentage, null);
+    assert.strictEqual(zMaxBad.errorContribution, Infinity);
+
+    // Zero min target satisfied at 0 and > 0
+    const zMinOk = computeNutrientErrorTerm('fiber', { state: 'evaluable', mode: 'min', configured: true, actual: 5, target: 0, signedDifference: 5 });
+    assert.strictEqual(zMinOk.errorContribution, 0);
+    assert.strictEqual(zMinOk.met, true);
+
+    // Missing / unevaluable nutrient MUST stay unknown (never 0)
+    const unkDetails = calculateTotalErrorDetails({
+      calories: { state: 'evaluable', mode: 'exact', configured: true, actual: 2000, target: 2000, signedDifference: 0, percentage: 0 },
+      sodium: { state: 'unevaluable', mode: 'max', configured: true, actual: 100, target: 2300, isPartial: true, reason: 'incomplete_intake' }
+    });
+    assert.strictEqual(unkDetails.hasUnknown, true);
+    assert.strictEqual(unkDetails.unknownNutrients.length, 1);
+    assert.strictEqual(unkDetails.unknownNutrients[0].nutrient, 'sodium');
+    assert.strictEqual(unkDetails.perNutrient.sodium.errorContribution, null);
+    assert.strictEqual(unkDetails.perNutrient.sodium.state, 'unknown');
+    logPass('MC-15', 'Zero-target guards & explicit unknown nutrient handling (no zero imputation)');
+  } catch (e) {
+    logFail('MC-15', 'Zero targets & missing nutrient handling', e.message);
+  }
+
+  // [MC-16] Max consumption constrained by Sodium (max boundary)
+  try {
+    resetTestState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 66.6667, sodium: 2000 };
+    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
+    state.ingredients = [
+      { id: 'BASE', name: 'Balanced Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 3, sodium: 100, potassium: 400, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      // Salty snack matches macro ratio PERFECTLY (0% macro error!) but has 500 mg sodium per 100 g
+      { id: 'SALT', name: 'Salty Perfect Macro', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 3, sodium: 500, potassium: 400, minServings: 0, maxServings: 10, quantityMode: 'continuous', availability: 'normal' }
+    ];
+    // Total 10 servings needed for macros. Let s = SALT servings, 10 - s = BASE servings.
+    // Sodium = 500*s + 100*(10-s) = 1000 + 400*s <= 2000 * 1.05 = 2100 => s <= 2.75 servings = 275 g!
+    const res = findMaxIngredientConsumption('SALT', { threshold: 5.0 }, state);
+    assert.ok(res.success && res.feasible, `Expected feasible sodium-constrained solve, got ${res.status}`);
+    assert.ok(res.maxQuantity >= 270 && res.maxQuantity <= 275.1, `Expected ~275g SALT limited by sodium, got ${res.maxQuantity}`);
+    assert.strictEqual(res.limitingReason, 'NUTRITIONAL_ERROR');
+    assert.ok(res.contributors.some(c => c.nutrient === 'sodium'), 'Sodium must be identified as an error contributor');
+    assert.ok(res.limitingConstraints.some(l => l.includes('Sodium')), `Limiting constraints must mention Sodium, got ${JSON.stringify(res.limitingConstraints)}`);
+    // Check that 300 g exceeds threshold via sodium
+    const over = findMaxIngredientConsumption('SALT', { threshold: 5.0, checkQuantity: 300 }, state);
+    assert.ok(!over.compatible && over.requestedCheck.totalError > 5.0, `Expected 300 g SALT to violate sodium error limit, got ${over.requestedCheck.totalError}`);
+    logPass('MC-16', `Sodium-constrained MSC exact limit (${res.maxQuantity} g, err=${res.totalError.toFixed(2)}%)`);
+  } catch (e) {
+    logFail('MC-16', 'Sodium-constrained max consumption', e.message);
+  }
+
+  // [MC-17] Max consumption constrained by Fiber (min boundary)
+  try {
+    resetTestState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 66.6667, fiber: 30 };
+    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
+    state.ingredients = [
+      { id: 'HIFB', name: 'High Fiber Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 5, sodium: 0, potassium: 0, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      // Zero-fiber snack with identical macro ratio: 5*(10-s) >= 30*(1 - 0.05) = 28.5 => 50 - 5s >= 28.5 => s <= 4.3 servings = 430 g
+      { id: 'NOFB', name: 'Zero Fiber Food', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 0, sodium: 0, potassium: 0, minServings: 0, maxServings: 10, quantityMode: 'continuous', availability: 'normal' }
+    ];
+    const res = findMaxIngredientConsumption('NOFB', { threshold: 5.0 }, state);
+    assert.ok(res.success && res.feasible);
+    assert.ok(res.maxQuantity >= 425 && res.maxQuantity <= 430.1, `Expected ~430g NOFB limited by fiber, got ${res.maxQuantity}`);
+    assert.strictEqual(res.limitingReason, 'NUTRITIONAL_ERROR');
+    assert.ok(res.contributors.some(c => c.nutrient === 'fiber'), 'Fiber must be identified as contributor');
+    assert.ok(res.limitingConstraints.some(l => l.includes('Fiber')), `Limiting constraints must mention Fiber, got ${JSON.stringify(res.limitingConstraints)}`);
+    // Baseline at q=0 has 50g fiber (> 30g min) -> MUST have 0% fiber error (no penalty for exceeding min!)
+    assert.strictEqual(res.perNutrientBreakdown.find(r => r.nutrient === 'fiber').baselineErrorContribution, 0,
+      'Excess fiber at q=0 must have 0% error contribution');
+    assert.ok(res.errorBeforeConsumption < 1e-3, `Baseline total error should be ~0%, got ${res.errorBeforeConsumption}`);
+    logPass('MC-17', `Fiber-constrained MSC exact limit (${res.maxQuantity} g, baseline fiber excess 0% error)`);
+  } catch (e) {
+    logFail('MC-17', 'Fiber-constrained max consumption', e.message);
+  }
+
+  // [MC-18] Max consumption constrained by Potassium (min boundary)
+  try {
+    resetTestState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 66.6667, potassium: 3000 };
+    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
+    state.ingredients = [
+      { id: 'HIK1', name: 'High K Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 0, sodium: 0, potassium: 400, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      // 0 mg K with identical macro ratio: 400*(10-s) >= 3000*(1 - 0.10) = 2700 => s <= 3.25 servings = 325 g
+      { id: 'LOK1', name: 'Zero K Food', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 0, sodium: 0, potassium: 0, minServings: 0, maxServings: 10, quantityMode: 'continuous', availability: 'normal' }
+    ];
+    const res = findMaxIngredientConsumption('LOK1', { threshold: 10.0 }, state);
+    assert.ok(res.success && res.feasible);
+    assert.ok(res.maxQuantity >= 320 && res.maxQuantity <= 325.1, `Expected ~325g LOK1 limited by potassium, got ${res.maxQuantity}`);
+    assert.ok(res.contributors.some(c => c.nutrient === 'potassium'));
+    assert.ok(res.limitingConstraints.some(l => l.includes('Potassium')));
+    logPass('MC-18', `Potassium-constrained MSC exact limit (${res.maxQuantity} g)`);
+  } catch (e) {
+    logFail('MC-18', 'Potassium-constrained max consumption', e.message);
+  }
+
+  // [MC-19] Simultaneous 7-dimension constraints & Stage B cannot compromise Stage A max
+  try {
+    resetTestState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 66.6667, fiber: 25, sodium: 2000, potassium: 3000 };
+    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
+    state.ingredients = [
+      { id: 'BAL1', name: 'Complete Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 3, sodium: 100, potassium: 350, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      { id: 'MIX1', name: 'Salty Low-Fiber Treat', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 0, sodium: 400, potassium: 0, minServings: 0, maxServings: 10, quantityMode: 'continuous', availability: 'normal' }
+    ];
+    // At s=0: fiber=30>=25 (0%), Na=1000<=2000 (0%), K=3500>=3000 (0%) -> error = 0%
+    // Increasing s worsens Na, fiber, and K simultaneously!
+    const res = findMaxIngredientConsumption('MIX1', { threshold: 10.0 }, state);
+    assert.ok(res.success && res.feasible);
+    assert.ok(res.maxQuantity > 0 && res.maxQuantity < 350);
+    assert.ok(res.totalError <= 10.0 + 1e-6);
+    assert.strictEqual(res.errorDetails.evaluatedNutrients.length, 7);
+    assert.ok(res.errorBeforeConsumption < 0.01, `Baseline error should be 0%, got ${res.errorBeforeConsumption}`);
+    assert.ok(res.errorAfterConsumption > res.errorBeforeConsumption, 'More MIX1 worsens total error');
+    assert.strictEqual(res.maxProducesMinError, false, 'Must NOT falsely claim max consumption produces minimum error');
+    assert.ok(res.recommendedError < 0.01, `Recommended (min-error) quantity should achieve ~0% error, got ${res.recommendedError}`);
+    assert.ok(res.recommendedQuantity < res.maxQuantity, 'Recommended quantity must be strictly below maxQuantity when eating less lowers error');
+    // Verify Stage B strictly preserved Stage A maximum
+    assert.ok(Math.abs(res.maxQuantity - res.rawMaxQuantity) <= 0.11, `Stage B must preserve Stage A max (${res.rawMaxQuantity} vs ${res.maxQuantity})`);
+    logPass('MC-19', `7D simultaneous constraints: max=${res.maxQuantity} g (err=${res.totalError.toFixed(2)}%) vs recommended=${res.recommendedQuantity} g (err=0%)`);
+  } catch (e) {
+    logFail('MC-19', '7D simultaneous constraints & Stage A preservation', e.message);
+  }
+
+  // [MC-20] More consumption IMPROVES total 7D error & Stage B minimizes error at fixed max
+  try {
+    resetTestState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 66.6667, fiber: 25, sodium: 2300, potassium: 3000 };
+    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
+    state.ingredients = [
+      // Low fiber, low K base -> error at q=0 is large!
+      { id: 'LOWB', name: 'Low Micro Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 1, sodium: 100, potassium: 150, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      // High fiber, high K supplement -> eating MORE reduces 7D error to 0%!
+      { id: 'SUP1', name: 'Fiber K Booster', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 5, sodium: 50, potassium: 500, minServings: 0, maxServings: 6, quantityMode: 'continuous', availability: 'normal' }
+    ];
+    const res = findMaxIngredientConsumption('SUP1', { threshold: 10.0 }, state);
+    assert.ok(res.success && res.feasible);
+    assert.ok(res.maxQuantity >= 599.9, `Should reach full 600g cap, got ${res.maxQuantity}`);
+    assert.strictEqual(res.limitingReason, 'SERVING_BOUND');
+    assert.ok(res.errorBeforeConsumption > 50, `Expected high baseline error, got ${res.errorBeforeConsumption}`);
+    assert.ok(res.errorAfterConsumption < 0.01, `Expected 0% error at 600g SUP1, got ${res.errorAfterConsumption}`);
+    assert.ok(res.errorDelta < -50, 'Error delta must show substantial improvement');
+    assert.strictEqual(res.maxProducesMinError, true);
+    assert.strictEqual(res.perNutrientBreakdown.find(r => r.nutrient === 'fiber').change, 'improved');
+    assert.strictEqual(res.perNutrientBreakdown.find(r => r.nutrient === 'potassium').change, 'improved');
+    // Satisfied sodium must NOT be listed as a contributor or limiting
+    assert.ok(!res.contributors.some(c => c.nutrient === 'sodium'));
+    logPass('MC-20', `Consumption improves 7D error (${res.errorBeforeConsumption.toFixed(1)}% -> ${res.errorAfterConsumption.toFixed(2)}%)`);
+  } catch (e) {
+    logFail('MC-20', 'Consumption improving total error', e.message);
+  }
+
+  // [MC-21] Target ingredient missing a configured micro stays UNKNOWN (never imputed as 0)
+  try {
+    resetTestState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 66.6667, sodium: 2000 };
+    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
+    state.ingredients = [
+      { id: 'KNO1', name: 'Known Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, sodium: 100, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      { id: 'UNK1', name: 'Unknown Sodium Food', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, sodium: '', minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' }
+    ];
+    const res = findMaxIngredientConsumption('UNK1', { threshold: 5.0 }, state);
+    assert.ok(res.success && res.feasible);
+    assert.ok(res.missingTargetNutrients.includes('sodium'), 'Must flag sodium as missing on target ingredient');
+    assert.ok(res.unknownNutrients.some(u => u.nutrient === 'sodium'), 'Sodium must remain unknown in errorDetails');
+    const naRow = res.perNutrientBreakdown.find(r => r.nutrient === 'sodium');
+    assert.strictEqual(naRow.state, 'unknown');
+    assert.strictEqual(naRow.change, 'unknown');
+    assert.ok(res.dataNotices.some(n => n.toLowerCase().includes('sodium')));
+    logPass('MC-21', 'Missing target-ingredient sodium stays explicitly unknown (never coerced to 0)');
+  } catch (e) {
+    logFail('MC-21', 'Unknown target ingredient nutrient honesty', e.message);
+  }
+
+  // [MC-22] Stage B min-error strictly beats Stage A arbitrary diet without lowering maxQuantity
+  try {
+    resetTestState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60, sodium: 1500 };
+    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 5 };
+    state.ingredients = [
+      // Identical macros, LOW sodium
+      { id: 'LOWS', name: 'Low Na Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, sodium: 100, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      // Identical macros, HIGH sodium (gives Stage A slack to pick suboptimal Na <= threshold)
+      { id: 'HIGS', name: 'High Na Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, sodium: 300, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      // Target ingredient capped at 2 servings (200g)
+      { id: 'TGT1', name: 'Capped Target', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, sodium: 200, minServings: 0, maxServings: 2, quantityMode: 'continuous', availability: 'normal' }
+    ];
+    const res = findMaxIngredientConsumption('TGT1', { threshold: 10.0 }, state);
+    assert.ok(res.success && res.feasible);
+    assert.strictEqual(res.maxQuantity, 200, 'Must preserve exact 200g max');
+    assert.ok(res.totalError < 1e-4, `Stage B must minimize sodium error to 0% at fixed 200g max, got ${res.totalError}`);
+    assert.strictEqual(res.limitingReason, 'SERVING_BOUND');
+    // Determinism check: repeat solve must return identical values
+    const res2 = findMaxIngredientConsumption('TGT1', { threshold: 10.0 }, state);
+    assert.strictEqual(res.maxQuantity, res2.maxQuantity);
+    assert.ok(Math.abs(res.totalError - res2.totalError) < 1e-9);
+    logPass('MC-22', 'Stage B minimizes error to 0% at fixed maxQuantity & deterministic across repeats');
+  } catch (e) {
+    logFail('MC-22', 'Stage B min-error at fixed max & determinism', e.message);
+  }
+
+  // [MC-23] Unit conversion (kg -> g) & availability cap limiting reason
+  try {
+    resetTestState();
+    state.ingredients.push({
+      id: 'CNV1',
+      name: 'Convertible Food',
+      servingSize: 100,
+      unit: 'g',
+      calories: 180,
+      protein: 10,
+      carbs: 20,
+      fat: 6,
+      minServings: 0,
+      maxServings: 10,
+      quantityMode: 'continuous',
+      availability: 'low' // cap = 3.0 servings = 300 g
+    });
+    const res = findMaxIngredientConsumption('CNV1', { threshold: 5.0, maxQuantity: 0.25, unit: 'kg', respectBounds: true }, state);
+    assert.ok(res.success && res.feasible);
+    assert.ok(Math.abs(res.maxQuantity - 250) < 1e-5, `0.25 kg cap must convert to 250 g, got ${res.maxQuantity}`);
+    assert.strictEqual(res.limitingReason, 'USER_MAX_LIMIT');
+
+    const resAvail = findMaxIngredientConsumption('CNV1', { threshold: 20.0, respectBounds: true }, state);
+    assert.ok(resAvail.success && resAvail.feasible);
+    assert.ok(Math.abs(resAvail.maxQuantity - 300) < 1e-5, `Low availability must cap at 300 g, got ${resAvail.maxQuantity}`);
+    assert.strictEqual(resAvail.limitingReason, 'AVAILABILITY_CAP');
+    logPass('MC-23', 'Unit conversion (kg -> g), USER_MAX_LIMIT & AVAILABILITY_CAP verified');
+  } catch (e) {
+    logFail('MC-23', 'Unit conversion & cap limiting reason', e.message);
   }
 
   resetTestState();

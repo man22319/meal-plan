@@ -1,9 +1,15 @@
 // ══════════════════════════════════════════
-// MAXIMUM SINGLE-INGREDIENT CONSUMPTION
+// MAXIMUM SINGLE-INGREDIENT CONSUMPTION (MSC)
 // ══════════════════════════════════════════
-// Calculates the maximum feasible quantity of a selected ingredient that can be
-// consumed while keeping total nutritional error <= user-defined threshold and
-// allowing the remaining diet to re-optimize around that quantity.
+// Seven-dimension nutritional optimization, minimum-error refinement at fixed
+// maximum consumption, tradeoff diagnostics, and full constraint transparency.
+//
+// Stage A: Maximize feasible ingredient consumption subject to availability,
+//          serving bounds, hard constraints, and 7D total error <= threshold.
+// Stage B: Minimize aggregate 7D unfavorable percentage error while strictly
+//          fixing consumption at the Stage A verified maximum quantity q*.
+// Stage C: Compute tradeoff diagnostics (baseline q=0, interior samples, q*,
+//          limiting reason, per-nutrient breakdown, and certification status).
 
 import {
   state,
@@ -13,54 +19,516 @@ import {
 import {
   buildDietMilpModel,
   executeMilpSolve,
-  solveModel,
   extractResults,
   computeMinHardServings,
-  sortIngredientsCanonically,
   getActualRecord,
-  getEatenItemRecord
+  getEatenItemRecord,
+  CERTIFICATION_STATUS
 } from './solver.js';
 import { resolveMealItemLock } from './consumptionLock.js';
 import {
   resolveIngredientMeasurement,
   validateIngredientMacros,
-  createCustomFoodFromIngredient,
   parseRange
 } from './customFoods.js';
+import {
+  PRIMARY_MACROS,
+  ADDITIONAL_NUTRIENTS,
+  ALL_NUTRIENTS,
+  NUTRIENT_META,
+  TARGET_MODES,
+  parseOptionalNutrient,
+  resolveTargetMode,
+  normalizeTargetConfig
+} from './nutrients.js';
 import { convertQuantity } from './units.js';
 import { Validation } from './validation.js';
 import { PRECISION } from './precision.js';
 import { formatQuantity, formatPercent } from './formatters.js';
 
-const MACROS = ['calories', 'protein', 'carbs', 'fat'];
 const AVAILABILITY_CAPS = {
   low: 3.0,
   limited: 2.0
 };
 const ERROR_TOLERANCE_EPS = 1e-7;
+const CONTRIBUTOR_MIN_PCT = 0.005;
+const ZERO_TARGET_EPS = 1e-6;
+const TRADEOFF_TIE_EPS = 1e-4;
+
+export const MSC_THRESHOLD_SCALE_NOTE =
+  'Aggregate error sums unfavorable percentage deviations (w_i = 1, s_i = configured target/boundary) across all configured, evaluable dimensions among calories, protein, carbs, fat, fiber, sodium, and potassium. Directional bounds (min/max/range) contribute 0% when satisfied. For diets with only primary macros configured, the scale is identical to the prior 4-macro metric; when fiber, sodium, or potassium targets are configured and violated, existing maxTotalError thresholds become stricter.';
 
 /**
- * Calculates the total nutritional error percentage from a solver result.
- * Sums the absolute percentage deviations across primary macronutrient and
- * energy targets (calories, protein, carbs, fat).
+ * Computes the canonical error term for a single nutrient deviation entry.
+ * Preserves directional semantics (exact, min, max, range), zero-target safety,
+ * and explicit unknown/unconfigured states without coercing missing values to 0.
+ *
+ * @param {string} nutrient - Canonical nutrient key from ALL_NUTRIENTS.
+ * @param {object|null|undefined} dev - Entry from combinedDeviations / deviations.
+ * @returns {object} Normalized error term descriptor.
+ */
+export function computeNutrientErrorTerm(nutrient, dev) {
+  const meta = NUTRIENT_META[nutrient] || { key: nutrient, label: nutrient, unit: '', decimals: 1 };
+
+  if (!dev || typeof dev !== 'object') {
+    return {
+      nutrient,
+      label: meta.label,
+      unit: meta.unit,
+      decimals: meta.decimals,
+      state: 'unconfigured',
+      mode: resolveTargetMode(nutrient),
+      configured: false,
+      evaluable: false,
+      actual: null,
+      target: null,
+      targetRange: null,
+      signedDifference: null,
+      unfavorableDeviation: 0,
+      percentage: null,
+      errorContribution: 0,
+      direction: 'none',
+      met: null,
+      zeroTargetViolation: false,
+      reason: null
+    };
+  }
+
+  // Unconfigured dimension (no target set)
+  if (dev.configured === false || dev.state === 'unconfigured') {
+    return {
+      nutrient,
+      label: meta.label,
+      unit: meta.unit,
+      decimals: meta.decimals,
+      state: 'unconfigured',
+      mode: dev.mode || resolveTargetMode(nutrient),
+      configured: false,
+      evaluable: false,
+      actual: typeof dev.actual === 'number' && Number.isFinite(dev.actual) ? dev.actual : null,
+      target: null,
+      targetRange: null,
+      signedDifference: null,
+      unfavorableDeviation: 0,
+      percentage: null,
+      errorContribution: 0,
+      direction: 'none',
+      met: null,
+      zeroTargetViolation: false,
+      reason: null
+    };
+  }
+
+  // Explicitly unevaluable / missing nutritional data
+  if (dev.state === 'unevaluable') {
+    return {
+      nutrient,
+      label: meta.label,
+      unit: meta.unit,
+      decimals: meta.decimals,
+      state: 'unknown',
+      mode: dev.mode || resolveTargetMode(nutrient),
+      configured: true,
+      evaluable: false,
+      actual: typeof dev.actual === 'number' && Number.isFinite(dev.actual) ? dev.actual : null,
+      target: typeof dev.target === 'number' && Number.isFinite(dev.target) ? dev.target : null,
+      targetRange: dev.targetRange || null,
+      signedDifference: null,
+      unfavorableDeviation: null,
+      percentage: null,
+      errorContribution: null,
+      direction: 'unknown',
+      met: null,
+      zeroTargetViolation: false,
+      reason: dev.reason || 'missing_intake'
+    };
+  }
+
+  const mode = dev.mode || resolveTargetMode(nutrient);
+  const actual = typeof dev.actual === 'number' && Number.isFinite(dev.actual) ? dev.actual : null;
+  const target = typeof dev.target === 'number' && Number.isFinite(dev.target) ? dev.target : null;
+  const targetRange = dev.targetRange || null;
+
+  // Handle range target explicitly
+  if (mode === TARGET_MODES.RANGE && targetRange && typeof actual === 'number') {
+    const { min, max } = targetRange;
+    if (min !== null && actual < min - ZERO_TARGET_EPS) {
+      const shortfall = min - actual;
+      const pct = min > 0 ? (shortfall / min) * 100 : null;
+      return {
+        nutrient,
+        label: meta.label,
+        unit: meta.unit,
+        decimals: meta.decimals,
+        state: 'evaluable',
+        mode,
+        configured: true,
+        evaluable: true,
+        actual,
+        target: null,
+        targetRange,
+        signedDifference: actual - min,
+        unfavorableDeviation: shortfall,
+        percentage: pct !== null ? -pct : null,
+        errorContribution: pct !== null ? pct : Infinity,
+        direction: 'below_range',
+        met: false,
+        zeroTargetViolation: min === 0,
+        reason: min === 0 ? 'zero_target_violation' : null
+      };
+    }
+    if (max !== null && actual > max + ZERO_TARGET_EPS) {
+      const excess = actual - max;
+      const pct = max > 0 ? (excess / max) * 100 : null;
+      return {
+        nutrient,
+        label: meta.label,
+        unit: meta.unit,
+        decimals: meta.decimals,
+        state: 'evaluable',
+        mode,
+        configured: true,
+        evaluable: true,
+        actual,
+        target: null,
+        targetRange,
+        signedDifference: actual - max,
+        unfavorableDeviation: excess,
+        percentage: pct !== null ? pct : null,
+        errorContribution: pct !== null ? pct : Infinity,
+        direction: 'above_range',
+        met: false,
+        zeroTargetViolation: max === 0,
+        reason: max === 0 ? 'zero_target_violation' : null
+      };
+    }
+    return {
+      nutrient,
+      label: meta.label,
+      unit: meta.unit,
+      decimals: meta.decimals,
+      state: 'evaluable',
+      mode,
+      configured: true,
+      evaluable: true,
+      actual,
+      target: null,
+      targetRange,
+      signedDifference: 0,
+      unfavorableDeviation: 0,
+      percentage: 0,
+      errorContribution: 0,
+      direction: 'within_range',
+      met: true,
+      zeroTargetViolation: false,
+      reason: null
+    };
+  }
+
+  // Handle minimum target (e.g., fiber, potassium, optional protein min)
+  if (mode === TARGET_MODES.MIN) {
+    if (actual !== null && target !== null) {
+      const diff = actual - target;
+      const shortfall = target - actual > ZERO_TARGET_EPS ? target - actual : 0;
+      const pct = shortfall > 0
+        ? (target > 0 ? (shortfall / target) * 100 : null)
+        : 0;
+      const direction = shortfall > 0 ? 'below_min' : (diff > ZERO_TARGET_EPS ? 'above_min' : 'at_min');
+      return {
+        nutrient,
+        label: meta.label,
+        unit: meta.unit,
+        decimals: meta.decimals,
+        state: 'evaluable',
+        mode,
+        configured: true,
+        evaluable: true,
+        actual,
+        target,
+        targetRange: null,
+        signedDifference: diff,
+        unfavorableDeviation: shortfall,
+        percentage: shortfall > 0 ? (pct !== null ? -pct : null) : 0,
+        errorContribution: shortfall > 0 ? (pct !== null ? pct : 0) : 0,
+        direction,
+        met: shortfall === 0,
+        zeroTargetViolation: false,
+        reason: null
+      };
+    }
+  }
+
+  // Handle maximum target (e.g., sodium)
+  if (mode === TARGET_MODES.MAX) {
+    if (actual !== null && target !== null) {
+      const diff = actual - target;
+      const excess = actual - target > ZERO_TARGET_EPS ? actual - target : 0;
+      if (excess > 0 && target === 0) {
+        return {
+          nutrient,
+          label: meta.label,
+          unit: meta.unit,
+          decimals: meta.decimals,
+          state: 'evaluable',
+          mode,
+          configured: true,
+          evaluable: true,
+          actual,
+          target: 0,
+          targetRange: null,
+          signedDifference: diff,
+          unfavorableDeviation: excess,
+          percentage: null,
+          errorContribution: Infinity,
+          direction: 'above_max',
+          met: false,
+          zeroTargetViolation: true,
+          reason: 'zero_target_violation'
+        };
+      }
+      const pct = excess > 0
+        ? (target > 0 ? (excess / target) * 100 : 0)
+        : 0;
+      const direction = excess > 0 ? 'above_max' : (diff < -ZERO_TARGET_EPS ? 'below_max' : 'at_max');
+      return {
+        nutrient,
+        label: meta.label,
+        unit: meta.unit,
+        decimals: meta.decimals,
+        state: 'evaluable',
+        mode,
+        configured: true,
+        evaluable: true,
+        actual,
+        target,
+        targetRange: null,
+        signedDifference: diff,
+        unfavorableDeviation: excess,
+        percentage: excess > 0 ? pct : 0,
+        errorContribution: excess > 0 ? pct : 0,
+        direction,
+        met: excess === 0,
+        zeroTargetViolation: false,
+        reason: null
+      };
+    }
+  }
+
+  // Exact target (or minimal { absolute, percentage } deviation record from solver diagnostics)
+  const signedDiff = (typeof dev.signedDifference === 'number' && Number.isFinite(dev.signedDifference))
+    ? dev.signedDifference
+    : (typeof dev.absolute === 'number' && Number.isFinite(dev.absolute) ? dev.absolute : null);
+
+  if (actual !== null && target === 0) {
+    const absDiff = Math.abs(actual);
+    const violated = absDiff > ZERO_TARGET_EPS;
+    return {
+      nutrient,
+      label: meta.label,
+      unit: meta.unit,
+      decimals: meta.decimals,
+      state: 'evaluable',
+      mode: TARGET_MODES.EXACT,
+      configured: true,
+      evaluable: true,
+      actual,
+      target: 0,
+      targetRange: null,
+      signedDifference: actual,
+      unfavorableDeviation: violated ? absDiff : 0,
+      percentage: violated ? null : 0,
+      errorContribution: violated ? Infinity : 0,
+      direction: violated ? 'above' : 'on_target',
+      met: !violated,
+      zeroTargetViolation: violated,
+      reason: violated ? 'zero_target_violation' : null
+    };
+  }
+
+  let pct = null;
+  if (typeof dev.percentage === 'number' && Number.isFinite(dev.percentage)) {
+    pct = dev.percentage;
+  } else if (signedDiff !== null && target !== null && target > 0) {
+    pct = (signedDiff / target) * 100;
+  }
+
+  // If a minimal directional record arrived without actual/target
+  if (mode === TARGET_MODES.MIN && typeof pct === 'number') {
+    const unfavorablePct = pct < 0 ? Math.abs(pct) : 0;
+    return {
+      nutrient,
+      label: meta.label,
+      unit: meta.unit,
+      decimals: meta.decimals,
+      state: 'evaluable',
+      mode,
+      configured: true,
+      evaluable: true,
+      actual,
+      target,
+      targetRange: null,
+      signedDifference: signedDiff,
+      unfavorableDeviation: (signedDiff !== null && signedDiff < 0) ? Math.abs(signedDiff) : 0,
+      percentage: pct < 0 ? pct : 0,
+      errorContribution: unfavorablePct,
+      direction: pct < -ZERO_TARGET_EPS ? 'below_min' : 'above_min',
+      met: unfavorablePct <= ZERO_TARGET_EPS,
+      zeroTargetViolation: false,
+      reason: null
+    };
+  }
+  if (mode === TARGET_MODES.MAX && typeof pct === 'number') {
+    const unfavorablePct = pct > 0 ? pct : 0;
+    return {
+      nutrient,
+      label: meta.label,
+      unit: meta.unit,
+      decimals: meta.decimals,
+      state: 'evaluable',
+      mode,
+      configured: true,
+      evaluable: true,
+      actual,
+      target,
+      targetRange: null,
+      signedDifference: signedDiff,
+      unfavorableDeviation: (signedDiff !== null && signedDiff > 0) ? signedDiff : 0,
+      percentage: pct > 0 ? pct : 0,
+      errorContribution: unfavorablePct,
+      direction: pct > ZERO_TARGET_EPS ? 'above_max' : 'below_max',
+      met: unfavorablePct <= ZERO_TARGET_EPS,
+      zeroTargetViolation: false,
+      reason: null
+    };
+  }
+
+  const absDiff = signedDiff !== null ? Math.abs(signedDiff) : null;
+  const errContrib = pct !== null ? Math.abs(pct) : 0;
+  const direction = signedDiff === null
+    ? 'none'
+    : (signedDiff > ZERO_TARGET_EPS ? 'above' : (signedDiff < -ZERO_TARGET_EPS ? 'below' : 'on_target'));
+
+  return {
+    nutrient,
+    label: meta.label,
+    unit: meta.unit,
+    decimals: meta.decimals,
+    state: 'evaluable',
+    mode: TARGET_MODES.EXACT,
+    configured: true,
+    evaluable: true,
+    actual,
+    target,
+    targetRange: null,
+    signedDifference: signedDiff,
+    unfavorableDeviation: absDiff !== null ? absDiff : 0,
+    percentage: pct,
+    errorContribution: errContrib,
+    direction,
+    met: typeof dev.met === 'boolean' ? dev.met : (errContrib <= ZERO_TARGET_EPS),
+    zeroTargetViolation: false,
+    reason: null
+  };
+}
+
+/**
+ * Computes the complete seven-dimension nutritional error breakdown from a
+ * solver result or deviations map.
+ *
+ * Aggregate error formula:
+ *   E = sum_{i in configured & evaluable} (unfavorable_deviation_i / scale_i) * 100
+ *
+ * @param {object} resultOrDeviations - Solver result or combinedDeviations map.
+ * @returns {object} Detailed error breakdown across all 7 canonical nutrients.
+ */
+export function calculateTotalErrorDetails(resultOrDeviations) {
+  if (!resultOrDeviations || typeof resultOrDeviations !== 'object') {
+    return {
+      totalError: Infinity,
+      perNutrient: {},
+      configuredNutrients: [],
+      evaluatedNutrients: [],
+      unknownNutrients: [],
+      unconfiguredNutrients: [],
+      zeroTargetViolations: [],
+      hasUnknown: false,
+      formula: 'E = Σ (unfavorable deviation_i / scale_i) × 100%'
+    };
+  }
+
+  const devs = resultOrDeviations.combinedDeviations
+    || resultOrDeviations.deviations
+    || resultOrDeviations;
+  if (!devs || typeof devs !== 'object') {
+    return {
+      totalError: Infinity,
+      perNutrient: {},
+      configuredNutrients: [],
+      evaluatedNutrients: [],
+      unknownNutrients: [],
+      unconfiguredNutrients: [],
+      zeroTargetViolations: [],
+      hasUnknown: false,
+      formula: 'E = Σ (unfavorable deviation_i / scale_i) × 100%'
+    };
+  }
+
+  const perNutrient = {};
+  const configuredNutrients = [];
+  const evaluatedNutrients = [];
+  const unknownNutrients = [];
+  const unconfiguredNutrients = [];
+  const zeroTargetViolations = [];
+  let sum = 0;
+  let hasInf = false;
+
+  for (const k of ALL_NUTRIENTS) {
+    const term = computeNutrientErrorTerm(k, devs[k]);
+    perNutrient[k] = term;
+    if (term.state === 'unconfigured') {
+      unconfiguredNutrients.push(k);
+    } else if (term.state === 'unknown') {
+      configuredNutrients.push(k);
+      unknownNutrients.push(term);
+    } else if (term.state === 'evaluable') {
+      configuredNutrients.push(k);
+      evaluatedNutrients.push(k);
+      if (term.zeroTargetViolation || !Number.isFinite(term.errorContribution)) {
+        zeroTargetViolations.push(term);
+        hasInf = true;
+      } else {
+        sum += term.errorContribution;
+      }
+    }
+  }
+
+  return {
+    totalError: hasInf ? Infinity : sum,
+    perNutrient,
+    configuredNutrients,
+    evaluatedNutrients,
+    unknownNutrients,
+    unconfiguredNutrients,
+    zeroTargetViolations,
+    hasUnknown: unknownNutrients.length > 0,
+    formula: 'E = Σ (unfavorable deviation_i / scale_i) × 100%'
+  };
+}
+
+/**
+ * Calculates the total seven-dimension nutritional error percentage from a
+ * solver result. Sums unfavorable percentage deviations across all configured,
+ * evaluable dimensions among calories, protein, carbs, fat, fiber, sodium,
+ * and potassium.
  *
  * @param {object} result - Solver result containing combinedDeviations or deviations.
- * @returns {number} Full precision total error percentage.
+ * @returns {number} Full precision total error percentage (or Infinity on invalid / zero-target violation).
  */
 export function calculateTotalError(result) {
   if (!result || typeof result !== 'object') return Infinity;
   const devs = result.combinedDeviations || result.deviations;
   if (!devs || typeof devs !== 'object') return Infinity;
-
-  let sum = 0;
-  for (const m of MACROS) {
-    const dev = devs[m];
-    const pct = (dev && typeof dev.percentage === 'number' && !isNaN(dev.percentage))
-      ? Math.abs(dev.percentage)
-      : 0;
-    sum += pct;
-  }
-  return sum;
+  return calculateTotalErrorDetails(devs).totalError;
 }
 
 /**
@@ -152,6 +620,20 @@ export function validateMaxConsumptionInputs(foodId, options = {}, customState =
     return { valid: false, error: macroCheck.error };
   }
 
+  // Parse optional additional nutrients WITHOUT coercing missing values to 0
+  const nutrientsPerServing = { ...macroCheck.macros };
+  const missingTargetNutrients = [];
+  const targets = s?.targets || {};
+  const targetModes = s?.targetModes || {};
+  for (const k of ADDITIONAL_NUTRIENTS) {
+    const parsed = parseOptionalNutrient(ingredient[k]);
+    nutrientsPerServing[k] = parsed;
+    const tCfg = normalizeTargetConfig(k, targets[k], targetModes);
+    if (tCfg.configured && tCfg.valid && parsed === null) {
+      missingTargetNutrients.push(k);
+    }
+  }
+
   let requestedQuantity = null;
   const rawCheckQty = options?.checkQuantity;
   if (rawCheckQty !== undefined && rawCheckQty !== null && rawCheckQty !== '') {
@@ -200,7 +682,7 @@ export function validateMaxConsumptionInputs(foodId, options = {}, customState =
   }
 
   const estimatedNutrients = [];
-  for (const m of MACROS) {
+  for (const m of PRIMARY_MACROS) {
     if (macroCheck.confidence[m] === 'estimated') {
       const rawRange = ingredient.ranges?.[m] ?? ingredient[`${m}Range`] ?? ingredient[m]?.range;
       const parsed = parseRange(rawRange);
@@ -215,7 +697,11 @@ export function validateMaxConsumptionInputs(foodId, options = {}, customState =
     valid: true,
     ingredient,
     meta,
-    macroCheck,
+    macroCheck: {
+      ...macroCheck,
+      nutrients: nutrientsPerServing
+    },
+    missingTargetNutrients,
     threshold: threshVal.value,
     requestedQuantity,
     maxQuantityConstraint,
@@ -296,11 +782,58 @@ function computeIngredientServingBounds(ingredient, s, meta, { maxQuantityConstr
   };
 }
 
+/**
+ * Derives a tight, mathematically valid upper bound on s_target from upper-bounded
+ * nutrient constraints and the total_error threshold when no explicit serving cap exists.
+ * Returns Infinity if no upper-bounded nutrient has a positive coefficient (truly unbounded).
+ */
+function deriveTightTargetUpperBound(built, macroCheck, lpThreshold) {
+  const errorTerms = built.errorTermsByNutrient || {};
+  const nutrients = macroCheck.nutrients || macroCheck.macros || {};
+  const tolFraction = (typeof lpThreshold === 'number' && Number.isFinite(lpThreshold) && lpThreshold >= 0)
+    ? lpThreshold / 100
+    : Infinity;
+  if (!Number.isFinite(tolFraction)) return Infinity;
+
+  let tightest = Infinity;
+  for (const k of ALL_NUTRIENTS) {
+    const term = errorTerms[k];
+    const coeff = nutrients[k];
+    if (!term || !term.evaluable || typeof coeff !== 'number' || !Number.isFinite(coeff) || coeff <= 0) continue;
+
+    if (term.mode === TARGET_MODES.EXACT && typeof term.target === 'number') {
+      const rem = Math.max(0, term.remainingTarget ?? term.target);
+      const bound = (rem + term.target * tolFraction) / coeff;
+      if (Number.isFinite(bound) && bound < tightest) tightest = bound;
+    } else if (term.mode === TARGET_MODES.MAX && typeof term.target === 'number') {
+      const rem = Math.max(0, term.remainingUpper ?? term.target);
+      const bound = (rem + term.target * tolFraction) / coeff;
+      if (Number.isFinite(bound) && bound < tightest) tightest = bound;
+    } else if (term.mode === TARGET_MODES.RANGE && term.targetRange && typeof term.targetRange.max === 'number') {
+      const maxT = term.targetRange.max;
+      const upperC = built.model.constraints?.[term.upperConstraint];
+      const rem = Math.max(0, upperC?.max ?? maxT);
+      const bound = (rem + maxT * tolFraction) / coeff;
+      if (Number.isFinite(bound) && bound < tightest) tightest = bound;
+    }
+  }
+  return tightest;
+}
+
+/**
+ * Attaches the queried ingredient variable s_target to a built MILP model across
+ * all seven canonical nutrients. Missing additional nutrients on s_target are NEVER
+ * coerced to 0; instead those dimensions are explicitly omitted from total_error
+ * and flagged as unknown in `built.targetMissingNutrients`.
+ */
 function attachTargetVariableToModel(built, ingredient, macroCheck, meta, bounds, {
   maximize = true,
-  fixedServings = null
+  fixedServings = null,
+  lpThreshold = null
 } = {}) {
-  const { model, errorConstraintByMacro } = built;
+  const { model } = built;
+  const errorTerms = built.errorTermsByNutrient || {};
+  const nutrients = macroCheck.nutrients || macroCheck.macros || {};
 
   if (maximize) {
     model.optimize = 'maxQObj';
@@ -309,12 +842,49 @@ function attachTargetVariableToModel(built, ingredient, macroCheck, meta, bounds
   }
 
   const sVar = maximize ? { maxQObj: 1 } : { cost: 0 };
-  for (const m of MACROS) {
+  const targetMissingNutrients = [];
+
+  for (const m of PRIMARY_MACROS) {
     sVar[`daily_${m}`] = macroCheck.macros[m];
-    if (errorConstraintByMacro[m] && errorConstraintByMacro[m] !== `daily_${m}`) {
-      sVar[errorConstraintByMacro[m]] = macroCheck.macros[m];
+  }
+
+  // Attach ALL 7 canonical nutrient error constraints
+  const enforceZeroTarget = fixedServings === null || fixedServings > PRECISION.NUMERICAL_ZERO_EPS;
+  for (const k of ALL_NUTRIENTS) {
+    const term = errorTerms[k];
+    if (!term || !term.evaluable || !Array.isArray(term.constraintNames) || term.constraintNames.length === 0) {
+      continue;
+    }
+    const val = nutrients[k];
+    if (val === null || val === undefined || !Number.isFinite(val)) {
+      // Missing nutrient on s_target: NEVER treat as 0 when s_target can be positive!
+      if (enforceZeroTarget) {
+        targetMissingNutrients.push(k);
+        term.targetMissing = true;
+        // Remove total_error linkage so an unmeasured target ingredient cannot silently satisfy a boundary
+        for (const vName of [term.errPlusVar, term.errMinusVar]) {
+          if (vName && model.variables[vName] && 'total_error' in model.variables[vName]) {
+            delete model.variables[vName]['total_error'];
+          }
+        }
+        // Relax error constraints for this unknown dimension so other foods aren't falsely bound against 0
+        for (const cName of term.constraintNames) {
+          if (cName !== `daily_${k}` && model.constraints[cName]) {
+            delete model.constraints[cName];
+          }
+        }
+      }
+      continue;
+    }
+    for (const cName of term.constraintNames) {
+      if (cName !== `daily_${k}`) {
+        sVar[cName] = val;
+      }
     }
   }
+
+  built.targetMissingNutrients = targetMissingNutrients;
+
   const dMacro = macroCheck.macros.calories -
     (4 * macroCheck.macros.protein + 4 * macroCheck.macros.carbs + 9 * macroCheck.macros.fat);
   sVar['macro_reconcile_pos'] = dMacro;
@@ -334,20 +904,25 @@ function attachTargetVariableToModel(built, ingredient, macroCheck, meta, bounds
       ? Math.max(bounds.minServings, minHardInfo.minServings)
       : bounds.minServings;
     if (effectiveMinS > 0) {
-      const bigM = Number.isFinite(bounds.upperServings)
-        ? Math.max(bounds.upperServings, effectiveMinS)
-        : Math.max(effectiveMinS * 10, 10000);
-      model.constraints['target_link_max'] = { max: 0 };
-      model.constraints['target_link_min'] = { min: 0 };
-      sVar['target_link_max'] = 1;
-      sVar['target_link_min'] = 1;
-      model.binaries = model.binaries || {};
-      model.binaries['z_target'] = 1;
-      model.variables['z_target'] = {
-        ...(maximize ? { maxQObj: 0 } : { cost: 0 }),
-        target_link_max: -bigM,
-        target_link_min: -effectiveMinS
-      };
+      const derivedUpper = Number.isFinite(bounds.upperServings)
+        ? bounds.upperServings
+        : deriveTightTargetUpperBound(built, macroCheck, lpThreshold);
+      if (Number.isFinite(derivedUpper)) {
+        const tightM = Math.max(derivedUpper, effectiveMinS) * (Number.isFinite(bounds.upperServings) ? 1 : 1.0001);
+        model.constraints['target_link_max'] = { max: 0 };
+        model.constraints['target_link_min'] = { min: 0 };
+        sVar['target_link_max'] = 1;
+        sVar['target_link_min'] = 1;
+        model.binaries = model.binaries || {};
+        model.binaries['z_target'] = 1;
+        model.variables['z_target'] = {
+          ...(maximize ? { maxQObj: 0 } : { cost: 0 }),
+          target_link_max: -tightM,
+          target_link_min: -effectiveMinS
+        };
+      }
+      // If derivedUpper is not finite (e.g. zero-macro water with no bounds),
+      // omit arbitrary Big-M so maximize detects true unboundedness honestly.
     }
   }
 
@@ -361,11 +936,13 @@ function attachTargetVariableToModel(built, ingredient, macroCheck, meta, bounds
 
 function buildFallbackMealModeModel(s, ingredient, meta, bounds, lpThreshold, {
   maximize = true,
-  fixedServings = null
+  fixedServings = null,
+  includeSevenDimErrorModel = true
 } = {}) {
   const built = buildDietMilpModel(s, {
     excludeUnrecordedIngredientId: null,
     includeTotalErrorConstraint: lpThreshold,
+    includeSevenDimErrorModel,
     timeout: 3000,
     tolerance: 0
   });
@@ -400,88 +977,191 @@ function buildFallbackMealModeModel(s, ingredient, meta, bounds, lpThreshold, {
   return { built, targetVarNames };
 }
 
-function evaluateCandidateQuantity(qtyInUnit, {
-  baseState,
-  ingredient,
-  meta,
-  bounds,
-  lpThreshold,
-  verifiedLimit,
-  fallbackMealMode
-}) {
-  const servings = meta.mode === 'discrete' ? qtyInUnit : (qtyInUnit / meta.servingSize);
-  {
-    let outcome;
-    if (fallbackMealMode) {
-      const { built } = buildFallbackMealModeModel(baseState, ingredient, meta, bounds, lpThreshold, {
-        maximize: false,
-        fixedServings: servings
-      });
-      const exec = executeMilpSolve(built.model);
-      if (!exec.ok) {
-        return { verified: false, feasible: false, totalError: Infinity, exec };
-      }
-      const result = extractResults(exec.raw, built);
-      outcome = {
-        feasible: true,
-        raw: exec.raw,
-        result,
-        isOptimal: exec.isOptimal,
-        solverStatus: exec.solverStatus,
-        certification: exec.certification,
-        terminationReason: exec.terminationReason
+/**
+ * Combines the remaining-diet solver result with the fixed s_target intake
+ * across all seven canonical nutrients without double-counting or coercing
+ * missing nutritional values to 0.
+ */
+function buildCombinedResultWithTarget(rawResult, built, ingredient, macroCheck, meta, sVal, s) {
+  if (!rawResult || typeof sVal !== 'number' || !Number.isFinite(sVal) || sVal <= PRECISION.NUMERICAL_ZERO_EPS) {
+    return rawResult;
+  }
+
+  const nutrients = macroCheck.nutrients || macroCheck.macros || {};
+  const targets = built.targets || s?.targets || {};
+  const targetModes = built.targetModes || s?.targetModes || {};
+
+  const combinedTotals = { ...rawResult.combinedTotals };
+  const combinedDeviations = { ...rawResult.combinedDeviations };
+
+  for (const k of ALL_NUTRIENTS) {
+    const baseVal = rawResult.combinedTotals?.[k];
+    const baseUnknown = Boolean(rawResult.combinedTotals?.[`${k}Unknown`]);
+    const targetVal = nutrients[k];
+    const targetIsMissing = targetVal === null || targetVal === undefined || !Number.isFinite(targetVal);
+
+    let nextTotal;
+    let nextUnknown;
+    if (targetIsMissing) {
+      nextTotal = (typeof baseVal === 'number' && Number.isFinite(baseVal)) ? baseVal : null;
+      nextUnknown = true;
+    } else {
+      const add = targetVal * sVal;
+      nextTotal = ((typeof baseVal === 'number' && Number.isFinite(baseVal)) ? baseVal : 0) + add;
+      nextUnknown = baseUnknown;
+    }
+
+    combinedTotals[k] = nextTotal;
+    combinedTotals[`${k}Unknown`] = nextUnknown;
+
+    // Re-evaluate deviation canonically against configured targets and targetModes
+    const cfg = normalizeTargetConfig(k, targets[k], targetModes);
+    if (!cfg.configured) {
+      combinedDeviations[k] = {
+        nutrient: k,
+        state: 'unconfigured',
+        mode: cfg.mode,
+        configured: false,
+        evaluable: false,
+        actual: nextTotal,
+        isPartial: Boolean(nextUnknown && typeof nextTotal === 'number'),
+        target: null,
+        targetRange: null,
+        deviationType: null,
+        absolute: null,
+        signedDifference: null,
+        percentage: null,
+        met: null,
+        status: 'unconfigured',
+        statusLabel: '',
+        reason: null
+      };
+    } else if (!cfg.valid) {
+      combinedDeviations[k] = {
+        nutrient: k,
+        state: 'unevaluable',
+        mode: cfg.mode,
+        configured: true,
+        evaluable: false,
+        actual: nextTotal,
+        isPartial: Boolean(nextUnknown && typeof nextTotal === 'number'),
+        target: cfg.value,
+        targetRange: cfg.mode === TARGET_MODES.RANGE ? { min: cfg.min, max: cfg.max } : null,
+        deviationType: null,
+        absolute: null,
+        signedDifference: null,
+        percentage: null,
+        met: null,
+        status: 'unevaluable',
+        statusLabel: 'Invalid target',
+        reason: 'invalid_target'
+      };
+    } else if (nextUnknown || typeof nextTotal !== 'number' || !Number.isFinite(nextTotal)) {
+      combinedDeviations[k] = {
+        nutrient: k,
+        state: 'unevaluable',
+        mode: cfg.mode,
+        configured: true,
+        evaluable: false,
+        actual: nextTotal,
+        isPartial: Boolean(nextUnknown && typeof nextTotal === 'number'),
+        target: cfg.value,
+        targetRange: cfg.mode === TARGET_MODES.RANGE ? { min: cfg.min, max: cfg.max } : null,
+        deviationType: null,
+        absolute: null,
+        signedDifference: null,
+        percentage: null,
+        met: null,
+        status: 'unevaluable',
+        statusLabel: typeof nextTotal === 'number' ? 'Insufficient data' : 'Data unavailable',
+        reason: typeof nextTotal === 'number' ? 'incomplete_intake' : 'missing_intake'
       };
     } else {
-      const cloneState = JSON.parse(JSON.stringify(baseState));
-      if (!Array.isArray(cloneState.customFoods)) cloneState.customFoods = [];
-      if (qtyInUnit > 0) {
-        const cfRes = createCustomFoodFromIngredient(
-          ingredient.id,
-          qtyInUnit,
-          meta.mode === 'discrete' ? 'servings' : meta.unit,
-          cloneState
-        );
-        if (cfRes.errors && cfRes.errors.length > 0) {
-          return { verified: false, feasible: false, totalError: Infinity, errors: cfRes.errors };
+      const targetRange = cfg.mode === TARGET_MODES.RANGE ? { min: cfg.min, max: cfg.max } : null;
+      if (cfg.mode === TARGET_MODES.RANGE) {
+        if (cfg.min !== null && nextTotal < cfg.min - ZERO_TARGET_EPS) {
+          const shortfall = cfg.min - nextTotal;
+          combinedDeviations[k] = {
+            nutrient: k, state: 'evaluable', mode: cfg.mode, configured: true, evaluable: true,
+            actual: nextTotal, isPartial: false, target: null, targetRange,
+            deviationType: 'shortfall', absolute: shortfall, signedDifference: nextTotal - cfg.min,
+            percentage: cfg.min > 0 ? (shortfall / cfg.min) * 100 : null,
+            met: false, status: 'shortfall', statusLabel: 'Below range', reason: null
+          };
+        } else if (cfg.max !== null && nextTotal > cfg.max + ZERO_TARGET_EPS) {
+          const excess = nextTotal - cfg.max;
+          combinedDeviations[k] = {
+            nutrient: k, state: 'evaluable', mode: cfg.mode, configured: true, evaluable: true,
+            actual: nextTotal, isPartial: false, target: null, targetRange,
+            deviationType: 'excess', absolute: excess, signedDifference: nextTotal - cfg.max,
+            percentage: cfg.max > 0 ? (excess / cfg.max) * 100 : null,
+            met: false, status: 'excess', statusLabel: 'Above range', reason: null
+          };
+        } else {
+          combinedDeviations[k] = {
+            nutrient: k, state: 'evaluable', mode: cfg.mode, configured: true, evaluable: true,
+            actual: nextTotal, isPartial: false, target: null, targetRange,
+            deviationType: 'range', absolute: 0, signedDifference: 0, percentage: 0,
+            met: true, status: 'met', statusLabel: 'Within range', reason: null
+          };
         }
+      } else if (cfg.mode === TARGET_MODES.MIN) {
+        const shortfall = Math.max(0, cfg.value - nextTotal);
+        const cleanShortfall = shortfall <= ZERO_TARGET_EPS ? 0 : shortfall;
+        combinedDeviations[k] = {
+          nutrient: k, state: 'evaluable', mode: cfg.mode, configured: true, evaluable: true,
+          actual: nextTotal, isPartial: false, target: cfg.value, targetRange: null,
+          deviationType: 'shortfall', absolute: cleanShortfall, signedDifference: nextTotal - cfg.value,
+          percentage: cfg.value > 0 ? (cleanShortfall / cfg.value) * 100 : null,
+          met: cleanShortfall === 0, status: cleanShortfall === 0 ? 'met' : 'shortfall',
+          statusLabel: cleanShortfall === 0 ? 'Met' : 'Shortfall', reason: null
+        };
+      } else if (cfg.mode === TARGET_MODES.MAX) {
+        const excess = Math.max(0, nextTotal - cfg.value);
+        const cleanExcess = excess <= ZERO_TARGET_EPS ? 0 : excess;
+        combinedDeviations[k] = {
+          nutrient: k, state: 'evaluable', mode: cfg.mode, configured: true, evaluable: true,
+          actual: nextTotal, isPartial: false, target: cfg.value, targetRange: null,
+          deviationType: 'excess', absolute: cleanExcess, signedDifference: nextTotal - cfg.value,
+          percentage: cfg.value > 0 ? (cleanExcess / cfg.value) * 100 : null,
+          met: cleanExcess === 0, status: cleanExcess === 0 ? 'met' : 'excess',
+          statusLabel: cleanExcess === 0 ? 'Met' : 'Excess', reason: null
+        };
+      } else {
+        const diff = nextTotal - cfg.value;
+        const tol = k === 'calories' ? 1 : 0.05;
+        const met = Math.abs(diff) < tol;
+        combinedDeviations[k] = {
+          nutrient: k, state: 'evaluable', mode: TARGET_MODES.EXACT, configured: true, evaluable: true,
+          actual: nextTotal, isPartial: false, target: cfg.value, targetRange: null,
+          deviationType: 'signed', absolute: diff, signedDifference: diff,
+          percentage: cfg.value > 0 ? (diff / cfg.value) * 100 : null,
+          met, status: met ? 'met' : (diff > 0 ? 'above' : 'below'),
+          statusLabel: met ? 'Met' : (diff > 0 ? 'Above target' : 'Below target'), reason: null
+        };
       }
-
-      outcome = solveModel(cloneState, {
-        validate: false,
-        excludeUnrecordedIngredientId: ingredient.id,
-        includeTotalErrorConstraint: lpThreshold,
-        timeout: 3000
-      });
     }
-
-    if (!outcome.feasible || !outcome.result) {
-      return { verified: false, feasible: false, totalError: Infinity, errors: outcome.errors || [] };
-    }
-
-    const totalError = calculateTotalError(outcome.result);
-    if (Number.isFinite(totalError) && totalError <= verifiedLimit) {
-      return {
-        verified: true,
-        feasible: true,
-        totalError,
-        result: outcome.result,
-        raw: outcome.raw,
-        isOptimal: outcome.isOptimal !== false,
-        solverStatus: outcome.solverStatus ?? null,
-        certification: outcome.certification ?? null,
-        terminationReason: outcome.terminationReason ?? null
-      };
-    }
-
-    return {
-      verified: false,
-      feasible: true,
-      totalError,
-      result: outcome.result
-    };
   }
+
+  return {
+    ...rawResult,
+    targetIngredientAllocation: {
+      id: ingredient.id,
+      name: ingredient.name,
+      servings: sVal,
+      quantity: meta.mode === 'discrete' ? sVal : sVal * meta.servingSize,
+      unit: meta.unit
+    },
+    combinedTotals,
+    combinedDeviations
+  };
 }
 
+/**
+ * Minimizes aggregate seven-dimension unfavorable percentage error across all
+ * configured, evaluable nutrients (optionally at a strictly fixed serving count).
+ * Never alters fixedServings to lower nutritional error.
+ */
 function runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
   fixedServings = null,
   fallbackMealMode = false
@@ -489,11 +1169,13 @@ function runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, 
   const built = fallbackMealMode
     ? buildFallbackMealModeModel(baseState, ingredient, meta, bounds, null, {
       maximize: false,
-      fixedServings
+      fixedServings,
+      includeSevenDimErrorModel: true
     }).built
     : buildDietMilpModel(baseState, {
       excludeUnrecordedIngredientId: ingredient.id,
       includeTotalErrorConstraint: null,
+      includeSevenDimErrorModel: true,
       timeout: 3000,
       tolerance: 0
     });
@@ -505,85 +1187,291 @@ function runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, 
     });
   }
 
-  const { model, targets, customFoodTotals, remainingTargets } = built;
+  const { model } = built;
+  const errorTerms = built.errorTermsByNutrient || {};
   model.optimize = 'minErrObj';
   model.opType = 'min';
 
-  MACROS.forEach(m => {
-    const errCoeff = targets[m] > 0 ? 100 / targets[m] : 0;
-    const customKnownM = (customFoodTotals && customFoodTotals[`${m}HasKnown`] && typeof customFoodTotals[m] === 'number')
-      ? customFoodTotals[m]
-      : 0;
-    const exactRemainingM = targets[m] - customKnownM;
-    const constraintTarget = remainingTargets[m].value;
-
-    if (Math.abs(exactRemainingM - constraintTarget) <= 1e-9) {
-      model.variables[`dP_${m}`].minErrObj = errCoeff;
-      model.variables[`dM_${m}`].minErrObj = errCoeff;
-    } else {
-      const errC = `diag_err_${m}`;
-      model.constraints[errC] = { equal: exactRemainingM };
-      Object.entries(model.variables).forEach(([vName, vObj]) => {
-        if (vName === `dP_${m}` || vName === `dM_${m}` || vName === `errP_${m}` || vName === `errM_${m}`) {
-          return;
-        }
-        if (vObj && typeof vObj[`daily_${m}`] === 'number') {
-          vObj[errC] = vObj[`daily_${m}`];
-        }
-      });
-      model.variables[`diagP_${m}`] = { minErrObj: errCoeff, [errC]: -1 };
-      model.variables[`diagM_${m}`] = { minErrObj: errCoeff, [errC]: 1 };
+  // Ensure every variable has an explicit numeric minErrObj default
+  Object.values(model.variables).forEach(vObj => {
+    if (vObj && typeof vObj === 'object') {
+      vObj.minErrObj = 0;
     }
   });
 
-  const exec = executeMilpSolve(model);
-  if (!exec.ok) {
-    return { feasible: false, status: exec.status, totalError: Infinity };
+  // Attach exact 7-dimension unfavorable percentage-deviation objective coefficients
+  for (const k of ALL_NUTRIENTS) {
+    const term = errorTerms[k];
+    if (!term || !term.evaluable || term.targetMissing || term.zeroTargetSatisfied) continue;
+    if (term.errPlusVar && model.variables[term.errPlusVar] && typeof term.coeffPlus === 'number' && term.coeffPlus > 0) {
+      model.variables[term.errPlusVar].minErrObj = term.coeffPlus;
+    }
+    if (term.errMinusVar && model.variables[term.errMinusVar] && typeof term.coeffMinus === 'number' && term.coeffMinus > 0) {
+      model.variables[term.errMinusVar].minErrObj = term.coeffMinus;
+    }
   }
 
-  const result = extractResults(exec.raw, built);
-  // Add s_target contribution if non-fallback mode so deviations match full intake
-  let diagError = exec.raw.result;
-  if (!fallbackMealMode && typeof exec.raw.s_target === 'number' && exec.raw.s_target > 0) {
-    const sVal = exec.raw.s_target;
-    let sumErr = 0;
-    const macroDevs = {};
-    MACROS.forEach(m => {
-      const combinedBase = result.combinedTotals[m] ?? 0;
-      const totalM = combinedBase + sVal * macroCheck.macros[m];
-      const absDev = totalM - targets[m];
-      const pctDev = targets[m] > 0 ? (absDev / targets[m]) * 100 : 0;
-      macroDevs[m] = { absolute: absDev, percentage: pctDev };
-      sumErr += Math.abs(pctDev);
-    });
-    diagError = sumErr;
-    return { feasible: true, totalError: diagError, deviations: macroDevs };
+  const exec = executeMilpSolve(model);
+  if (!exec.ok) {
+    return {
+      feasible: false,
+      status: exec.status,
+      solverStatus: exec.solverStatus ?? null,
+      certification: exec.certification ?? CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
+      terminationReason: exec.terminationReason ?? null,
+      isOptimal: false,
+      totalError: Infinity,
+      result: null,
+      deviations: null,
+      dataNotices: built.errorModelMeta?.notices || []
+    };
+  }
+
+  const rawResult = extractResults(exec.raw, built);
+  const sVal = !fallbackMealMode && typeof exec.raw.s_target === 'number' ? exec.raw.s_target : 0;
+  const fullResult = (!fallbackMealMode && sVal > 0)
+    ? buildCombinedResultWithTarget(rawResult, built, ingredient, macroCheck, meta, sVal, baseState)
+    : rawResult;
+
+  const details = calculateTotalErrorDetails(fullResult.combinedDeviations);
+  const dataNotices = [
+    ...(built.errorModelMeta?.notices || [])
+  ];
+  if (Array.isArray(built.targetMissingNutrients) && built.targetMissingNutrients.length > 0) {
+    dataNotices.push(`${ingredient.name} lacks ${built.targetMissingNutrients.join(', ')} data; excluded from error sum rather than treated as 0.`);
   }
 
   return {
     feasible: true,
-    totalError: calculateTotalError(result),
-    deviations: result.combinedDeviations
+    status: exec.status,
+    solverStatus: exec.solverStatus ?? null,
+    certification: exec.certification ?? null,
+    terminationReason: exec.terminationReason ?? null,
+    isOptimal: exec.isOptimal !== false,
+    isProvenOptimal: exec.isProvenOptimal !== false,
+    totalError: details.totalError,
+    errorDetails: details,
+    deviations: fullResult.combinedDeviations,
+    totals: fullResult.combinedTotals,
+    result: fullResult,
+    raw: exec.raw,
+    dataNotices
   };
 }
 
-function formatMacroContributors(deviations) {
-  if (!deviations || typeof deviations !== 'object') return [];
-  const labelMap = {
-    calories: 'Calories',
-    protein: 'Protein',
-    carbs: 'Carbs',
-    fat: 'Fat'
+/**
+ * Evaluates a candidate quantity by minimizing 7D error at that fixed quantity
+ * and verifying the exact combined 7D error against verifiedLimit.
+ */
+function evaluateCandidateQuantity(qtyInUnit, {
+  baseState,
+  ingredient,
+  macroCheck,
+  meta,
+  bounds,
+  verifiedLimit,
+  fallbackMealMode
+}) {
+  const servings = meta.mode === 'discrete' ? qtyInUnit : (qtyInUnit / meta.servingSize);
+  const diag = runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
+    fixedServings: servings,
+    fallbackMealMode
+  });
+
+  if (!diag.feasible || !diag.result) {
+    return {
+      verified: false,
+      feasible: false,
+      totalError: Infinity,
+      diag,
+      solverStatus: diag.solverStatus ?? null,
+      certification: diag.certification ?? null,
+      terminationReason: diag.terminationReason ?? null,
+      isOptimal: false
+    };
+  }
+
+  const totalError = diag.totalError;
+  if (Number.isFinite(totalError) && totalError <= verifiedLimit) {
+    return {
+      verified: true,
+      feasible: true,
+      totalError,
+      result: diag.result,
+      raw: diag.raw,
+      diag,
+      isOptimal: diag.isOptimal !== false,
+      isProvenOptimal: diag.isProvenOptimal !== false,
+      solverStatus: diag.solverStatus ?? null,
+      certification: diag.certification ?? null,
+      terminationReason: diag.terminationReason ?? null
+    };
+  }
+
+  return {
+    verified: false,
+    feasible: true,
+    totalError,
+    result: diag.result,
+    diag,
+    isOptimal: diag.isOptimal !== false,
+    solverStatus: diag.solverStatus ?? null,
+    certification: diag.certification ?? null,
+    terminationReason: diag.terminationReason ?? null
   };
-  return MACROS
-    .map(m => ({
-      macro: m,
-      label: labelMap[m],
-      pct: deviations[m]?.percentage ?? 0
-    }))
-    .filter(item => Math.abs(item.pct) > 0.01)
-    .sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct))
-    .map(item => `${item.label} (${formatPercent(item.pct, 2, true)})`);
+}
+
+/**
+ * Returns structured error contributors across all 7 canonical nutrients,
+ * sorted strictly descending by their actual contribution to aggregate error E.
+ * Never includes a nutrient that is satisfying its directional constraint.
+ *
+ * @param {object} deviations - combinedDeviations or deviations map.
+ * @returns {Array<object>} Sorted contributor descriptors.
+ */
+export function getNutrientContributors(deviations) {
+  if (!deviations || typeof deviations !== 'object') return [];
+  const details = calculateTotalErrorDetails(deviations);
+  const totalErr = details.totalError;
+  const list = [];
+
+  for (const k of ALL_NUTRIENTS) {
+    const term = details.perNutrient[k];
+    if (!term || term.state !== 'evaluable') continue;
+    if (term.zeroTargetViolation) {
+      list.push({
+        ...term,
+        shareOfTotalError: null
+      });
+      continue;
+    }
+    if (term.errorContribution > CONTRIBUTOR_MIN_PCT) {
+      list.push({
+        ...term,
+        shareOfTotalError: (Number.isFinite(totalErr) && totalErr > 0)
+          ? (term.errorContribution / totalErr) * 100
+          : null
+      });
+    }
+  }
+
+  list.sort((a, b) => {
+    if (a.zeroTargetViolation !== b.zeroTargetViolation) return a.zeroTargetViolation ? -1 : 1;
+    if (b.errorContribution !== a.errorContribution) return b.errorContribution - a.errorContribution;
+    return ALL_NUTRIENTS.indexOf(a.nutrient) - ALL_NUTRIENTS.indexOf(b.nutrient);
+  });
+
+  return list;
+}
+
+/**
+ * Formats all unfavorable nutritional error contributors across all 7 dimensions,
+ * sorted by actual contribution to aggregate error.
+ * Satisfied directional bounds (e.g. fiber >= min, sodium <= max) are omitted.
+ *
+ * @param {object} deviations - combinedDeviations or deviations map.
+ * @returns {string[]} Formatted contributor labels.
+ */
+export function formatNutrientContributors(deviations) {
+  return getNutrientContributors(deviations).map(item => {
+    if (item.zeroTargetViolation) {
+      const boundLabel = item.mode === TARGET_MODES.MAX ? 'max 0' : 'target 0';
+      return `${item.label} (exceeds ${boundLabel}${item.unit ? ` ${item.unit}` : ''})`;
+    }
+    const pctVal = item.percentage !== null ? item.percentage : item.errorContribution;
+    if (item.mode === TARGET_MODES.MIN || item.direction === 'below_range') {
+      return `${item.label} (${formatPercent(pctVal, 2, true)} below min)`;
+    }
+    if (item.mode === TARGET_MODES.MAX || item.direction === 'above_range') {
+      return `${item.label} (${formatPercent(pctVal, 2, true)} above max)`;
+    }
+    return `${item.label} (${formatPercent(pctVal, 2, true)})`;
+  });
+}
+
+function buildSevenDimensionBreakdown(baselineTotals, baselineDevs, projectedTotals, projectedDevs) {
+  const projDetails = calculateTotalErrorDetails(projectedDevs);
+  const baseDetails = baselineDevs ? calculateTotalErrorDetails(baselineDevs) : null;
+  const totalErr = projDetails.totalError;
+
+  return ALL_NUTRIENTS.map(k => {
+    const pTerm = projDetails.perNutrient[k];
+    const bTerm = baseDetails ? baseDetails.perNutrient[k] : null;
+    const current = (baselineTotals && typeof baselineTotals[k] === 'number' && Number.isFinite(baselineTotals[k]))
+      ? baselineTotals[k]
+      : null;
+    const projected = (projectedTotals && typeof projectedTotals[k] === 'number' && Number.isFinite(projectedTotals[k]))
+      ? projectedTotals[k]
+      : pTerm.actual;
+
+    let change = 'unchanged';
+    let changeDelta = 0;
+
+    if (pTerm.state === 'unconfigured') {
+      change = 'unconfigured';
+      changeDelta = null;
+    } else if (pTerm.state === 'unknown' || !bTerm || bTerm.state === 'unknown') {
+      change = 'unknown';
+      changeDelta = null;
+    } else if (Number.isFinite(pTerm.errorContribution) && Number.isFinite(bTerm.errorContribution)) {
+      changeDelta = pTerm.errorContribution - bTerm.errorContribution;
+      if (changeDelta < -CONTRIBUTOR_MIN_PCT) {
+        change = 'improved';
+      } else if (changeDelta > CONTRIBUTOR_MIN_PCT) {
+        change = 'worsened';
+      } else {
+        change = 'unchanged';
+      }
+    } else if (pTerm.zeroTargetViolation && !bTerm.zeroTargetViolation) {
+      change = 'worsened';
+      changeDelta = Infinity;
+    } else if (!pTerm.zeroTargetViolation && bTerm.zeroTargetViolation) {
+      change = 'improved';
+      changeDelta = -Infinity;
+    } else {
+      change = 'unchanged';
+      changeDelta = 0;
+    }
+
+    const shareOfTotalError = (
+      pTerm.state === 'evaluable' &&
+      Number.isFinite(pTerm.errorContribution) &&
+      Number.isFinite(totalErr) &&
+      totalErr > 0
+    )
+      ? (pTerm.errorContribution / totalErr) * 100
+      : null;
+
+    return {
+      nutrient: k,
+      label: pTerm.label,
+      unit: pTerm.unit,
+      decimals: pTerm.decimals,
+      mode: pTerm.mode,
+      state: pTerm.state,
+      configured: pTerm.configured,
+      evaluable: pTerm.evaluable,
+      current,
+      currentUnknown: Boolean(baselineTotals?.[`${k}Unknown`]),
+      target: pTerm.target,
+      targetRange: pTerm.targetRange,
+      projected,
+      projectedUnknown: Boolean(projectedTotals?.[`${k}Unknown`]),
+      deviation: pTerm.unfavorableDeviation,
+      signedDifference: pTerm.signedDifference,
+      percentage: pTerm.percentage,
+      errorContribution: pTerm.errorContribution,
+      shareOfTotalError,
+      baselineDeviation: bTerm ? bTerm.unfavorableDeviation : null,
+      baselineErrorContribution: bTerm ? bTerm.errorContribution : null,
+      direction: pTerm.direction,
+      met: pTerm.met,
+      zeroTargetViolation: pTerm.zeroTargetViolation,
+      change,
+      changeDelta,
+      reason: pTerm.reason
+    };
+  });
 }
 
 function identifyLimitingConstraints({
@@ -595,9 +1483,12 @@ function identifyLimitingConstraints({
   verifiedServings,
   verifiedResult,
   threshold,
-  fallbackMealMode
+  fallbackMealMode,
+  isOptimal,
+  dataNotices
 }) {
   const limits = [];
+  let limitingReason = 'NUTRITIONAL_ERROR';
   const eps = 1e-3;
 
   if (Number.isFinite(bounds.availCap)) {
@@ -606,6 +1497,7 @@ function identifyLimitingConstraints({
       : Math.abs(verifiedServings - bounds.availCap) <= eps;
     if (hitAvail && bounds.availCapLabel) {
       limits.push(bounds.availCapLabel);
+      limitingReason = bounds.availCap <= 0 ? 'ZERO_UPPER_BOUND' : 'AVAILABILITY_CAP';
     }
   }
 
@@ -615,6 +1507,7 @@ function identifyLimitingConstraints({
       : Math.abs(verifiedServings - bounds.servingBoundCap) <= eps;
     if (hitBound && bounds.servingBoundLabel) {
       limits.push(bounds.servingBoundLabel);
+      if (limitingReason === 'NUTRITIONAL_ERROR') limitingReason = 'SERVING_BOUND';
     }
   }
 
@@ -624,12 +1517,14 @@ function identifyLimitingConstraints({
       : Math.abs(verifiedServings - bounds.userMaxServings) <= eps;
     if (hitUserCap && bounds.userCapLabel) {
       limits.push(bounds.userCapLabel);
+      if (limitingReason === 'NUTRITIONAL_ERROR') limitingReason = 'USER_MAX_LIMIT';
     }
   }
 
   const atExplicitCap = limits.length > 0;
-  const actualErr = calculateTotalError(verifiedResult);
-  const contributors = formatMacroContributors(verifiedResult.combinedDeviations);
+  const actualDetails = calculateTotalErrorDetails(verifiedResult.combinedDeviations);
+  const actualErr = actualDetails.totalError;
+  const contributors = formatNutrientContributors(verifiedResult.combinedDeviations);
 
   if (!atExplicitCap) {
     if (meta.mode === 'discrete') {
@@ -640,14 +1535,20 @@ function identifyLimitingConstraints({
       });
       if (!probe.feasible) {
         limits.push(`Next whole serving (${nextServings}) is structurally infeasible under remaining diet bounds.`);
-      } else if (probe.totalError > threshold) {
-        const probeContrib = formatMacroContributors(probe.deviations);
+        limitingReason = 'STRUCTURAL_INFEASIBILITY';
+      } else if (probe.totalError > threshold + ERROR_TOLERANCE_EPS) {
+        const probeContrib = formatNutrientContributors(probe.deviations);
         const detail = probeContrib.length > 0 ? `: ${probeContrib.join(', ')}` : '';
-        limits.push(`Next whole serving (${nextServings}) reaches ${probe.totalError.toFixed(2)}% error > ${threshold.toFixed(2)}% threshold${detail}`);
+        const errText = Number.isFinite(probe.totalError) ? `${probe.totalError.toFixed(2)}%` : '∞ (zero-target violation)';
+        limits.push(`Next whole serving (${nextServings}) reaches ${errText} error > ${threshold.toFixed(2)}% threshold${detail}`);
+        limitingReason = 'NUTRITIONAL_ERROR';
+      } else if (isOptimal === false) {
+        limitingReason = 'UNPROVEN_OPTIMALITY';
       }
     } else if (threshold - actualErr <= 0.1) {
       const detail = contributors.length > 0 ? `: ${contributors.join(', ')}` : '';
       limits.push(`Maximum total error threshold (${threshold.toFixed(2)}%)${detail}`);
+      limitingReason = 'NUTRITIONAL_ERROR';
     } else {
       const probeStep = Math.max(0.5, meta.servingSize * 0.1);
       const probeServings = verifiedServings + (probeStep / meta.servingSize);
@@ -657,21 +1558,149 @@ function identifyLimitingConstraints({
       });
       if (!probe.feasible) {
         limits.push('Remaining diet ingredient bounds or meal constraints prevent further compensation.');
-      } else if (probe.totalError > threshold) {
-        const probeContrib = formatMacroContributors(probe.deviations);
+        limitingReason = 'STRUCTURAL_INFEASIBILITY';
+      } else if (probe.totalError > threshold + ERROR_TOLERANCE_EPS) {
+        const probeContrib = formatNutrientContributors(probe.deviations);
         const detail = probeContrib.length > 0 ? `: ${probeContrib.join(', ')}` : '';
         limits.push(`Maximum total error threshold (${threshold.toFixed(2)}%)${detail}`);
+        limitingReason = 'NUTRITIONAL_ERROR';
+      } else if (isOptimal === false) {
+        limitingReason = 'UNPROVEN_OPTIMALITY';
       }
     }
   } else if (contributors.length > 0 && threshold - actualErr <= 0.1) {
     limits.push(`Total error near threshold (${actualErr.toFixed(2)}% / ${threshold.toFixed(2)}%): ${contributors.join(', ')}`);
   }
 
-  if (limits.length === 0 && contributors.length > 0) {
-    limits.push(`Active macro deviations: ${contributors.join(', ')}`);
+  // Explicitly surface any unknown configured nutrients
+  for (const unk of actualDetails.unknownNutrients) {
+    const label = NUTRIENT_META[unk.nutrient]?.label || unk.nutrient;
+    limits.push(`${label} target configured, but intake data is unknown/incomplete (${unk.reason || 'missing_intake'}).`);
   }
 
-  return limits;
+  if (Array.isArray(dataNotices)) {
+    for (const notice of dataNotices) {
+      if (!limits.includes(notice)) limits.push(notice);
+    }
+  }
+
+  if (isOptimal === false) {
+    limits.push('Solver terminated before proving optimality; reported maximum may be below the true feasible limit.');
+  }
+
+  if (limits.length === 0 && contributors.length > 0) {
+    limits.push(`Active unfavorable deviations: ${contributors.join(', ')}`);
+  }
+
+  return { limits, limitingReason };
+}
+
+/**
+ * Evaluates representative consumption quantities (0, interior samples, and q*)
+ * to expose the tradeoff between consumption quantity and 7D aggregate error.
+ */
+function buildTradeoffDiagnostics({
+  baseState,
+  ingredient,
+  macroCheck,
+  meta,
+  bounds,
+  verifiedQty,
+  verifiedServings,
+  verifiedMinError,
+  verifiedIsOptimal,
+  baselineDiag,
+  fallbackMealMode
+}) {
+  const points = [];
+  const addPoint = (qty, diag, label) => {
+    const serv = meta.mode === 'discrete' ? qty : qty / meta.servingSize;
+    points.push({
+      quantity: qty,
+      servings: serv,
+      unit: meta.unit,
+      feasible: Boolean(diag?.feasible),
+      totalError: diag?.feasible ? diag.totalError : Infinity,
+      isOptimal: Boolean(diag?.isOptimal),
+      certification: diag?.certification ?? null,
+      label
+    });
+  };
+
+  addPoint(0, baselineDiag, 'Baseline (0)');
+
+  // Sample up to 3 unique interior points between 0 and verifiedQty
+  const interiorQtys = [];
+  if (verifiedQty > 0) {
+    if (meta.mode === 'discrete') {
+      if (verifiedServings > 1) {
+        const candidates = [
+          Math.floor(verifiedServings * 0.25),
+          Math.floor(verifiedServings * 0.5),
+          Math.floor(verifiedServings * 0.75)
+        ];
+        for (const c of candidates) {
+          if (c > 0 && c < verifiedServings && !interiorQtys.includes(c)) {
+            if (bounds.minServings > 0 && c < bounds.minServings) continue;
+            interiorQtys.push(c);
+          }
+        }
+      }
+    } else {
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const q = Math.round(verifiedQty * frac * 10) / 10;
+        const serv = q / meta.servingSize;
+        if (q > 0 && q < verifiedQty - 0.05 && !interiorQtys.includes(q)) {
+          if (bounds.minServings > 0 && serv < bounds.minServings - 1e-7) continue;
+          interiorQtys.push(q);
+        }
+      }
+    }
+  }
+
+  for (const q of interiorQtys) {
+    const serv = meta.mode === 'discrete' ? q : q / meta.servingSize;
+    const d = runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
+      fixedServings: serv,
+      fallbackMealMode
+    });
+    addPoint(q, d, `${formatQuantity(q)} ${meta.unit}`);
+  }
+
+  if (verifiedQty > 0) {
+    points.push({
+      quantity: verifiedQty,
+      servings: verifiedServings,
+      unit: meta.unit,
+      feasible: true,
+      totalError: verifiedMinError,
+      isOptimal: verifiedIsOptimal,
+      certification: null,
+      label: `Maximum (${formatQuantity(verifiedQty)} ${meta.unit})`
+    });
+  }
+
+  // Determine recommended quantity: lowest feasible 7D error, ties broken in favor of larger consumption
+  let bestPoint = points.find(p => p.feasible && Number.isFinite(p.totalError)) || null;
+  for (const p of points) {
+    if (!p.feasible || !Number.isFinite(p.totalError)) continue;
+    if (!bestPoint) {
+      bestPoint = p;
+      continue;
+    }
+    if (p.totalError < bestPoint.totalError - TRADEOFF_TIE_EPS) {
+      bestPoint = p;
+    } else if (Math.abs(p.totalError - bestPoint.totalError) <= TRADEOFF_TIE_EPS && p.quantity > bestPoint.quantity) {
+      bestPoint = p;
+    }
+  }
+
+  return {
+    tradeoffPoints: points,
+    recommendedQuantity: bestPoint ? bestPoint.quantity : verifiedQty,
+    recommendedError: bestPoint ? bestPoint.totalError : verifiedMinError,
+    maxProducesMinError: Boolean(bestPoint && Math.abs(bestPoint.quantity - verifiedQty) <= 1e-6)
+  };
 }
 
 /**
@@ -685,7 +1714,6 @@ function evaluateRequestedQuantityCheck(requestedQuantity, {
   meta,
   bounds,
   threshold,
-  lpThreshold,
   verifiedLimit,
   fallbackMealMode
 }) {
@@ -713,46 +1741,23 @@ function evaluateRequestedQuantityCheck(requestedQuantity, {
   }
   const withinBounds = boundViolations.length === 0;
 
-  const evalCtx = {
-    baseState,
-    ingredient,
-    meta,
-    bounds,
-    lpThreshold,
-    verifiedLimit: Math.max(verifiedLimit, threshold + ERROR_TOLERANCE_EPS),
+  let diag = runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
+    fixedServings: requestedServings,
     fallbackMealMode
-  };
-
-  let dietFeasible = false;
-  let totalError = Infinity;
-  let deviations = null;
-
-  const ev = evaluateCandidateQuantity(requestedQuantity, evalCtx);
-  if (ev.verified) {
-    dietFeasible = true;
-    totalError = ev.totalError;
-    deviations = ev.result?.combinedDeviations || null;
-  } else {
-    // Obtain exact achievable error even when > threshold (or verify structural infeasibility)
-    let diag = runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
+  });
+  if (!diag.feasible && !fallbackMealMode && (baseState.mealConstraints?.minIngredients || 0) > 0 && ingredient.availability !== 'out' && !bounds.isMeasuredEaten) {
+    const diagFb = runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
       fixedServings: requestedServings,
-      fallbackMealMode
+      fallbackMealMode: true
     });
-    if (!diag.feasible && !fallbackMealMode && (baseState.mealConstraints?.minIngredients || 0) > 0 && ingredient.availability !== 'out' && !bounds.isMeasuredEaten) {
-      const diagFb = runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
-        fixedServings: requestedServings,
-        fallbackMealMode: true
-      });
-      if (diagFb.feasible) diag = diagFb;
-    }
-    if (diag.feasible) {
-      dietFeasible = true;
-      totalError = diag.totalError;
-      deviations = diag.deviations || null;
-    }
+    if (diagFb.feasible) diag = diagFb;
   }
 
-  const withinThreshold = dietFeasible && Number.isFinite(totalError) && totalError <= threshold + ERROR_TOLERANCE_EPS;
+  const dietFeasible = Boolean(diag.feasible);
+  const totalError = dietFeasible ? diag.totalError : Infinity;
+  const deviations = dietFeasible ? diag.deviations : null;
+  const effLimit = Math.max(verifiedLimit, threshold + ERROR_TOLERANCE_EPS);
+  const withinThreshold = dietFeasible && Number.isFinite(totalError) && totalError <= effLimit;
   const compatible = dietFeasible && withinThreshold && withinBounds;
 
   const qtyText = meta.mode === 'discrete'
@@ -761,11 +1766,13 @@ function evaluateRequestedQuantityCheck(requestedQuantity, {
 
   let message;
   if (compatible) {
-    message = `The requested amount of ${qtyText} is safe within the ${threshold.toFixed(2)}% error limit (total error: ${totalError.toFixed(2)}%).`;
+    message = `The requested amount of ${qtyText} is within the ${threshold.toFixed(2)}% error limit (total error: ${totalError.toFixed(2)}%).`;
   } else if (!withinBounds && withinThreshold) {
     message = `The requested amount of ${qtyText} violates consumption limits: ${boundViolations[0]}`;
   } else if (!dietFeasible) {
     message = `The requested amount of ${qtyText} is structurally infeasible under current constraints.`;
+  } else if (!Number.isFinite(totalError)) {
+    message = `The requested amount of ${qtyText} violates a zero-target nutritional boundary.`;
   } else {
     message = `The requested amount of ${qtyText} produces ${totalError.toFixed(2)}% error, exceeding the ${threshold.toFixed(2)}% limit.`;
   }
@@ -783,24 +1790,21 @@ function evaluateRequestedQuantityCheck(requestedQuantity, {
     boundViolations,
     totalError,
     deviations,
+    contributors: deviations ? formatNutrientContributors(deviations) : [],
     status: compatible ? 'SAFE' : (dietFeasible && withinBounds ? 'EXCEEDS_THRESHOLD' : (dietFeasible ? 'EXCEEDS_BOUNDS' : 'INFEASIBLE')),
     message
   };
 }
 
 /**
- * Unified ingredient consumption optimizer and safety validator.
- *
- * Calculates the maximum feasible quantity of a single ingredient that can be
- * consumed while keeping total nutritional error <= threshold and allowing the
- * remaining diet to re-optimize around that quantity. When `options.checkQuantity`
- * is provided, also evaluates whether that specific quantity is safe within the
- * error threshold and active bounds alongside the computed maximum safe amount.
+ * Unified ingredient consumption optimizer and safety validator across all
+ * seven canonical nutritional dimensions (calories, protein, carbs, fat,
+ * fiber, sodium, potassium).
  *
  * @param {string} foodId - Ingredient ID
  * @param {object} [options] - { threshold?, maxQuantity?, checkQuantity?, unit?, respectBounds? }
  * @param {object} [customState] - Application state (defaults to global state)
- * @returns {object} Comprehensive optimization and safety result
+ * @returns {object} Comprehensive 3-stage optimization, breakdown, and diagnostic result
  */
 export function findMaxIngredientConsumption(foodId, options = {}, customState = state) {
   const s = customState || state;
@@ -817,6 +1821,7 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     ingredient,
     meta,
     macroCheck,
+    missingTargetNutrients,
     threshold,
     requestedQuantity,
     maxQuantityConstraint,
@@ -830,7 +1835,7 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
   });
 
   const lpThreshold = threshold > 1e-5 ? threshold - 1e-6 : threshold;
-  const verifiedLimit = threshold === 0 ? 1e-6 : threshold;
+  const verifiedLimit = threshold === 0 ? 1e-6 : threshold + ERROR_TOLERANCE_EPS;
 
   const withRequestedCheck = (baseOutcome, fallbackFlag = false) => {
     if (requestedQuantity === null) return baseOutcome;
@@ -841,7 +1846,6 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
       meta,
       bounds,
       threshold,
-      lpThreshold,
       verifiedLimit,
       fallbackMealMode: fallbackFlag
     });
@@ -855,20 +1859,14 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
 
   // Fast path if upperServings is strictly 0 (e.g. availability === 'out')
   if (bounds.upperServings <= 0) {
-    const evalZero = evaluateCandidateQuantity(0, {
-      baseState: s,
-      ingredient,
-      meta,
-      bounds,
-      lpThreshold,
-      verifiedLimit,
-      fallbackMealMode: false
-    });
-    if (!evalZero.verified) {
-      const diag = runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds, { fixedServings: 0 });
-      const msg = diag.feasible
-        ? `No feasible solution exists within ${threshold.toFixed(2)}% error (minimum achievable error at 0 ${meta.unit} is ${diag.totalError.toFixed(2)}%).`
+    const diagZero = runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds, { fixedServings: 0 });
+    if (!diagZero.feasible || !Number.isFinite(diagZero.totalError) || diagZero.totalError > verifiedLimit) {
+      const msg = diagZero.feasible
+        ? (Number.isFinite(diagZero.totalError)
+          ? `No feasible solution exists within ${threshold.toFixed(2)}% error (minimum achievable error at 0 ${meta.unit} is ${diagZero.totalError.toFixed(2)}%).`
+          : `No feasible solution exists: a zero-target nutritional boundary is violated at 0 ${meta.unit}.`)
         : 'Structural infeasibility: No valid diet satisfies all hard constraints.';
+      const errDetails = diagZero.feasible ? diagZero.errorDetails : null;
       return withRequestedCheck({
         success: true,
         status: 'INFEASIBLE',
@@ -880,21 +1878,47 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
         unit: meta.unit,
         maxQuantity: 0,
         rawMaxQuantity: 0,
+        recommendedQuantity: null,
         equivalentServings: 0,
         rawMaxServings: 0,
         physicalQuantity: 0,
         physicalUnit: meta.servingUnit,
         servingSize: meta.servingSize,
-        totalError: diag.feasible ? diag.totalError : Infinity,
+        totalError: diagZero.feasible ? diagZero.totalError : Infinity,
+        errorBeforeConsumption: diagZero.feasible ? diagZero.totalError : null,
+        errorAfterConsumption: diagZero.feasible ? diagZero.totalError : null,
+        errorAtMaxBeforeMin: null,
+        minErrorAtMax: diagZero.feasible ? diagZero.totalError : Infinity,
+        errorDelta: null,
         threshold,
-        limitingConstraints: diag.feasible ? formatMacroContributors(diag.deviations) : [msg],
+        thresholdScaleNote: MSC_THRESHOLD_SCALE_NOTE,
+        deviations: diagZero.feasible ? diagZero.deviations : null,
+        errorDetails: errDetails,
+        perNutrientBreakdown: diagZero.feasible ? buildSevenDimensionBreakdown(diagZero.totals, diagZero.deviations, diagZero.totals, diagZero.deviations) : [],
+        contributors: diagZero.feasible ? getNutrientContributors(diagZero.deviations) : [],
+        unknownNutrients: errDetails?.unknownNutrients || [],
+        limitingReason: diagZero.feasible ? 'NUTRITIONAL_ERROR' : 'STRUCTURAL_INFEASIBILITY',
+        limitingConstraints: diagZero.feasible ? formatNutrientContributors(diagZero.deviations) : [msg],
+        tradeoffPoints: [],
+        maxProducesMinError: false,
+        dataNotices: diagZero.dataNotices || [],
         hasEstimates: macroCheck.hasEstimates,
         estimatedNutrients,
+        missingTargetNutrients,
+        isOptimal: diagZero.isOptimal,
+        maxCertified: true,
+        errorCertified: diagZero.isOptimal,
+        solverStatus: diagZero.solverStatus,
+        certification: diagZero.certification,
+        terminationReason: diagZero.terminationReason,
+        stageCertification: { stageA: null, stageB: { solverStatus: diagZero.solverStatus, certification: diagZero.certification, isOptimal: diagZero.isOptimal } },
         message: msg
       });
     }
 
     const limiting = [bounds.availCapLabel || bounds.servingBoundLabel || 'Upper quantity bound is 0.'];
+    const contributors = getNutrientContributors(diagZero.deviations);
+    const breakdown = buildSevenDimensionBreakdown(diagZero.totals, diagZero.deviations, diagZero.totals, diagZero.deviations);
     return withRequestedCheck({
       success: true,
       status: 'FEASIBLE',
@@ -906,40 +1930,69 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
       unit: meta.unit,
       maxQuantity: 0,
       rawMaxQuantity: 0,
+      recommendedQuantity: 0,
       equivalentServings: 0,
       rawMaxServings: 0,
       physicalQuantity: 0,
       physicalUnit: meta.servingUnit,
       servingSize: meta.servingSize,
-      totalError: evalZero.totalError,
+      totalError: diagZero.totalError,
+      errorBeforeConsumption: diagZero.totalError,
+      errorAfterConsumption: diagZero.totalError,
+      errorAtMaxBeforeMin: diagZero.totalError,
+      minErrorAtMax: diagZero.totalError,
+      errorDelta: 0,
       threshold,
-      deviations: evalZero.result.combinedDeviations,
+      thresholdScaleNote: MSC_THRESHOLD_SCALE_NOTE,
+      deviations: diagZero.deviations,
+      errorDetails: diagZero.errorDetails,
+      perNutrientBreakdown: breakdown,
+      contributors,
+      unknownNutrients: diagZero.errorDetails?.unknownNutrients || [],
+      limitingReason: 'ZERO_UPPER_BOUND',
       limitingConstraints: limiting,
+      tradeoffPoints: [{ quantity: 0, servings: 0, unit: meta.unit, feasible: true, totalError: diagZero.totalError, isOptimal: diagZero.isOptimal, label: 'Baseline / Max (0)' }],
+      maxProducesMinError: true,
+      dataNotices: diagZero.dataNotices || [],
       hasEstimates: macroCheck.hasEstimates,
       estimatedNutrients,
-      isOptimal: evalZero.isOptimal !== false,
-      solverStatus: evalZero.solverStatus ?? null,
-      certification: evalZero.certification ?? null,
-      terminationReason: evalZero.terminationReason ?? null,
-      optimizedResult: evalZero.result
+      missingTargetNutrients,
+      isOptimal: diagZero.isOptimal !== false,
+      maxCertified: true,
+      errorCertified: diagZero.isOptimal !== false,
+      solverStatus: diagZero.solverStatus ?? null,
+      certification: diagZero.certification ?? null,
+      terminationReason: diagZero.terminationReason ?? null,
+      stageCertification: {
+        stageA: { solverStatus: 'BOUND_ZERO', certification: CERTIFICATION_STATUS.PROVEN_OPTIMAL, isOptimal: true },
+        stageB: { solverStatus: diagZero.solverStatus, certification: diagZero.certification, isOptimal: diagZero.isOptimal }
+      },
+      optimizedResult: diagZero.result
     });
   }
 
-  // Step 1: Global MILP maximization of s_target subject to E_total(x) <= threshold
+  // ── STAGE A: Global MILP maximization of s_target subject to 7D total_error <= threshold ──
   let fallbackMealMode = false;
   let built = buildDietMilpModel(s, {
     excludeUnrecordedIngredientId: ingredient.id,
     includeTotalErrorConstraint: lpThreshold,
+    includeSevenDimErrorModel: true,
     timeout: 3000,
     tolerance: 0
   });
-  attachTargetVariableToModel(built, ingredient, macroCheck, meta, bounds, { maximize: true });
+  attachTargetVariableToModel(built, ingredient, macroCheck, meta, bounds, {
+    maximize: true,
+    lpThreshold
+  });
 
   let exec = executeMilpSolve(built.model);
   let targetVarNames = [];
 
   if (!exec.ok && exec.status === 'infeasible' && respectBounds && ingredient.availability !== 'out' && !bounds.isMeasuredEaten && (s.mealConstraints?.minIngredients || 0) > 0) {
-    const fallback = buildFallbackMealModeModel(s, ingredient, meta, bounds, lpThreshold, { maximize: true });
+    const fallback = buildFallbackMealModeModel(s, ingredient, meta, bounds, lpThreshold, {
+      maximize: true,
+      includeSevenDimErrorModel: true
+    });
     if (fallback.targetVarNames.length > 0) {
       const fbExec = executeMilpSolve(fallback.built.model);
       if (fbExec.ok) {
@@ -952,35 +2005,43 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
   }
 
   if (!exec.ok) {
-    if (exec.status === 'unbounded' || exec.status === 'solver_error' || exec.status === 'solver_failure') {
+    if (exec.status === 'unbounded' || exec.status === 'solver_error' || exec.status === 'solver_failure' || exec.status === 'invariant_violation') {
       return {
         success: true,
         status: 'SOLVER_FAILURE',
         feasible: false,
         compatible: false,
         solverStatus: exec.status,
+        certification: exec.certification ?? null,
+        terminationReason: exec.terminationReason ?? null,
+        isOptimal: false,
+        maxCertified: false,
+        errorCertified: false,
         ingredientId: ingredient.id,
         ingredientName: ingredient.name,
         measurementMode: meta.mode,
         unit: meta.unit,
         threshold,
+        thresholdScaleNote: MSC_THRESHOLD_SCALE_NOTE,
         hasEstimates: macroCheck.hasEstimates,
         estimatedNutrients,
+        missingTargetNutrients,
         error: exec.error,
         message: exec.error
       };
     }
 
     // Distinguish error-threshold infeasibility vs structural hard-constraint infeasibility
-    const diag = runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds, { fallbackMealMode: false });
-    let diagResult = diag;
-    if (!diag.feasible && respectBounds && ingredient.availability !== 'out' && !bounds.isMeasuredEaten && (s.mealConstraints?.minIngredients || 0) > 0) {
+    let diagResult = runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds, { fallbackMealMode: false });
+    if (!diagResult.feasible && respectBounds && ingredient.availability !== 'out' && !bounds.isMeasuredEaten && (s.mealConstraints?.minIngredients || 0) > 0) {
       const diagFb = runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds, { fallbackMealMode: true });
       if (diagFb.feasible) diagResult = diagFb;
     }
 
     const msg = diagResult.feasible
-      ? `No feasible quantity of ${ingredient.name} keeps total nutritional error at or below ${threshold.toFixed(2)}%. Minimum achievable total error under current constraints is ${diagResult.totalError.toFixed(2)}%.`
+      ? (Number.isFinite(diagResult.totalError)
+        ? `No feasible quantity of ${ingredient.name} keeps total nutritional error at or below ${threshold.toFixed(2)}%. Minimum achievable 7-dimension error under current constraints is ${diagResult.totalError.toFixed(2)}%.`
+        : `No feasible quantity of ${ingredient.name} satisfies all configured nutritional boundaries (a zero-target boundary would be violated).`)
       : 'Structural infeasibility: No valid diet satisfies the current hard constraints (ingredient bounds, meal limits, or recorded items).';
 
     return withRequestedCheck({
@@ -994,17 +2055,41 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
       unit: meta.unit,
       maxQuantity: null,
       rawMaxQuantity: null,
+      recommendedQuantity: null,
       equivalentServings: null,
       rawMaxServings: null,
       physicalQuantity: null,
       physicalUnit: meta.servingUnit,
       servingSize: meta.servingSize,
       totalError: diagResult.feasible ? diagResult.totalError : Infinity,
+      errorBeforeConsumption: null,
+      errorAfterConsumption: diagResult.feasible ? diagResult.totalError : null,
+      errorAtMaxBeforeMin: null,
+      minErrorAtMax: diagResult.feasible ? diagResult.totalError : Infinity,
+      errorDelta: null,
       threshold,
+      thresholdScaleNote: MSC_THRESHOLD_SCALE_NOTE,
       deviations: diagResult.deviations || null,
-      limitingConstraints: diagResult.feasible ? formatMacroContributors(diagResult.deviations) : [msg],
+      errorDetails: diagResult.errorDetails || null,
+      perNutrientBreakdown: diagResult.feasible ? buildSevenDimensionBreakdown(null, null, diagResult.totals, diagResult.deviations) : [],
+      contributors: diagResult.feasible ? getNutrientContributors(diagResult.deviations) : [],
+      unknownNutrients: diagResult.errorDetails?.unknownNutrients || [],
+      limitingReason: diagResult.feasible ? 'NUTRITIONAL_ERROR' : 'STRUCTURAL_INFEASIBILITY',
+      limitingConstraints: diagResult.feasible
+        ? [...formatNutrientContributors(diagResult.deviations), ...(diagResult.dataNotices || [])]
+        : [msg, ...(diagResult.dataNotices || [])],
+      tradeoffPoints: [],
+      maxProducesMinError: false,
+      dataNotices: diagResult.dataNotices || [],
       hasEstimates: macroCheck.hasEstimates,
       estimatedNutrients,
+      missingTargetNutrients,
+      isOptimal: diagResult.isOptimal,
+      maxCertified: false,
+      errorCertified: diagResult.isOptimal,
+      solverStatus: exec.solverStatus ?? null,
+      certification: exec.certification ?? CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
+      terminationReason: exec.terminationReason ?? null,
       message: msg
     });
   }
@@ -1012,6 +2097,12 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
   const rawServings = fallbackMealMode
     ? targetVarNames.reduce((sum, vn) => sum + (Number(exec.raw[vn]) || 0), 0)
     : (Number(exec.raw.s_target) || 0);
+
+  const stageARawResult = extractResults(exec.raw, built);
+  const stageAFullResult = (!fallbackMealMode && rawServings > 0)
+    ? buildCombinedResultWithTarget(stageARawResult, built, ingredient, macroCheck, meta, rawServings, s)
+    : stageARawResult;
+  const stageAError = calculateTotalError(stageAFullResult);
 
   const rawQuantity = meta.mode === 'discrete'
     ? Math.round(rawServings)
@@ -1021,13 +2112,13 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     ? (meta.mode === 'discrete' ? Math.floor(bounds.upperServings + 1e-9) : bounds.upperServings * meta.servingSize)
     : Infinity;
 
-  // Step 2: Re-optimize remaining diet & validate displayed quantity against exact extractResults + calculateTotalError
+  // ── STAGE B: Verify & minimize 7D error at strictly FIXED maximum quantity q* ──
   const evalCtx = {
     baseState: s,
     ingredient,
+    macroCheck,
     meta,
     bounds,
-    lpThreshold,
     verifiedLimit,
     fallbackMealMode
   };
@@ -1079,7 +2170,7 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
       }
     }
 
-    // Fallback binary refinement if micro-serving exclusion shifted boundary below floor1
+    // Fallback binary refinement if rounding / micro-serving boundary shifted limit below floor1
     if (!verifiedOutcome && rawQuantity > 0) {
       let lo = 0;
       let hi = Math.min(rawQuantity, upperQuantity);
@@ -1114,6 +2205,36 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     }
   }
 
+  // Last-resort safeguard: if Stage B's verification failed due to solver tolerance jitter
+  // on a continuous raw optimum whose Stage A solution itself strictly satisfies verifiedLimit,
+  // retain the verified raw Stage A solution at exact rawQuantity rather than discarding it.
+  if (!verifiedOutcome && Number.isFinite(stageAError) && stageAError <= verifiedLimit && rawQuantity <= upperQuantity + 1e-7) {
+    verifiedQty = meta.mode === 'discrete' ? Math.round(rawServings) : Math.floor(rawQuantity * 1000) / 1000;
+    verifiedOutcome = {
+      verified: true,
+      feasible: true,
+      totalError: stageAError,
+      result: stageAFullResult,
+      raw: exec.raw,
+      diag: {
+        feasible: true,
+        totalError: stageAError,
+        errorDetails: calculateTotalErrorDetails(stageAFullResult.combinedDeviations),
+        deviations: stageAFullResult.combinedDeviations,
+        totals: stageAFullResult.combinedTotals,
+        isOptimal: false,
+        solverStatus: 'STAGE_A_FALLBACK',
+        certification: CERTIFICATION_STATUS.FEASIBLE_UNPROVEN,
+        terminationReason: 'stage_b_verification_fallback',
+        dataNotices: built.errorModelMeta?.notices || []
+      },
+      isOptimal: false,
+      solverStatus: 'STAGE_A_FALLBACK',
+      certification: CERTIFICATION_STATUS.FEASIBLE_UNPROVEN,
+      terminationReason: 'stage_b_verification_fallback'
+    };
+  }
+
   if (!verifiedOutcome || verifiedQty === null) {
     return {
       success: true,
@@ -1121,13 +2242,19 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
       feasible: false,
       compatible: false,
       solverStatus: 'verification_failed',
+      certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
+      isOptimal: false,
+      maxCertified: false,
+      errorCertified: false,
       ingredientId: ingredient.id,
       ingredientName: ingredient.name,
       measurementMode: meta.mode,
       unit: meta.unit,
       threshold,
+      thresholdScaleNote: MSC_THRESHOLD_SCALE_NOTE,
       hasEstimates: macroCheck.hasEstimates,
       estimatedNutrients,
+      missingTargetNutrients,
       error: 'Could not verify a reliable feasible solution within solver tolerances.',
       message: 'Could not verify a reliable feasible solution within solver tolerances.'
     };
@@ -1138,7 +2265,51 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
   const effectiveRawServings = meta.mode === 'discrete' ? effectiveRawQuantity : (effectiveRawQuantity / meta.servingSize);
   const physicalQuantity = meta.mode === 'discrete' ? verifiedQty * meta.servingSize : verifiedQty;
 
-  const limitingConstraints = identifyLimitingConstraints({
+  // Stage A error before Stage B minimization (only meaningful when q_raw ≈ q*)
+  const errorAtMaxBeforeMin = Math.abs(rawQuantity - verifiedQty) <= Math.max(0.15, meta.servingSize * 0.01)
+    ? stageAError
+    : null;
+
+  // ── STAGE C: Baseline (q = 0) & Tradeoff Diagnostics ──
+  const baselineDiag = verifiedQty === 0
+    ? verifiedOutcome.diag
+    : runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds, {
+      fixedServings: 0,
+      fallbackMealMode
+    });
+
+  const errorBeforeConsumption = baselineDiag.feasible && Number.isFinite(baselineDiag.totalError)
+    ? baselineDiag.totalError
+    : null;
+  const errorAfterConsumption = verifiedOutcome.totalError;
+  const errorDelta = (errorBeforeConsumption !== null && Number.isFinite(errorAfterConsumption))
+    ? errorAfterConsumption - errorBeforeConsumption
+    : null;
+
+  const tradeoff = buildTradeoffDiagnostics({
+    baseState: s,
+    ingredient,
+    macroCheck,
+    meta,
+    bounds,
+    verifiedQty,
+    verifiedServings,
+    verifiedMinError: verifiedOutcome.totalError,
+    verifiedIsOptimal: verifiedOutcome.isOptimal !== false,
+    baselineDiag,
+    fallbackMealMode
+  });
+
+  const dataNotices = Array.from(new Set([
+    ...(built.errorModelMeta?.notices || []),
+    ...(verifiedOutcome.diag?.dataNotices || [])
+  ]));
+
+  const maxCertified = exec.isOptimal !== false;
+  const errorCertified = verifiedOutcome.isOptimal !== false;
+  const isOptimalResult = maxCertified && errorCertified;
+
+  const { limits: limitingConstraints, limitingReason } = identifyLimitingConstraints({
     baseState: s,
     ingredient,
     macroCheck,
@@ -1148,13 +2319,23 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     verifiedServings,
     verifiedResult: verifiedOutcome.result,
     threshold,
-    fallbackMealMode
+    fallbackMealMode,
+    isOptimal: maxCertified,
+    dataNotices
   });
 
-  const isOptimalResult = exec.isOptimal !== false && verifiedOutcome.isOptimal !== false;
-  const optMetaSource = exec.isOptimal === false
+  const optMetaSource = !maxCertified
     ? exec
-    : (verifiedOutcome.isOptimal === false ? verifiedOutcome : exec);
+    : (!errorCertified ? verifiedOutcome : exec);
+
+  const errorDetails = calculateTotalErrorDetails(verifiedOutcome.result.combinedDeviations);
+  const perNutrientBreakdown = buildSevenDimensionBreakdown(
+    baselineDiag.feasible ? baselineDiag.totals : null,
+    baselineDiag.feasible ? baselineDiag.deviations : null,
+    verifiedOutcome.result.combinedTotals,
+    verifiedOutcome.result.combinedDeviations
+  );
+  const contributors = getNutrientContributors(verifiedOutcome.result.combinedDeviations);
 
   return withRequestedCheck({
     success: true,
@@ -1162,26 +2343,59 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     feasible: true,
     compatible: true,
     isOptimal: isOptimalResult,
+    maxCertified,
+    errorCertified,
     solverStatus: optMetaSource.solverStatus ?? null,
     certification: optMetaSource.certification ?? null,
     terminationReason: optMetaSource.terminationReason ?? null,
+    stageCertification: {
+      stageA: {
+        solverStatus: exec.solverStatus ?? null,
+        certification: exec.certification ?? null,
+        terminationReason: exec.terminationReason ?? null,
+        isOptimal: maxCertified
+      },
+      stageB: {
+        solverStatus: verifiedOutcome.solverStatus ?? null,
+        certification: verifiedOutcome.certification ?? null,
+        terminationReason: verifiedOutcome.terminationReason ?? null,
+        isOptimal: errorCertified
+      }
+    },
     ingredientId: ingredient.id,
     ingredientName: ingredient.name,
     measurementMode: meta.mode,
     unit: meta.unit,
     maxQuantity: verifiedQty,
     rawMaxQuantity: effectiveRawQuantity,
+    recommendedQuantity: tradeoff.recommendedQuantity,
+    recommendedError: tradeoff.recommendedError,
+    maxProducesMinError: tradeoff.maxProducesMinError,
     equivalentServings: verifiedServings,
     rawMaxServings: effectiveRawServings,
     physicalQuantity,
     physicalUnit: meta.servingUnit,
     servingSize: meta.servingSize,
-    totalError: verifiedOutcome.totalError,
+    totalError: errorAfterConsumption,
+    errorBeforeConsumption,
+    errorAfterConsumption,
+    errorAtMaxBeforeMin,
+    minErrorAtMax: errorAfterConsumption,
+    errorDelta,
     threshold,
+    thresholdScaleNote: MSC_THRESHOLD_SCALE_NOTE,
     deviations: verifiedOutcome.result.combinedDeviations,
+    errorDetails,
+    perNutrientBreakdown,
+    contributors,
+    unknownNutrients: errorDetails.unknownNutrients,
+    limitingReason,
     limitingConstraints,
+    tradeoffPoints: tradeoff.tradeoffPoints,
+    dataNotices,
     hasEstimates: macroCheck.hasEstimates,
     estimatedNutrients,
+    missingTargetNutrients,
     optimizedResult: verifiedOutcome.result
   }, fallbackMealMode);
 }
