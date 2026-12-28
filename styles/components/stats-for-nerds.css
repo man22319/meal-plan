@@ -8,15 +8,15 @@
 
 .sfn-header-status {
   font-family: var(--font-mono);
-  font-size: 0.65rem;
+  font-size: 0.75rem;
   font-weight: 500;
-  letter-spacing: 0.08em;
+  letter-spacing: 0;
   color: var(--muted);
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 2px 7px;
-  text-transform: uppercase;
+  text-transform: none;
 }
 
 .sfn-header-status.status-err {
@@ -30,7 +30,7 @@
   flex-direction: column;
   gap: 12px;
   font-family: var(--font-mono);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
 }
 
 .sfn-banner {
@@ -51,14 +51,14 @@
 }
 
 .sfn-banner-title {
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .sfn-banner-sub {
-  color: var(--silver, #d1d1d6);
-  font-size: 0.7rem;
+  color: var(--silver, #d1d1d1);
+  font-size: 0.75rem;
 }
 
 .sfn-group {
@@ -75,8 +75,8 @@
   font-family: var(--font-sans);
   font-size: 0.78rem;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--white);
   border-bottom: 1px solid var(--border);
   padding-bottom: 4px;
@@ -106,7 +106,7 @@
 
 .sfn-k {
   color: var(--muted);
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   flex-shrink: 0;
 }
 
@@ -120,7 +120,7 @@
 }
 
 .sfn-v.is-unavailable {
-  color: var(--dim, #48484a);
+  color: var(--dim, #484848);
   font-style: italic;
   font-weight: 400;
 }
@@ -137,18 +137,18 @@
 }
 
 .sfn-sublist-label {
-  color: var(--muted, #8e8e93);
-  font-size: 0.68rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  color: var(--muted, #8e8e8e);
+  font-size: 0.75rem;
+  text-transform: none;
+  letter-spacing: 0;
 }
 
 .sfn-list {
   margin: 0;
   padding-left: 16px;
-  color: var(--silver, #d1d1d6);
+  color: var(--silver, #d1d1d1);
   line-height: 1.45;
-  font-size: 0.7rem;
+  font-size: 0.75rem;
 }
 
 .sfn-debug-details {
@@ -163,8 +163,8 @@
   font-family: var(--font-sans);
   font-size: 0.78rem;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--silver);
   user-select: none;
 }
@@ -187,8 +187,8 @@
   border: 1px solid var(--border, rgba(255, 255, 255, 0.10));
   border-radius: 4px;
   padding: 6px 8px;
-  color: var(--silver, #d1d1d6);
-  font-size: 0.68rem;
+  color: var(--silver, #d1d1d1);
+  font-size: 0.75rem;
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
@@ -196,7 +196,7 @@
 }
 
 .sfn-empty {
-  color: var(--muted, #8e8e93);
+  color: var(--muted, #8e8e8e);
   font-family: var(--font-sans);
   font-size: 0.82rem;
 }

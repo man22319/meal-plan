@@ -1,0 +1,22 @@
+#import-btn::before,#export-btn::before,#copy-summary-btn::before,#copy-weight-trend-btn::before,#copy-nutrition-trend-btn::before,#remove-all-custom-foods-btn::before,.btn-cf-remove::before,#uneaten-all-btn::before { content: ""; display: inline-block; width: 16px; height: 16px; flex: none; margin-right: 6px; vertical-align: -3px; background: currentColor; -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
+#import-btn { --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%271.75%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%27M12%203v11m-5-5%205%205%205-5M4%2020h16%27/%3E%3C/svg%3E"); }
+#export-btn { --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%271.75%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%27M12%2015V4M7%209l5-5%205%205M4%2020h16%27/%3E%3C/svg%3E"); }
+#copy-summary-btn,#copy-weight-trend-btn,#copy-nutrition-trend-btn { --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%271.75%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%27M9%209h11v11H9zM5%2015H4V4h11v1%27/%3E%3C/svg%3E"); }
+#remove-all-custom-foods-btn,.btn-cf-remove { --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%271.75%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%27M4%207h16M9%207V4h6v3M6%207l1%2013h10l1-13%27/%3E%3C/svg%3E"); }
+#uneaten-all-btn { --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%271.75%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%27M9%205%204%2010l5%205M4%2010h10a6%206%200%200%201%200%2012%27/%3E%3C/svg%3E"); }
+#import-btn, #export-btn { font-size: 0; min-width: 44px; }
+#import-btn::before, #export-btn::before { width: 20px; height: 20px; margin: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  #import-btn.icon-go::before { animation: icon-import 240ms ease-out; }
+  @keyframes icon-import { 40% { transform: translateY(-4px); } }
+  #export-btn.icon-go::before { animation: icon-export 240ms ease-out; }
+  @keyframes icon-export { 40% { transform: translateY(4px); } }
+  #copy-summary-btn.icon-go::before,#copy-weight-trend-btn.icon-go::before,#copy-nutrition-trend-btn.icon-go::before { animation: icon-copy 240ms ease-out; }
+  @keyframes icon-copy { 40% { transform: translate(3px,-3px); } }
+  #remove-all-custom-foods-btn.icon-go::before,.btn-cf-remove.icon-go::before { animation: icon-trash 240ms ease-out; }
+  @keyframes icon-trash { 40% { transform: rotate(-12deg); } }
+  #uneaten-all-btn.icon-go::before { animation: icon-undo 240ms ease-out; }
+  @keyframes icon-undo { 40% { transform: rotate(35deg); } }
+}
+/* Skip layout and paint for off-screen ingredient cards */
+.ingredient-card { content-visibility: auto; contain-intrinsic-size: auto 64px; }

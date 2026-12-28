@@ -4,8 +4,8 @@
   "description": "Nutritional macro optimization calculator",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#0c0c0e",
-  "theme_color": "#0c0c0e",
+  "background_color": "#0c0c0c",
+  "theme_color": "#0c0c0c",
   "icons": [
     {
       "src": "assets/img/apple-touch-icon-180x180.png",

@@ -14,3 +14,10 @@
 @import "../components/appraiser.css";
 @import "../components/ingredient-sort.css";
 
+
+/* iPhone ergonomics */
+body { font-variant-numeric: tabular-nums; }
+button, select, summary, [role="tab"], input:not([type="checkbox"]):not([type="radio"]) { min-height: 44px; }
+html input:not([type="checkbox"]):not([type="radio"]), html select, html textarea { font-size: 16px; }
+button.btn-sm { min-height: 44px; }
+select.target-mode-select { font-size: 16px; min-height: 28px; padding-block: 0; }

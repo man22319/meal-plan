@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Macro Solver" />
   <meta name="application-name" content="Macro Solver" />
-  <meta name="theme-color" content="#0c0c0e" />
+  <meta name="theme-color" content="#0c0c0c" />
   <title>Macro Solver</title>
   <meta name="description"
     content="Client-side nutritional macro optimization calculator. Define targets, ingredients, and meal structure. The solver determines quantities." />
@@ -18,10 +18,8 @@
   <link rel="icon" type="image/png" sizes="512x512" href="assets/img/icon-512.png" />
   <link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="assets/img/apple-touch-icon-180x180.png" />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
-    rel="stylesheet" />
   <link rel="stylesheet" href="./styles/base/main.css" />
+  <link rel="stylesheet" href="styles/components/icons.css" />
 </head>
 
 <body>
@@ -39,6 +37,7 @@
   <main>
     <!-- ═══ TAB NAVIGATION ═══ -->
     <nav class="tab-nav" role="tablist" aria-label="Main Navigation">
+      <span class="tab-nav-indicator" aria-hidden="true"></span>
       <button type="button" class="tab-btn active" id="tab-btn-solver" role="tab" aria-selected="true"
         aria-controls="tab-solver">SOLVER</button>
       <button type="button" class="tab-btn" id="tab-btn-ingredients" role="tab" aria-selected="false"
@@ -57,8 +56,8 @@
       <div class="solver-utility-bar">
         <span class="utility-label">DATA MANAGEMENT</span>
         <div class="section-header-actions">
-          <button type="button" class="btn btn-sm" id="import-btn">Import</button>
-          <button type="button" class="btn btn-sm" id="export-btn">Export</button>
+          <button type="button" class="btn btn-sm" id="import-btn" title="Import data" aria-label="Import data">Import</button>
+          <button type="button" class="btn btn-sm" id="export-btn" title="Export data" aria-label="Export data">Export</button>
         </div>
       </div>
 

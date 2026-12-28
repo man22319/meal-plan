@@ -270,6 +270,8 @@ function setupEventListeners() {
   });
 
   // Tab Navigation
+  const tabNav = document.querySelector('.tab-nav');
+  const tabIndicator = tabNav?.querySelector('.tab-nav-indicator');
   const solverTabBtn = document.getElementById('tab-btn-solver');
   const ingredientsTabBtn = document.getElementById('tab-btn-ingredients');
   const weightTabBtn = document.getElementById('tab-btn-weight');
@@ -278,8 +280,49 @@ function setupEventListeners() {
   const ingredientsPanel = document.getElementById('tab-ingredients');
   const weightPanel = document.getElementById('tab-weight');
   const recommendPanel = document.getElementById('tab-recommend');
+  const scrollByTab = { solver: 0, ingredients: 0, weight: 0, recommend: 0 };
+  let activeTab = 'solver';
+
+  function updateTabIndicator(immediate = false) {
+    if (!tabNav || !tabIndicator) return;
+    if (getComputedStyle(tabIndicator).display === 'none') {
+      tabNav.classList.remove('has-indicator');
+      return;
+    }
+    const activeBtn = tabNav.querySelector('.tab-btn.active');
+    if (!activeBtn) return;
+    const navRect = tabNav.getBoundingClientRect();
+    const btnRect = activeBtn.getBoundingClientRect();
+    if (navRect.width === 0 || btnRect.width === 0) return;
+    const x = btnRect.left - navRect.left - tabNav.clientLeft;
+    if (immediate) {
+      tabIndicator.style.transition = 'none';
+    }
+    tabIndicator.style.width = `${btnRect.width}px`;
+    tabIndicator.style.transform = `translate3d(${x}px, 0, 0)`;
+    tabNav.classList.add('has-indicator');
+    if (immediate) {
+      // Flush style before re-enabling transitions so initial placement never slides in.
+      void tabIndicator.offsetWidth;
+      tabIndicator.style.transition = '';
+    }
+  }
+
+  let uiVersion = 0;
+  const drawn = {};
+  for (const type of ['input', 'change', 'click', 'keyup', 'pointerup']) {
+    document.addEventListener(type, (e) => {
+      if (!e.target.closest?.('[role="tablist"]')) uiVersion++;
+    }, true);
+  }
+  document.addEventListener('click', (e) => e.target.closest?.('button')?.classList.add('icon-go'), true);
+  document.addEventListener('animationend', (e) => e.target.classList?.remove('icon-go'));
 
   function switchTab(target) {
+    if (target === activeTab) return;
+    scrollByTab[activeTab] = window.scrollY || 0;
+    activeTab = target;
+
     const isSolver = target === 'solver';
     const isIngredients = target === 'ingredients';
     const isWeight = target === 'weight';
@@ -303,7 +346,17 @@ function setupEventListeners() {
     recommendPanel?.classList.toggle('hidden', !isRecommend);
     recommendPanel?.classList.toggle('active', isRecommend);
 
-    if (isSolver) {
+    updateTabIndicator();
+
+    // Re-render only if something may have changed since this tab was last drawn.
+    const key = `${uiVersion}|${new Date().toDateString()}`;
+    const last = drawn[target];
+    const stale = !last || last.key !== key || last.result !== state.result;
+    if (stale) drawn[target] = { key, result: state.result };
+
+    if (!stale) {
+      // Existing DOM is current: keep it, including open sections and inputs.
+    } else if (isSolver) {
       UI.updateMeasuredFoodPreview();
       UI.updateMaxConsumptionPreview();
       if (state.result) {
@@ -314,12 +367,21 @@ function setupEventListeners() {
     } else if (isRecommend) {
       UI.renderRecommendationsTab();
     }
+
+    const restoreY = scrollByTab[target] || 0;
+    if (typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: restoreY, behavior: 'instant' });
+    }
   }
 
   solverTabBtn?.addEventListener('click', () => switchTab('solver'));
   ingredientsTabBtn?.addEventListener('click', () => switchTab('ingredients'));
   weightTabBtn?.addEventListener('click', () => switchTab('weight'));
   recommendTabBtn?.addEventListener('click', () => switchTab('recommend'));
+  updateTabIndicator(true);
+  window.addEventListener('resize', () => updateTabIndicator(true));
+  window.addEventListener('orientationchange', () => requestAnimationFrame(() => updateTabIndicator(true)));
+  document.fonts?.ready?.then(() => updateTabIndicator(true));
 
   // Recommendation analysis trigger
   document.getElementById('analyze-recommend-btn')?.addEventListener('click', () => {
@@ -407,6 +469,24 @@ function setupEventListeners() {
 
 }
 
+function syncStickyOffsets() {
+  const header = document.querySelector('header');
+  const tabNav = document.querySelector('.tab-nav');
+  const rootStyle = document.documentElement.style;
+  if (header) {
+    const nextH = `${Math.floor(header.getBoundingClientRect().height)}px`;
+    if (rootStyle.getPropertyValue('--header-h') !== nextH) {
+      rootStyle.setProperty('--header-h', nextH);
+    }
+  }
+  if (tabNav) {
+    const nextNavH = `${Math.ceil(tabNav.getBoundingClientRect().height)}px`;
+    if (rootStyle.getPropertyValue('--tab-nav-h') !== nextNavH) {
+      rootStyle.setProperty('--tab-nav-h', nextNavH);
+    }
+  }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   Persistence.onSaveError = () => UI.showErrors([
     'Your latest change was not saved (browser storage is full or blocked). Export your data before closing this page.'
@@ -425,4 +505,15 @@ document.addEventListener('DOMContentLoaded', () => {
   UI.renderStatsForNerds();
   setupEventListeners();
   UI.initCollapsibleSections();
+  syncStickyOffsets();
+  window.addEventListener('resize', syncStickyOffsets);
+  window.addEventListener('orientationchange', () => requestAnimationFrame(syncStickyOffsets));
+  document.fonts?.ready?.then(syncStickyOffsets);
+  if (typeof window.ResizeObserver === 'function') {
+    const header = document.querySelector('header');
+    const tabNav = document.querySelector('.tab-nav');
+    const ro = new window.ResizeObserver(syncStickyOffsets);
+    if (header) ro.observe(header);
+    if (tabNav) ro.observe(tabNav);
+  }
 });

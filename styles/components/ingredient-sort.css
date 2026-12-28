@@ -34,12 +34,26 @@
     gap: 6px;
   }
   #ingredients-section > .section-header > span {
-    font-size: 0.72rem;
-    letter-spacing: 0.04em;
+    font-size: 0.75rem;
+    letter-spacing: 0;
   }
   #ingredients-section .ingredient-search-wrap {
     flex: 1 1 108px;
     min-width: 68px;
+  }
+}
+
+@media (max-width: 340px) {
+  #ingredients-section > .section-header {
+    flex-wrap: wrap;
+    gap: 6px 8px;
+  }
+  #ingredients-section .section-header-actions {
+    flex: 1 0 100%;
+  }
+  #ingredients-section .ingredient-search-wrap {
+    flex: 1 1 auto;
+    max-width: none;
   }
 }
 
@@ -49,8 +63,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 22px;
+  width: 30px;
+  height: 28px;
   padding: 0;
   border-radius: 6px;
   border: 1px solid var(--border);
@@ -58,7 +72,9 @@
   color: var(--silver);
   cursor: pointer;
   flex-shrink: 0;
-  transition: border-color 0.15s, background 0.15s, color 0.15s;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
 .ingredient-sort-toggle-btn:hover {
@@ -125,16 +141,16 @@
 
 .sort-active-lbl {
   font-family: var(--font-mono);
-  font-size: 0.56rem;
-  letter-spacing: 0.8px;
-  text-transform: uppercase;
+  font-size: 0.75rem;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--dim);
   flex-shrink: 0;
 }
 
 .sort-active-val {
   font-family: var(--font-sans);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--white);
   white-space: nowrap;
@@ -186,14 +202,14 @@
   font-family: var(--font-sans);
   font-size: 0.76rem;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--white);
 }
 
 .sort-panel-current {
   font-family: var(--font-mono);
-  font-size: 0.58rem;
+  font-size: 0.75rem;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -217,18 +233,24 @@
 }
 
 .sort-dir-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 4px;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 0.56rem;
+  font-size: 0.75rem;
   font-weight: 500;
-  letter-spacing: 0.2px;
-  padding: 2px 6px;
+  letter-spacing: 0;
+  padding: 3px 7px;
   cursor: pointer;
   white-space: nowrap;
-  transition: color 0.12s, background 0.12s, border-color 0.12s;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .sort-dir-btn:hover:not(:disabled):not(.active) {
@@ -248,19 +270,25 @@
 }
 
 .sort-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--border);
   border-radius: 5px;
   color: var(--silver);
   font-family: var(--font-mono);
-  font-size: 0.56rem;
+  font-size: 0.75rem;
   font-weight: 500;
-  letter-spacing: 0.4px;
-  text-transform: uppercase;
-  padding: 3px 6px;
+  letter-spacing: 0;
+  text-transform: none;
+  padding: 3px 8px;
   cursor: pointer;
   white-space: nowrap;
-  transition: color 0.12s, background 0.12s, border-color 0.12s;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
 .sort-mini-btn:hover:not(:disabled) {
@@ -279,15 +307,18 @@
   border: 1px solid transparent;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 0.85rem;
-  width: 22px;
-  height: 22px;
-  border-radius: 4px;
+  font-size: 0.95rem;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 }
 
 .sort-panel-close:hover {
@@ -310,10 +341,10 @@
 
 .sort-group-label {
   font-family: var(--font-sans);
-  font-size: 0.64rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--muted);
 }
 
@@ -327,19 +358,25 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-height: 28px;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--border);
-  border-radius: 5px;
-  padding: 4px 7px;
+  border-radius: 6px;
+  padding: 4px 8px;
   font-family: var(--font-mono);
-  font-size: 0.59rem;
+  font-size: 0.75rem;
   font-weight: 500;
   line-height: 1.2;
   color: var(--silver);
   cursor: pointer;
   white-space: nowrap;
-  transition: color 0.12s, background 0.12s, border-color 0.12s;
+  touch-action: manipulation;
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
   -webkit-tap-highlight-color: transparent;
+}
+
+.sort-option-btn:active {
+  transform: scale(0.97);
 }
 
 .sort-option-btn:hover:not(.active) {
@@ -369,7 +406,7 @@
 
 .sort-opt-name {
   font-family: var(--font-sans);
-  font-size: 0.66rem;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 
@@ -378,14 +415,14 @@
 }
 
 .sort-opt-dir {
-  font-size: 0.58rem;
+  font-size: 0.75rem;
   color: var(--white);
   margin-left: 1px;
 }
 
 .sort-panel-note {
   font-family: var(--font-sans);
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   line-height: 1.35;
   color: var(--dim);
   padding-top: 4px;

@@ -9,8 +9,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 22px;
+  width: 30px;
+  height: 28px;
   padding: 0;
   border-radius: 6px;
   border: 1px solid var(--border);
@@ -18,7 +18,9 @@
   color: var(--silver);
   cursor: pointer;
   flex-shrink: 0;
-  transition: border-color 0.15s, background 0.15s, color 0.15s;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
 .appraisal-key-toggle-btn:hover {
@@ -68,8 +70,8 @@
   font-family: var(--font-sans);
   font-size: 0.78rem;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--white);
 }
 
@@ -78,7 +80,7 @@
   flex-wrap: wrap;
   gap: 6px 12px;
   font-family: var(--font-sans);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
   color: var(--silver);
 }
@@ -89,7 +91,7 @@
 
 .appraisal-key-note {
   font-family: var(--font-sans);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   line-height: 1.4;
   color: var(--muted);
 }
@@ -108,10 +110,10 @@
 
 .appraisal-key-group-label {
   font-family: var(--font-sans);
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--muted);
 }
 
@@ -136,7 +138,7 @@
 
 .appraisal-key-abbr {
   font-family: var(--font-sans);
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--white);
@@ -174,42 +176,43 @@
 .ing-appraisal-rows {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 10px;
 }
 
 .ing-appraisal-group {
   display: flex;
-  align-items: flex-start;
-  gap: 6px;
+  flex-direction: column;
+  gap: 5px;
 }
 
 .ing-appraisal-group-meta {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
-  width: 68px;
-  flex-shrink: 0;
-  padding-top: 2px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding-top: 0;
 }
 
 .ing-appraisal-group-lbl {
-  font-family: var(--font-mono);
-  font-size: 0.50rem;
-  letter-spacing: 0.8px;
-  text-transform: uppercase;
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--muted);
 }
 
 .appraisal-servings-ctrl {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
 }
 
 .appraisal-servings-input {
-  width: 40px !important;
-  padding: 1px 3px !important;
-  font-size: 0.62rem !important;
+  width: 42px !important;
+  padding: 2px 4px !important;
+  font-size: 0.75rem !important;
   line-height: 1.2 !important;
   border-radius: 4px !important;
   text-align: right;
@@ -220,41 +223,53 @@
 
 .appraisal-servings-suffix {
   font-family: var(--font-mono);
-  font-size: 0.52rem;
+  font-size: 0.75rem;
   color: var(--dim);
 }
 
 .appraisal-servings-qty {
   font-family: var(--font-mono);
-  font-size: 0.50rem;
+  font-size: 0.75rem;
   color: var(--dim);
   line-height: 1.15;
   font-variant-numeric: tabular-nums;
+  margin-left: 4px;
 }
 
 .ing-appraisal-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  flex: 1;
+  gap: 5px;
+  width: 100%;
   min-width: 0;
 }
 
 .appraisal-pill {
+  flex: 1 1 calc(25% - 5px);
+  min-width: 58px;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  min-height: 28px;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 2px 6px;
-  font-family: var(--font-mono);
-  font-size: 0.59rem;
-  line-height: 1.25;
+  border-radius: 6px;
+  padding: 4px 5px;
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  line-height: 1.15;
   color: var(--silver);
+  white-space: nowrap;
   cursor: pointer;
+  touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
   font-variant-numeric: tabular-nums;
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+
+.appraisal-pill:active {
+  transform: scale(0.96);
 }
 
 .appraisal-pill:hover {
@@ -275,7 +290,7 @@
 .appraisal-abbr {
   font-weight: 600;
   color: var(--muted);
-  letter-spacing: 0.3px;
+  letter-spacing: 0;
 }
 
 .appraisal-pill.selected .appraisal-abbr {
@@ -315,7 +330,7 @@
 
 /* ── Score Details Panel ── */
 .appraisal-detail {
-  background: rgba(10, 10, 12, 0.72);
+  background: rgba(10, 10, 10, 0.72);
   border: 1px solid var(--border-hi);
   border-radius: 6px;
   padding: 8px 10px;
@@ -348,7 +363,7 @@
 
 .appraisal-detail-abbr {
   font-family: var(--font-mono);
-  font-size: 0.58rem;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--white);
   background: rgba(255, 255, 255, 0.10);
@@ -361,20 +376,20 @@
   font-family: var(--font-sans);
   font-size: 0.84rem;
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--white);
 }
 
 .appraisal-detail-cat {
   font-family: var(--font-mono);
-  font-size: 0.52rem;
+  font-size: 0.75rem;
   color: var(--muted);
   border: 1px solid var(--border);
   border-radius: 3px;
   padding: 1px 5px;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
+  text-transform: none;
+  letter-spacing: 0;
 }
 
 .appraisal-detail-close {
@@ -409,7 +424,7 @@
   grid-template-columns: 84px 1fr;
   gap: 6px;
   align-items: baseline;
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   line-height: 1.35;
 }
 
@@ -422,22 +437,22 @@
 
 .appraisal-detail-lbl {
   font-family: var(--font-mono);
-  font-size: 0.52rem;
-  letter-spacing: 0.7px;
-  text-transform: uppercase;
+  font-size: 0.75rem;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--dim);
 }
 
 .appraisal-detail-val {
   font-family: var(--font-sans);
-  font-size: 0.69rem;
+  font-size: 0.75rem;
   color: var(--silver);
   word-break: break-word;
 }
 
 .appraisal-detail-val.appraisal-mono {
   font-family: var(--font-mono);
-  font-size: 0.62rem;
+  font-size: 0.75rem;
   color: var(--silver);
 }
 
