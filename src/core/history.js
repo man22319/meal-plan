@@ -435,6 +435,169 @@ export function createIntakeSnapshot(stateObj, dateStr = null, recordedAtStr = n
   };
 }
 
+const SNAPSHOT_COMPARE_TOL = 0.05;
+
+function snapshotNutrientValuesEqual(a, b, tol = SNAPSHOT_COMPARE_TOL) {
+  const aValid = typeof a === 'number' && Number.isFinite(a);
+  const bValid = typeof b === 'number' && Number.isFinite(b);
+  if (!aValid && !bValid) return true;
+  if (aValid !== bValid) return false;
+  return Math.abs(a - b) <= tol;
+}
+
+function buildSnapshotItemSignatureMap(items = []) {
+  const map = new Map();
+  if (!Array.isArray(items)) return map;
+  items.forEach(item => {
+    if (!item || typeof item !== 'object') return;
+    const kind = item.isCustomFood ? 'cf' : (item.unplanned ? 'unp' : 'ing');
+    const id = item.customFoodId || item.ingredientId || item.foodDefinitionId || '';
+    const mealKey = item.mealId || item.mealName || '';
+    const key = `${kind}:${id}:${mealKey}`;
+    const list = map.get(key) || [];
+    list.push({
+      quantity: typeof item.eatenQuantity === 'number'
+        ? item.eatenQuantity
+        : (typeof item.quantity === 'number' ? item.quantity : 0),
+      unit: typeof item.unit === 'string' ? item.unit.trim().toLowerCase() : '',
+      nutrients: item.nutrients || {}
+    });
+    map.set(key, list);
+  });
+  // Sort duplicate keys deterministically so comparison is order-independent
+  map.forEach(list => {
+    list.sort((a, b) => (a.quantity - b.quantity) || a.unit.localeCompare(b.unit));
+  });
+  return map;
+}
+
+/**
+ * Compares a persisted daily snapshot against the live canonical consumption state.
+ *
+ * Compares:
+ *  - item counts (`items.length` / `eatenItemCount`)
+ *  - all 7 tracked nutrient totals and unknown flags
+ *  - per-item consumed quantities and nutrients (keyed by identity + meal, ignoring
+ *    timestamps, targets, and display-only metadata edits that don't alter consumption)
+ */
+export function compareSnapshotToLiveConsumption(savedSnapshot, stateObj, options = {}) {
+  const today = options.todayDate || getLocalDateString();
+  const dateStr = savedSnapshot?.date || options.dateStr || today;
+  const liveSnapshot = createIntakeSnapshot(stateObj, dateStr, savedSnapshot?.recordedAt || null, {
+    todayDate: today,
+    isLate: Boolean(savedSnapshot?.isLate)
+  });
+
+  if (!savedSnapshot || typeof savedSnapshot !== 'object') {
+    return {
+      isSnapshotted: false,
+      isStale: false,
+      reasons: [],
+      savedCount: 0,
+      liveCount: liveSnapshot ? liveSnapshot.items.length : 0,
+      savedTotals: null,
+      liveTotals: liveSnapshot ? liveSnapshot.totals : null,
+      savedCalories: null,
+      liveCalories: liveSnapshot?.totals?.calories ?? null,
+      deltaCalories: null,
+      liveSnapshot
+    };
+  }
+
+  const savedItems = Array.isArray(savedSnapshot.items) ? savedSnapshot.items : [];
+  const liveItems = liveSnapshot && Array.isArray(liveSnapshot.items) ? liveSnapshot.items : [];
+  const savedTotals = savedSnapshot.totals || {};
+  const liveTotals = liveSnapshot?.totals || {
+    calories: 0, protein: 0, carbs: 0, fat: 0,
+    fiber: 0, sodium: 0, potassium: 0,
+    caloriesUnknown: false, proteinUnknown: false, carbsUnknown: false, fatUnknown: false,
+    fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false
+  };
+
+  const reasons = [];
+  const savedCount = typeof savedSnapshot.eatenItemCount === 'number'
+    ? savedSnapshot.eatenItemCount
+    : savedItems.length;
+  const liveCount = liveSnapshot ? liveSnapshot.eatenItemCount : 0;
+
+  if (savedCount !== liveCount || savedItems.length !== liveItems.length) {
+    reasons.push('item_count');
+  }
+
+  let totalsMismatch = false;
+  for (const k of TRACKED_NUTRIENTS) {
+    if (
+      !snapshotNutrientValuesEqual(savedTotals[k], liveTotals[k]) ||
+      Boolean(savedTotals[`${k}Unknown`]) !== Boolean(liveTotals[`${k}Unknown`])
+    ) {
+      totalsMismatch = true;
+      break;
+    }
+  }
+  if (totalsMismatch) {
+    reasons.push('totals');
+  }
+
+  // Per-item quantity and nutrient comparison (order-independent)
+  if (savedItems.length === liveItems.length) {
+    const savedMap = buildSnapshotItemSignatureMap(savedItems);
+    const liveMap = buildSnapshotItemSignatureMap(liveItems);
+    let itemsMismatch = savedMap.size !== liveMap.size;
+    if (!itemsMismatch) {
+      for (const [key, sList] of savedMap.entries()) {
+        const lList = liveMap.get(key);
+        if (!lList || lList.length !== sList.length) {
+          itemsMismatch = true;
+          break;
+        }
+        for (let i = 0; i < sList.length; i++) {
+          const sIt = sList[i];
+          const lIt = lList[i];
+          if (!snapshotNutrientValuesEqual(sIt.quantity, lIt.quantity, 1e-4) || sIt.unit !== lIt.unit) {
+            itemsMismatch = true;
+            break;
+          }
+          for (const k of TRACKED_NUTRIENTS) {
+            if (!snapshotNutrientValuesEqual(sIt.nutrients[k], lIt.nutrients[k])) {
+              itemsMismatch = true;
+              break;
+            }
+          }
+          if (itemsMismatch) break;
+        }
+        if (itemsMismatch) break;
+      }
+    }
+    if (itemsMismatch) {
+      reasons.push('items');
+    }
+  }
+
+  const savedCalories = typeof savedTotals.calories === 'number' && Number.isFinite(savedTotals.calories)
+    ? savedTotals.calories
+    : null;
+  const liveCalories = typeof liveTotals.calories === 'number' && Number.isFinite(liveTotals.calories)
+    ? liveTotals.calories
+    : null;
+  const deltaCalories = (savedCalories !== null && liveCalories !== null)
+    ? Math.round((liveCalories - savedCalories) * 100) / 100
+    : null;
+
+  return {
+    isSnapshotted: true,
+    isStale: reasons.length > 0,
+    reasons,
+    savedCount,
+    liveCount,
+    savedTotals,
+    liveTotals,
+    savedCalories,
+    liveCalories,
+    deltaCalories,
+    liveSnapshot
+  };
+}
+
 function resolveItemAdditionalNutrients(item, ingredients = [], customFoods = [], { force = false } = {}) {
   const origNutrients = (item?.nutrients && typeof item.nutrients === 'object') ? item.nutrients : {};
   const nextNutrients = { ...origNutrients };

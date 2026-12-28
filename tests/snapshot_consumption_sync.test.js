@@ -47,8 +47,19 @@ import {
   resolveMealItemConsumedQuantity,
   resolveCustomFoodConsumedQuantity
 } from '../src/core/consumptionLock.js';
-import { addCustomFood, recordPartialConsumption } from '../src/core/customFoods.js';
-import { createIntakeSnapshot, recordIntakeSnapshot } from '../src/core/history.js';
+import {
+  addCustomFood,
+  updateCustomFood,
+  recordPartialConsumption,
+  summarizeCustomFoodTotals,
+  aggregateCustomFoods,
+  countConsumedCustomFoods
+} from '../src/core/customFoods.js';
+import {
+  createIntakeSnapshot,
+  recordIntakeSnapshot,
+  compareSnapshotToLiveConsumption
+} from '../src/core/history.js';
 import { getLocalDateString } from '../src/core/stats.js';
 import { UI } from '../src/ui/render.js';
 
@@ -612,6 +623,349 @@ test('11. Daily Summary snapshot badge explicitly displays Snapshot status and r
     assert.ok(html.includes('snapshot-recorded-time'), 'Badge must render recording timestamp');
     assert.ok(html.includes('Saved snapshot (not live)'), 'Tooltip must warn that snapshot is not live');
     assert.ok(html.includes('300 kcal'), 'Badge must render snapshot calories');
+  } finally {
+    global.document = prevDoc;
+  }
+});
+
+function assertSnapshotInternalConsistency(snap, label = 'snapshot') {
+  assert.strictEqual(snap.eatenItemCount, snap.items.length, `${label}: eatenItemCount must equal items.length`);
+  ALL_7.forEach(k => {
+    let sum = 0;
+    let hasKnown = false;
+    let hasUnknown = false;
+    for (const it of snap.items) {
+      const v = it?.nutrients?.[k];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        sum += v;
+        hasKnown = true;
+      } else {
+        hasUnknown = true;
+      }
+    }
+    const expected = hasKnown ? Math.round(sum * 100) / 100 : (hasUnknown ? null : 0);
+    assertApprox(snap.totals[k], expected, 0.01, `${label}: totals.${k} must equal sum of items`);
+    assert.strictEqual(Boolean(snap.totals[`${k}Unknown`]), hasUnknown, `${label}: unknown flag for ${k}`);
+  });
+}
+
+function setupThreeCustomFoodFixture() {
+  resetFixture();
+  state.result = {
+    mealResults: [
+      {
+        id: 'plan',
+        name: 'Daily Plan',
+        items: [
+          {
+            id: 'ing_opt',
+            foodDefinitionId: 'ing_opt',
+            mealId: 'plan',
+            mealName: 'Daily Plan',
+            mealIdx: 0,
+            name: 'Optimized Meal Base',
+            quantity: 100,
+            plannedQuantity: 100,
+            actualQuantity: null,
+            isActual: false,
+            isLocked: true,
+            lockQuantity: 100,
+            isCompleted: true,
+            unit: 'g',
+            servings: 1,
+            servingSize: 100,
+            calories: 1212,
+            protein: 144.2,
+            carbs: 109.1,
+            fat: 20.5,
+            fiber: 17.4,
+            sodium: 1697.9,
+            potassium: 2741.8,
+            caloriesPerServing: 1212,
+            proteinPerServing: 144.2,
+            carbsPerServing: 109.1,
+            fatPerServing: 20.5,
+            fiberPerServing: 17.4,
+            sodiumPerServing: 1697.9,
+            potassiumPerServing: 2741.8
+          }
+        ]
+      }
+    ],
+    totals: {
+      calories: 1212,
+      protein: 144.2,
+      carbs: 109.1,
+      fat: 20.5,
+      fiber: 17.4,
+      sodium: 1697.9,
+      potassium: 2741.8
+    }
+  };
+  state.eatenItems = {
+    plan_ing_opt: { plannedQuantity: 100, eatenQuantity: 100, lockQuantity: 100, isLocked: true, isCompleted: true }
+  };
+
+  const caramels = addCustomFood({
+    name: 'Chocolate Sea Salt Caramels',
+    amount: 1,
+    unit: 'serving',
+    quantityMode: 'discrete',
+    servingSize: 1,
+    calories: 300,
+    protein: 2,
+    carbs: 30,
+    fat: 18,
+    fiber: 1,
+    sodium: 180,
+    potassium: 90,
+    meal: null
+  }).entry;
+  const pretzels = addCustomFood({
+    name: "Dot's Original Pretzels",
+    amount: 1,
+    unit: 'serving',
+    quantityMode: 'discrete',
+    servingSize: 1,
+    calories: 130,
+    protein: 2,
+    carbs: 20,
+    fat: 5,
+    fiber: 1.5,
+    sodium: 360,
+    potassium: 95,
+    meal: null
+  }).entry;
+  const toffee = addCustomFood({
+    name: 'Maple Ridge Farms English Butter Toffee',
+    amount: 2,
+    unit: 'serving',
+    quantityMode: 'discrete',
+    servingSize: 1,
+    calories: 137,
+    protein: 1.8,
+    carbs: 20.3,
+    fat: 6.5,
+    fiber: 0,
+    sodium: 62.1,
+    potassium: 54.3,
+    meal: null
+  }).entry;
+
+  return { caramels, pretzels, toffee };
+}
+
+test('12. Snapshot with three unassigned custom foods (567 kcal) + 1212 kcal optimized totals 1779 kcal', () => {
+  setupThreeCustomFoodFixture();
+
+  const cfTotals = summarizeCustomFoodTotals(state.customFoods, { meals: state.meals, eatenItems: state.eatenItems });
+  assertApprox(cfTotals.calories, 567, 0.01, 'live custom food calories');
+  assert.strictEqual(countConsumedCustomFoods(state.customFoods, state.eatenItems), 3);
+
+  const snap = createIntakeSnapshot(state, '2026-12-28', '2026-12-28T19:47:00.000Z');
+  const rec = recordIntakeSnapshot({}, snap, { allowOverwrite: true });
+  assert.ok(!rec.error, `Snapshot save failed: ${rec.error}`);
+  const saved = rec.intakeHistory['2026-12-28'];
+
+  const customItems = saved.items.filter(i => i.isCustomFood);
+  assert.strictEqual(customItems.length, 3, 'All three unassigned custom foods must be persisted');
+  assert.ok(customItems.some(i => i.ingredientName === 'Chocolate Sea Salt Caramels'));
+  assert.ok(customItems.some(i => i.ingredientName === "Dot's Original Pretzels"));
+  assert.ok(customItems.some(i => i.ingredientName === 'Maple Ridge Farms English Butter Toffee' && i.quantity === 2));
+
+  const customCalSum = customItems.reduce((sum, i) => sum + (i.nutrients.calories || 0), 0);
+  assertApprox(customCalSum, 567, 0.01, 'custom food calories sum');
+  assertApprox(saved.totals.calories, 1779, 0.01, 'overall snapshot calories');
+  assertSnapshotInternalConsistency(saved, 'test 12');
+
+  const agg = aggregateIngredients(state.result, state.customFoods, state.eatenItems, state.ingredients);
+  const cons = calculateConsumption(agg);
+  assertSnapshotMatchesConsumption(saved, cons);
+});
+
+test('13. Canonical semantics: zero-consumption and partial custom foods match across summary, consumption, and snapshot', () => {
+  const { toffee, pretzels } = setupThreeCustomFoodFixture();
+
+  // Set Butter Toffee (137 kcal) to 0 eaten -> excluded from ALL actual-consumption totals
+  recordPartialConsumption(toffee.id, 0, state);
+  const cfTotalsZero = summarizeCustomFoodTotals(state.customFoods, { meals: state.meals, eatenItems: state.eatenItems });
+  const cfAggZero = aggregateCustomFoods(null, state.customFoods, { eatenItems: state.eatenItems });
+  assertApprox(cfTotalsZero.calories, 430, 0.01, 'Daily Summary custom calories exclude 0-eaten food');
+  assertApprox(cfAggZero.calories.known, 430, 0.01, 'aggregateCustomFoods excludes 0-eaten food');
+  assertApprox(cfTotalsZero.sodium, 540, 0.01, 'sodium excludes 0-eaten food');
+  assert.strictEqual(countConsumedCustomFoods(state.customFoods, state.eatenItems), 2);
+
+  const snapZero = createIntakeSnapshot(state, '2026-12-28', '2026-12-28T19:48:00.000Z');
+  assert.strictEqual(snapZero.items.filter(i => i.isCustomFood).length, 2);
+  assertApprox(snapZero.totals.calories, 1642, 0.01, 'snapshot excludes 0-eaten food');
+  assertSnapshotInternalConsistency(snapZero, 'zero-consumption');
+  assertSnapshotMatchesConsumption(snapZero, calculateConsumption(aggregateIngredients(state.result, state.customFoods, state.eatenItems, state.ingredients)));
+
+  // Set Butter Toffee to partial (1 / 2 servings = 50% = 68.5 kcal) and Pretzels to 0.5 / 1 (65 kcal)
+  recordPartialConsumption(toffee.id, 1, state);
+  recordPartialConsumption(pretzels.id, 0.5, state);
+  const cfTotalsPartial = summarizeCustomFoodTotals(state.customFoods, { meals: state.meals, eatenItems: state.eatenItems });
+  assertApprox(cfTotalsPartial.calories, 300 + 65 + 68.5, 0.01, 'partial custom calories');
+  assertApprox(cfTotalsPartial.protein, 2 + 1 + 0.9, 0.01, 'partial custom protein');
+  assertApprox(cfTotalsPartial.carbs, 30 + 10 + 10.15, 0.01, 'partial custom carbs');
+  assertApprox(cfTotalsPartial.fat, 18 + 2.5 + 3.25, 0.01, 'partial custom fat');
+  assertApprox(cfTotalsPartial.fiber, 1 + 0.75 + 0, 0.01, 'partial custom fiber');
+  assertApprox(cfTotalsPartial.sodium, 180 + 180 + 31.05, 0.01, 'partial custom sodium');
+  assertApprox(cfTotalsPartial.potassium, 90 + 47.5 + 27.15, 0.01, 'partial custom potassium');
+
+  const snapPartial = createIntakeSnapshot(state, '2026-12-28', '2026-12-28T19:49:00.000Z');
+  assert.strictEqual(snapPartial.items.filter(i => i.isCustomFood).length, 3);
+  assertSnapshotInternalConsistency(snapPartial, 'partial-consumption');
+  assertSnapshotMatchesConsumption(snapPartial, calculateConsumption(aggregateIngredients(state.result, state.customFoods, state.eatenItems, state.ingredients)));
+
+  // If ALL custom foods are uneaten, optional micros return 0 (not null)
+  recordPartialConsumption(toffee.id, 0, state);
+  recordPartialConsumption(pretzels.id, 0, state);
+  const caramels = state.customFoods[0];
+  recordPartialConsumption(caramels.id, 0, state);
+  const allZero = summarizeCustomFoodTotals(state.customFoods, { meals: state.meals, eatenItems: state.eatenItems });
+  assert.strictEqual(allZero.calories, 0);
+  assert.strictEqual(allZero.fiber, 0);
+  assert.strictEqual(allZero.sodium, 0);
+  assert.strictEqual(allZero.potassium, 0);
+  assert.strictEqual(allZero.fiberUnknown, false);
+});
+
+test('14. Stale snapshot detection: add, edit, reset, re-mark, update, and no false positives', () => {
+  const { caramels, pretzels, toffee } = setupThreeCustomFoodFixture();
+  const today = '2026-12-28';
+
+  // Save initial snapshot with only Caramels + Pretzels + optimized (1,642 kcal, 3 items)
+  recordPartialConsumption(toffee.id, 0, state);
+  const initialSnap = createIntakeSnapshot(state, today, '2026-12-28T19:47:00.000Z', { todayDate: today });
+  state.intakeHistory = recordIntakeSnapshot({}, initialSnap, { allowOverwrite: false }).intakeHistory;
+  assertSnapshotInternalConsistency(state.intakeHistory[today], 'initial');
+
+  // Unchanged consumption -> NOT stale (no false positive)
+  const freshCheck = compareSnapshotToLiveConsumption(state.intakeHistory[today], state, { todayDate: today });
+  assert.strictEqual(freshCheck.isStale, false, 'Unchanged consumption must not be flagged stale');
+  assert.deepStrictEqual(freshCheck.reasons, []);
+
+  // Display-only rename that does NOT change consumption -> still NOT stale
+  updateCustomFood(caramels.id, { name: 'Sea Salt Caramels (renamed)' });
+  const renameCheck = compareSnapshotToLiveConsumption(state.intakeHistory[today], state, { todayDate: today });
+  assert.strictEqual(renameCheck.isStale, false, 'Display-only edit must not trigger false stale warning');
+
+  // Re-mark previously zero-consumption Butter Toffee as eaten -> MUST be stale (+137 kcal)
+  recordPartialConsumption(toffee.id, 2, state);
+  const remarkCheck = compareSnapshotToLiveConsumption(state.intakeHistory[today], state, { todayDate: today });
+  assert.strictEqual(remarkCheck.isStale, true, 'Re-marking 0-eaten food as eaten must mark snapshot stale');
+  assertApprox(remarkCheck.deltaCalories, 137, 0.01);
+
+  // Update today's snapshot -> synced (1,779 kcal, 4 items, NOT stale)
+  const updatedSnap = createIntakeSnapshot(state, today, '2026-12-28T19:48:00.000Z', { todayDate: today });
+  state.intakeHistory = recordIntakeSnapshot(state.intakeHistory, updatedSnap, { allowOverwrite: true }).intakeHistory;
+  assertSnapshotInternalConsistency(state.intakeHistory[today], 'updated after remark');
+  assert.strictEqual(compareSnapshotToLiveConsumption(state.intakeHistory[today], state, { todayDate: today }).isStale, false);
+
+  // Add a 4th custom food after snapshot -> MUST be stale
+  addCustomFood({
+    name: 'Extra Mint',
+    amount: 1,
+    unit: 'serving',
+    quantityMode: 'discrete',
+    servingSize: 1,
+    calories: 25,
+    protein: 0,
+    carbs: 6,
+    fat: 0,
+    meal: null
+  });
+  const addCheck = compareSnapshotToLiveConsumption(state.intakeHistory[today], state, { todayDate: today });
+  assert.strictEqual(addCheck.isStale, true, 'Adding custom food after snapshot must mark snapshot stale');
+  assertApprox(addCheck.deltaCalories, 25, 0.01);
+
+  // Update again -> synced (1,804 kcal)
+  const afterAddSnap = createIntakeSnapshot(state, today, '2026-12-28T19:49:00.000Z', { todayDate: today });
+  state.intakeHistory = recordIntakeSnapshot(state.intakeHistory, afterAddSnap, { allowOverwrite: true }).intakeHistory;
+  assertApprox(state.intakeHistory[today].totals.calories, 1804, 0.01);
+  assert.strictEqual(compareSnapshotToLiveConsumption(state.intakeHistory[today], state, { todayDate: today }).isStale, false);
+
+  // Edit nutrient value after snapshot -> MUST be stale even when item count is unchanged!
+  updateCustomFood(pretzels.id, { calories: 150 });
+  const editCheck = compareSnapshotToLiveConsumption(state.intakeHistory[today], state, { todayDate: today });
+  assert.strictEqual(editCheck.isStale, true, 'Editing nutrient total must mark snapshot stale even with same item count');
+  assert.strictEqual(editCheck.savedCount, editCheck.liveCount);
+  assertApprox(editCheck.deltaCalories, 20, 0.01);
+
+  // Update again -> fresh
+  const afterEditSnap = createIntakeSnapshot(state, today, '2026-12-28T19:50:00.000Z', { todayDate: today });
+  state.intakeHistory = recordIntakeSnapshot(state.intakeHistory, afterEditSnap, { allowOverwrite: true }).intakeHistory;
+  assert.strictEqual(compareSnapshotToLiveConsumption(state.intakeHistory[today], state, { todayDate: today }).isStale, false);
+
+  // Reset all consumption after snapshot -> MUST be stale (saved 1,824 vs live 0)
+  const pastDate = '2026-12-27';
+  const pastSnap = createIntakeSnapshot(state, pastDate, '2026-12-27T20:00:00.000Z', { todayDate: today });
+  state.intakeHistory = recordIntakeSnapshot(state.intakeHistory, pastSnap, { allowOverwrite: false }).intakeHistory;
+  Optimization.unmarkAllIngredientsEaten();
+  const resetCheck = compareSnapshotToLiveConsumption(state.intakeHistory[today], state, { todayDate: today });
+  assert.strictEqual(resetCheck.isStale, true, 'Resetting consumption must mark snapshot stale');
+  assert.strictEqual(resetCheck.liveCount, 0);
+  // Historical snapshot remains completely untouched
+  assert.deepStrictEqual(state.intakeHistory[pastDate].totals, pastSnap.totals);
+  // Non-overwrite guard still rejects silent overwrite of historical snapshot
+  const blocked = recordIntakeSnapshot(state.intakeHistory, createIntakeSnapshot(state, pastDate, null, { todayDate: today }), { allowOverwrite: false });
+  assert.strictEqual(blocked.duplicate, true);
+});
+
+test('15. UI renders visible stale banner, 0 / 2 servings eaten on unassigned card, and custom food consumption controls', () => {
+  const { toffee } = setupThreeCustomFoodFixture();
+  const today = getLocalDateString();
+  const savedSnap = createIntakeSnapshot(state, today, '2026-12-28T19:47:00.000Z', { todayDate: today });
+  state.intakeHistory = { [today]: savedSnap };
+
+  // Mark Butter Toffee uneaten (0 / 2 servings eaten) so snapshot (1,779) is stale vs live (1,642)
+  recordPartialConsumption(toffee.id, 0, state);
+
+  const prevDoc = global.document;
+  const dom = new Map();
+  const makeEl = (id) => {
+    const el = {
+      id,
+      innerHTML: '',
+      textContent: '',
+      dataset: {},
+      classList: { remove() {}, add() {}, toggle: () => true },
+      addEventListener() {},
+      querySelector: () => null,
+      querySelectorAll: () => []
+    };
+    dom.set(id, el);
+    return el;
+  };
+  ['results-section', 'result-summary', 'meal-result-cards', 'unassigned-custom-cards', 'daily-summary', 'custom-foods-list', 'custom-foods-count', 'custom-foods-totals-container'].forEach(makeEl);
+  global.document = {
+    getElementById: (id) => dom.get(id) || null,
+    querySelector: () => null,
+    querySelectorAll: () => []
+  };
+
+  try {
+    UI.renderCustomFoods();
+    UI.renderResults({ scroll: false });
+
+    const cfHtml = dom.get('custom-foods-list').innerHTML;
+    assert.ok(cfHtml.includes('Not eaten'), 'Custom food list must identify zero-consumption entries');
+    assert.ok(cfHtml.includes('0 / 2 servings eaten'), 'Custom food list must show 0 / 2 servings eaten');
+    assert.ok(cfHtml.includes('Mark Eaten'), 'Zero-consumption custom food must expose Mark Eaten control');
+    assert.ok(cfHtml.includes('Log Eaten'), 'Custom food must expose partial consumption control');
+    assert.ok(dom.get('custom-foods-totals-container').innerHTML.includes('430 kcal'), 'Custom food eaten total excludes 0-eaten food');
+
+    const unassignedHtml = dom.get('unassigned-custom-cards').innerHTML;
+    assert.ok(unassignedHtml.includes('0 / 2 servings eaten'), 'Unassigned card must show 0 / 2 servings eaten');
+    assert.ok(unassignedHtml.includes('NOT EATEN'), 'Unassigned card must badge zero-consumption entry');
+    assert.ok(unassignedHtml.includes('<span class="result-cal-actual">430</span>'), 'Unassigned card total must equal actual consumed calories (430)');
+
+    const summaryHtml = dom.get('daily-summary').innerHTML;
+    assert.ok(summaryHtml.includes('snapshot-stale-banner'), 'Daily Summary must render visible stale-state banner');
+    assert.ok(summaryHtml.includes('Snapshot (outdated)'), 'Badge must visibly indicate outdated snapshot');
+    assert.ok(summaryHtml.includes('1779 kcal') && summaryHtml.includes('1642 kcal'), 'Stale banner must show saved vs current calories');
+    assert.ok(summaryHtml.includes('430'), 'Daily Summary Custom column must show actual consumed custom calories (430)');
   } finally {
     global.document = prevDoc;
   }

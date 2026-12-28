@@ -150,7 +150,74 @@
 
 .custom-food-entry-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
+}
+
+.custom-food-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.custom-food-status-badge {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  color: var(--silver);
+}
+
+.custom-food-status-badge.is-eaten {
+  color: var(--white);
+  border-color: rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.custom-food-status-badge.is-partial {
+  color: var(--status-warning);
+  border-color: var(--status-warning-border, rgba(245, 190, 90, 0.35));
+}
+
+.custom-food-status-badge.is-uneaten {
+  color: var(--muted);
+  border-style: dashed;
+}
+
+.custom-food-entry.is-cf-uneaten {
+  opacity: 0.72;
+}
+
+.custom-food-partial-form {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.custom-food-partial-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.custom-food-partial-label {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  color: var(--muted);
+  flex: 1 1 140px;
+}
+
+.custom-food-partial-input {
+  width: 78px;
+}
+
+.result-ingredient-row.is-custom-uneaten {
+  opacity: 0.58;
 }
 
 .btn-cf-action {

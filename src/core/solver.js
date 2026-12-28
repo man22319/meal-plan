@@ -15,6 +15,7 @@ import {
   getRemainingMealTarget,
   getPlanningValue,
   summarizeCustomFoodTotals,
+  countConsumedCustomFoods,
   combineNutrientTotals,
   resolveMealTotals,
   recordPartialConsumption
@@ -1269,10 +1270,12 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
       carbsUnknown: false,
       fatUnknown: false
     };
+    const eatenItemsForExtract = customState?.eatenItems || state.eatenItems || {};
     const resolved = resolveMealTotals(
       { id: mealId, name: meal.name, pct: meal.pct, items, optimizedTotals, targetCalories: tgt },
       cfFoods,
-      meals
+      meals,
+      { eatenItems: eatenItemsForExtract }
     );
     return {
       id: mealId,
@@ -1331,11 +1334,13 @@ export function extractResults(raw, customState = state, { relaxIntegrality = fa
 
   const deviations = evaluateAllNutrientTargets(totals, targets, { targetModes });
 
-  // Custom food totals — aggregate from state for combined display
-  const customFoodTotals = summarizeCustomFoodTotals(cfFoods, { meals });
+  // Custom food totals — aggregate actual consumed quantities for combined display
+  const eatenItemsForExtract = customState?.eatenItems || state.eatenItems || {};
+  const customFoodTotals = summarizeCustomFoodTotals(cfFoods, { meals, eatenItems: eatenItemsForExtract });
+  const activeCfCount = countConsumedCustomFoods(cfFoods, eatenItemsForExtract);
 
-  // Combined totals: optimizer ingredients + custom food contributions (canonical, no double-counting)
-  const combinedTotals = combineNutrientTotals(totals, customFoodTotals, allMealItems.length, cfFoods.length);
+  // Combined totals: optimizer ingredients + consumed custom food contributions (canonical, no double-counting)
+  const combinedTotals = combineNutrientTotals(totals, customFoodTotals, allMealItems.length, activeCfCount);
 
   // Deviations against ORIGINAL targets (full picture, all 7 nutrients)
   const { combinedDeviations, approximate } = computeCombinedDeviationsAndApprox(combinedTotals, targets, targetModes);
@@ -2032,7 +2037,8 @@ export function buildDietMilpModel(customState = state, {
   // ── Custom food target adjustment ──
   const customFoods = customState.customFoods || state.customFoods || [];
   const remainingTargets = getRemainingTargets(targets, customFoods);
-  const customFoodTotals = summarizeCustomFoodTotals(customFoods, { meals });
+  // Keep full logged totals solely to preserve existing solver total_error constraint semantics
+  const customFoodTotals = summarizeCustomFoodTotals(customFoods, { meals, useLogged: true });
   const customFoodPlanningTotals = summarizeCustomFoodTotals(customFoods, { meals, usePlanning: true });
   const nutrientBandModel = resolveNutrientBands({
     explicitConfig: nutrientBands ?? customState?.nutrientBands ?? microObjectives ?? customState?.microObjectives ?? null,
@@ -3869,8 +3875,10 @@ export function recalculateSolverResultMicros(
   const nextTotals = { ...origTotals, ...totalsMicros };
 
   const cfFoods = Array.isArray(customFoods) ? customFoods : [];
-  const nextCustomFoodTotals = summarizeCustomFoodTotals(cfFoods, { meals });
-  const nextCombinedTotals = combineNutrientTotals(nextTotals, nextCustomFoodTotals, allMealItems.length, cfFoods.length);
+  const eatenItemsForRecalc = state?.eatenItems || {};
+  const nextCustomFoodTotals = summarizeCustomFoodTotals(cfFoods, { meals, eatenItems: eatenItemsForRecalc });
+  const nextActiveCfCount = countConsumedCustomFoods(cfFoods, eatenItemsForRecalc);
+  const nextCombinedTotals = combineNutrientTotals(nextTotals, nextCustomFoodTotals, allMealItems.length, nextActiveCfCount);
   const nextDevStats = (state && state.targets)
     ? computeCombinedDeviationsAndApprox(nextCombinedTotals, state.targets, state.targetModes)
     : null;

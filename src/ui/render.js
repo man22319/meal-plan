@@ -27,7 +27,8 @@ import {
 import {
   createIntakeSnapshot,
   recordIntakeSnapshot,
-  recalculateIntakeHistory
+  recalculateIntakeHistory,
+  compareSnapshotToLiveConsumption
 } from '../core/history.js';
 import {
   addCustomFood,
@@ -35,6 +36,8 @@ import {
   removeCustomFood,
   createCustomFoodFromIngredient,
   aggregateCustomFoods,
+  countConsumedCustomFoods,
+  recordPartialConsumption,
   detectInfeasibleDimensions,
   resolveMeal,
   getUnassignedCustomFoods,
@@ -51,6 +54,7 @@ import {
   aggregateIngredients,
   calculateConsumption
 } from '../core/consumption.js';
+import { resolveCustomFoodConsumedQuantity } from '../core/consumptionLock.js';
 import {
   QUANTITY_MODES,
   normalizeQuantityMode,
@@ -1992,10 +1996,16 @@ export const UI = {
         knownIngredients: state.ingredients,
         physicalFormatter: formatQuantity
       });
-      const loggedAmt = typeof cf.amountLogged === 'number' ? cf.amountLogged : cf.amount;
-      const eatenAmt = typeof cf.amountEaten === 'number' ? cf.amountEaten : loggedAmt;
-      const hasPartial = eatenAmt < loggedAmt && loggedAmt > 0;
-      const partialNote = hasPartial
+      const resolvedCf = resolveCustomFoodConsumedQuantity(cf, state.eatenItems);
+      const loggedAmt = resolvedCf.loggedQty;
+      const eatenAmt = resolvedCf.eatenQuantity;
+      const isFullyEaten = loggedAmt > 0 ? (loggedAmt - eatenAmt) < 1e-6 : eatenAmt > 0;
+      const isUneaten = !(eatenAmt > 0);
+      const isPartial = !isUneaten && !isFullyEaten;
+      const consumptionStatus = isUneaten ? 'uneaten' : (isPartial ? 'partial' : 'eaten');
+      const consumptionStatusLabel = isUneaten ? 'Not eaten' : (isPartial ? 'Partial' : 'Eaten');
+      const hasIncompleteConsumption = isUneaten || isPartial;
+      const progressNote = hasIncompleteConsumption
         ? ` · ${formatConsumptionProgress(cf, eatenAmt, loggedAmt, {
             knownIngredients: state.ingredients,
             eatenServings: cf.eatenServings,
@@ -2003,10 +2013,17 @@ export const UI = {
             physicalFormatter: formatQuantity
           })}`
         : '';
-      const qtyLabel = `${qtyDesc.text}${partialNote}`;
+      const qtyLabel = `${qtyDesc.text}${progressNote}`;
+
+      const cfMode = resolveFoodQuantityMode(cf, state.ingredients);
+      const cfIsDiscrete = cfMode === QUANTITY_MODES.DISCRETE;
+      const cfServingSize = resolveServingSize(cf, state.ingredients) || 1;
+      const cfMaxInput = cfIsDiscrete ? (loggedAmt / cfServingSize) : loggedAmt;
+      const cfCurInput = cfIsDiscrete ? (eatenAmt / cfServingSize) : eatenAmt;
+      const cfInputUnit = cfIsDiscrete ? 'servings' : (cf.unit || '');
 
       return `
-        <div class="custom-food-entry" data-id="${escAttr(cf.id)}">
+        <div class="custom-food-entry is-cf-${consumptionStatus}" data-id="${escAttr(cf.id)}">
           <div class="custom-food-entry-top">
             <div class="custom-food-title-wrap">
               <span class="custom-food-name">${esc(cf.name)}</span>
@@ -2022,17 +2039,114 @@ export const UI = {
           </div>
           ${microRowHtml}
           <div class="custom-food-entry-bottom">
-            <span class="custom-food-confidence-badge ${hasEstimated ? 'has-estimated' : ''}">${confLabel}</span>
+            <div class="custom-food-badges">
+              <span class="custom-food-confidence-badge ${hasEstimated ? 'has-estimated' : ''}">${confLabel}</span>
+              <span class="custom-food-status-badge is-${consumptionStatus}">${consumptionStatusLabel}</span>
+            </div>
             <div class="custom-food-entry-actions">
+              <button type="button" class="btn-cf-action btn-cf-toggle-eaten" data-id="${escAttr(cf.id)}" data-action="${isFullyEaten ? 'unmark' : 'mark'}">${isFullyEaten ? 'Uneaten' : 'Mark Eaten'}</button>
+              <button type="button" class="btn-cf-action btn-cf-partial" data-id="${escAttr(cf.id)}">Log Eaten</button>
               <button type="button" class="btn-cf-action btn-cf-edit" data-id="${escAttr(cf.id)}">Edit</button>
               <button type="button" class="btn-cf-action btn-cf-remove" data-id="${escAttr(cf.id)}">Remove</button>
             </div>
+          </div>
+          <div class="custom-food-partial-form hidden" data-partial-for="${escAttr(cf.id)}" data-mode="${escAttr(cfMode)}" data-serving-size="${cfServingSize}" data-logged="${loggedAmt}">
+            <div class="custom-food-partial-row">
+              <label class="custom-food-partial-label" for="cf-partial-input-${escAttr(cf.id)}">Eaten (${esc(cfInputUnit)}, max ${formatCleanNutrient(cfMaxInput, { decimals: 2 })})</label>
+              <input type="number" id="cf-partial-input-${escAttr(cf.id)}" class="cf-input-num custom-food-partial-input" min="0" max="${cfMaxInput}" step="any" value="${cfCurInput}" inputmode="decimal" />
+              <button type="button" class="btn-cf-action btn-cf-partial-save" data-id="${escAttr(cf.id)}">Save</button>
+              <button type="button" class="btn-cf-action btn-cf-partial-cancel" data-id="${escAttr(cf.id)}">Cancel</button>
+            </div>
+            <div class="cf-form-error-msg custom-food-partial-error hidden"></div>
           </div>
         </div>
       `;
     }).join('');
 
-    // Wire up edit / remove
+    // Wire up consumption, edit, and remove actions (single source of truth: recordPartialConsumption)
+    const refreshAfterCustomFoodChange = () => {
+      Persistence.save();
+      UI.renderCustomFoods();
+      if (state.result) {
+        UI.renderResults({ scroll: false });
+      }
+      UI.renderConsumptionCard();
+    };
+
+    listEl.querySelectorAll('.btn-cf-toggle-eaten').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const cf = state.customFoods.find(item => item.id === btn.dataset.id);
+        if (!cf) return;
+        const resolvedCf = resolveCustomFoodConsumedQuantity(cf, state.eatenItems);
+        const nextEaten = btn.dataset.action === 'unmark' ? 0 : resolvedCf.loggedQty;
+        const res = recordPartialConsumption(cf.id, nextEaten, state);
+        if (!res.errors?.length) {
+          refreshAfterCustomFoodChange();
+        }
+      });
+    });
+
+    listEl.querySelectorAll('.btn-cf-partial').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const form = listEl.querySelector(`.custom-food-partial-form[data-partial-for="${btn.dataset.id}"]`);
+        if (!form) return;
+        const isHidden = form.classList.toggle('hidden');
+        if (!isHidden) {
+          const inp = form.querySelector('.custom-food-partial-input');
+          inp?.focus();
+          inp?.select?.();
+        }
+      });
+    });
+
+    listEl.querySelectorAll('.btn-cf-partial-cancel').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const form = listEl.querySelector(`.custom-food-partial-form[data-partial-for="${btn.dataset.id}"]`);
+        if (form) {
+          form.classList.add('hidden');
+          const errEl = form.querySelector('.custom-food-partial-error');
+          if (errEl) {
+            errEl.textContent = '';
+            errEl.classList.add('hidden');
+          }
+        }
+      });
+    });
+
+    listEl.querySelectorAll('.btn-cf-partial-save').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const form = listEl.querySelector(`.custom-food-partial-form[data-partial-for="${btn.dataset.id}"]`);
+        const inp = form?.querySelector('.custom-food-partial-input');
+        const errEl = form?.querySelector('.custom-food-partial-error');
+        if (!form || !inp) return;
+        const raw = inp.value.trim();
+        const num = raw === '' ? NaN : Number(raw);
+        if (inp.validity?.badInput || !Number.isFinite(num) || num < 0) {
+          if (errEl) {
+            errEl.textContent = 'Enter a valid eaten amount >= 0.';
+            errEl.classList.remove('hidden');
+          }
+          return;
+        }
+        const mode = form.dataset.mode;
+        const servSize = Number(form.dataset.servingSize) || 1;
+        const physicalEaten = mode === QUANTITY_MODES.DISCRETE ? num * servSize : num;
+        const res = recordPartialConsumption(btn.dataset.id, physicalEaten, state);
+        if (res.errors?.length) {
+          if (errEl) {
+            errEl.textContent = res.errors.join(' ');
+            errEl.classList.remove('hidden');
+          }
+          return;
+        }
+        refreshAfterCustomFoodChange();
+      });
+    });
+
     listEl.querySelectorAll('.btn-cf-edit').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2050,9 +2164,9 @@ export const UI = {
       });
     });
 
-    // Render totals
+    // Render actual consumed totals (matches Daily Summary and snapshots)
     if (totalsContainer) {
-      const agg = aggregateCustomFoods(null, state.customFoods);
+      const agg = aggregateCustomFoods(null, state.customFoods, { eatenItems: state.eatenItems });
       const fmtCfMacroTotal = (bucket, round, suffix) => {
         if (bucket.hasUnknown && !bucket.hasKnown) return `—${suffix === ' kcal' ? '' : suffix}`;
         const prefix = bucket.hasUnknown ? '≥' : '';
@@ -2083,7 +2197,7 @@ export const UI = {
       ];
 
       totalsContainer.innerHTML = `
-        <span class="cf-totals-label">Custom Food Total</span>
+        <span class="cf-totals-label">Custom Food Eaten Total</span>
         <div class="cf-totals-values">${totalItems.map(v => `<span class="cf-total-pill">${esc(v)}</span>`).join('')}</div>
       `;
       totalsContainer.classList.remove('hidden');
@@ -2828,11 +2942,69 @@ export const UI = {
       }
     }
 
+    // Shared canonical row renderer for assigned and unassigned custom foods
+    const renderCustomFoodResultRow = (cf, { includeMicros = false } = {}) => {
+      const isEstCal = cf.confidence?.calories === 'estimated';
+      const isEstPro = cf.confidence?.protein === 'estimated';
+      const isEstCarb = cf.confidence?.carbs === 'estimated';
+      const isEstFat = cf.confidence?.fat === 'estimated';
+
+      const resolvedCf = resolveCustomFoodConsumedQuantity(cf, state.eatenItems);
+      const cfPlanned = resolvedCf.loggedQty;
+      const cfEaten = resolvedCf.eatenQuantity;
+      const cfRatio = resolvedCf.ratio;
+      const cfIsUneaten = !(cfEaten > 0);
+      const cfHasIncomplete = cfPlanned > 0 && (cfPlanned - cfEaten) > 1e-6;
+
+      const calStr = cf.calories !== null ? `${isEstCal ? '~' : ''}${Math.round(cf.calories * cfRatio)} kcal` : '—';
+      const proStr = cf.protein !== null ? `${isEstPro ? '~' : ''}${formatCleanNutrient(cf.protein * cfRatio, { decimals: 1 })}P` : '—P';
+      const carbStr = cf.carbs !== null ? `${isEstCarb ? '~' : ''}${formatCleanNutrient(cf.carbs * cfRatio, { decimals: 1 })}C` : '—C';
+      const fatStr = cf.fat !== null ? `${isEstFat ? '~' : ''}${formatCleanNutrient(cf.fat * cfRatio, { decimals: 1 })}F` : '—F';
+
+      const cfDesc = describeFoodQuantity(cf, {
+        quantity: cfHasIncomplete ? cfEaten : cfPlanned,
+        knownIngredients: state.ingredients,
+        physicalFormatter: (v) => formatCleanNutrient(v, { decimals: 1 })
+      });
+      const cfSubText = cfHasIncomplete
+        ? formatConsumptionProgress(cf, cfEaten, cfPlanned, {
+            knownIngredients: state.ingredients,
+            eatenServings: cf.eatenServings,
+            plannedServings: cf.servings,
+            physicalFormatter: (v) => formatCleanNutrient(v, { decimals: 1 })
+          })
+        : cfDesc.text;
+
+      const cfFibRaw = includeMicros ? parseOptionalNutrient(cf.fiber) : null;
+      const cfSodRaw = includeMicros ? parseOptionalNutrient(cf.sodium) : null;
+      const cfPotRaw = includeMicros ? parseOptionalNutrient(cf.potassium) : null;
+      const cfMicroStr = includeMicros && (cfFibRaw !== null || cfSodRaw !== null || cfPotRaw !== null)
+        ? ` · Fib ${cfFibRaw !== null ? `${formatCleanNutrient(cfFibRaw * cfRatio)}g` : '—'} / Na ${cfSodRaw !== null ? `${formatCleanNutrient(cfSodRaw * cfRatio)}mg` : '—'} / K ${cfPotRaw !== null ? `${formatCleanNutrient(cfPotRaw * cfRatio)}mg` : '—'}`
+        : '';
+      const badgeText = cfIsUneaten ? 'NOT EATEN' : (cfHasIncomplete ? 'PARTIAL' : 'CUSTOM');
+
+      return `
+        <div class="result-ingredient-row is-custom-consumed${cfIsUneaten ? ' is-custom-uneaten' : ''}">
+          <div class="result-ingredient-left">
+            <span class="result-ingredient-name">Custom · ${esc(cf.name)}</span>
+            <span class="result-planned-sub">${esc(cfSubText)}</span>
+          </div>
+          <div class="result-ingredient-right">
+            <div class="result-qty-line">
+              <span class="result-ingredient-qty">${calStr}</span>
+              <span class="custom-badge">${badgeText}</span>
+            </div>
+            <span class="result-servings">${proStr} / ${carbStr} / ${fatStr}${cfMicroStr}</span>
+          </div>
+        </div>
+      `;
+    };
+
     // Meal cards
     const cardsEl = document.getElementById('meal-result-cards');
     if (cardsEl) {
       cardsEl.innerHTML = r.mealResults.map((meal, mealIdx) => {
-        const mealResolved = resolveMealTotals(meal, state.customFoods, state.meals);
+        const mealResolved = resolveMealTotals(meal, state.customFoods, state.meals, { eatenItems: state.eatenItems });
         const assignedCustom = mealResolved.assignedCustom;
         const mealTotals = mealResolved.combinedTotals;
         const mealOpt = mealResolved.optimizedTotals;
@@ -2955,56 +3127,7 @@ export const UI = {
 
         let customGroupHTML = '';
         if (hasCustom) {
-          const customRows = assignedCustom.map(cf => {
-            const isEstCal = cf.confidence?.calories === 'estimated';
-            const isEstPro = cf.confidence?.protein === 'estimated';
-            const isEstCarb = cf.confidence?.carbs === 'estimated';
-            const isEstFat = cf.confidence?.fat === 'estimated';
-
-            const calStr = cf.calories !== null ? `${isEstCal ? '~' : ''}${Math.round(cf.calories)} kcal` : '—';
-            const proStr = cf.protein !== null ? `${isEstPro ? '~' : ''}${formatCleanNutrient(cf.protein, { decimals: 1 })}P` : '—P';
-            const carbStr = cf.carbs !== null ? `${isEstCarb ? '~' : ''}${formatCleanNutrient(cf.carbs, { decimals: 1 })}C` : '—C';
-            const fatStr = cf.fat !== null ? `${isEstFat ? '~' : ''}${formatCleanNutrient(cf.fat, { decimals: 1 })}F` : '—F';
-            const cfPlanned = typeof cf.amountLogged === 'number' ? cf.amountLogged : cf.amount;
-            const cfEaten = typeof cf.amountEaten === 'number' ? cf.amountEaten : cfPlanned;
-            const cfHasPartial = cfEaten > 0 && cfEaten < cfPlanned;
-            const cfDesc = describeFoodQuantity(cf, {
-              quantity: cfHasPartial ? Math.max(0, cfPlanned - cfEaten) : cfPlanned,
-              knownIngredients: state.ingredients,
-              physicalFormatter: (v) => formatCleanNutrient(v, { decimals: 1 })
-            });
-            const cfSubText = cfHasPartial
-              ? `${cfDesc.text} (${formatConsumptionProgress(cf, cfEaten, cfPlanned, {
-                  knownIngredients: state.ingredients,
-                  eatenServings: cf.eatenServings,
-                  plannedServings: cf.servings,
-                  physicalFormatter: (v) => formatCleanNutrient(v, { decimals: 1 })
-                })})`
-              : cfDesc.text;
-            const cfFib = parseOptionalNutrient(cf.fiber);
-            const cfSod = parseOptionalNutrient(cf.sodium);
-            const cfPot = parseOptionalNutrient(cf.potassium);
-            const cfMicroStr = (cfFib !== null || cfSod !== null || cfPot !== null)
-              ? ` · Fib ${cfFib !== null ? `${formatCleanNutrient(cfFib)}g` : '—'} / Na ${cfSod !== null ? `${formatCleanNutrient(cfSod)}mg` : '—'} / K ${cfPot !== null ? `${formatCleanNutrient(cfPot)}mg` : '—'}`
-              : '';
-
-            return `
-              <div class="result-ingredient-row is-custom-consumed">
-                <div class="result-ingredient-left">
-                  <span class="result-ingredient-name">Custom · ${esc(cf.name)}</span>
-                  <span class="result-planned-sub">${esc(cfSubText)}</span>
-                </div>
-                <div class="result-ingredient-right">
-                  <div class="result-qty-line">
-                    <span class="result-ingredient-qty">${calStr}</span>
-                    <span class="custom-badge">CUSTOM</span>
-                  </div>
-                  <span class="result-servings">${proStr} / ${carbStr} / ${fatStr}${cfMicroStr}</span>
-                </div>
-              </div>
-            `;
-          }).join('');
-
+          const customRows = assignedCustom.map(cf => renderCustomFoodResultRow(cf, { includeMicros: true })).join('');
           customGroupHTML = `<div class="result-group-header">CONSUMED</div>${customRows}`;
         }
 
@@ -3165,50 +3288,8 @@ export const UI = {
     if (unassignedEl) {
       const unassigned = getUnassignedCustomFoods(state.customFoods, state.meals);
       if (unassigned.length > 0) {
-        const unassignedTotals = summarizeCustomFoodTotals(unassigned, { meals: state.meals });
-        const unassignedRows = unassigned.map(cf => {
-          const isEstCal = cf.confidence?.calories === 'estimated';
-          const isEstPro = cf.confidence?.protein === 'estimated';
-          const isEstCarb = cf.confidence?.carbs === 'estimated';
-          const isEstFat = cf.confidence?.fat === 'estimated';
-
-          const calStr = cf.calories !== null ? `${isEstCal ? '~' : ''}${Math.round(cf.calories)} kcal` : '—';
-          const proStr = cf.protein !== null ? `${isEstPro ? '~' : ''}${formatCleanNutrient(cf.protein, { decimals: 1 })}P` : '—P';
-          const carbStr = cf.carbs !== null ? `${isEstCarb ? '~' : ''}${formatCleanNutrient(cf.carbs, { decimals: 1 })}C` : '—C';
-          const fatStr = cf.fat !== null ? `${isEstFat ? '~' : ''}${formatCleanNutrient(cf.fat, { decimals: 1 })}F` : '—F';
-          const cfPlanned = typeof cf.amountLogged === 'number' ? cf.amountLogged : cf.amount;
-          const cfEaten = typeof cf.amountEaten === 'number' ? cf.amountEaten : cfPlanned;
-          const cfHasPartial = cfEaten > 0 && cfEaten < cfPlanned;
-          const cfDesc = describeFoodQuantity(cf, {
-            quantity: cfHasPartial ? Math.max(0, cfPlanned - cfEaten) : cfPlanned,
-            knownIngredients: state.ingredients,
-            physicalFormatter: (v) => formatCleanNutrient(v, { decimals: 1 })
-          });
-          const cfSubText = cfHasPartial
-            ? `${cfDesc.text} (${formatConsumptionProgress(cf, cfEaten, cfPlanned, {
-                knownIngredients: state.ingredients,
-                eatenServings: cf.eatenServings,
-                plannedServings: cf.servings,
-                physicalFormatter: (v) => formatCleanNutrient(v, { decimals: 1 })
-              })})`
-            : cfDesc.text;
-
-          return `
-            <div class="result-ingredient-row is-custom-consumed">
-              <div class="result-ingredient-left">
-                <span class="result-ingredient-name">Custom · ${esc(cf.name)}</span>
-                <span class="result-planned-sub">${esc(cfSubText)}</span>
-              </div>
-              <div class="result-ingredient-right">
-                <div class="result-qty-line">
-                  <span class="result-ingredient-qty">${calStr}</span>
-                  <span class="custom-badge">CUSTOM</span>
-                </div>
-                <span class="result-servings">${proStr} / ${carbStr} / ${fatStr}</span>
-              </div>
-            </div>
-          `;
-        }).join('');
+        const unassignedTotals = summarizeCustomFoodTotals(unassigned, { meals: state.meals, eatenItems: state.eatenItems });
+        const unassignedRows = unassigned.map(cf => renderCustomFoodResultRow(cf, { includeMicros: false })).join('');
 
         const fmtUnassignedCal = (val, isUnknown, hasKnown) => {
           if (!hasKnown || val === null || typeof val !== 'number' || !Number.isFinite(val)) {
@@ -3287,14 +3368,20 @@ export const UI = {
     UI.renderConsumptionCard();
 
     // Consolidated Daily Summary + Complete 7-Nutrient Target Evaluation
-    const hasCanonicalMeals = Boolean(r.mealResults?.some(m => m.optimizedTotals));
+    // Always derive custom-food totals from canonical actual consumption (amountEaten).
     let effectiveTotals = r.combinedTotals || r.totals;
     let effectiveCfTotals = r.customFoodTotals;
 
-    if (hasCanonicalMeals && Array.isArray(state.customFoods) && r.totals) {
-      const optItemsCount = r.mealResults.reduce((sum, m) => sum + (m.items?.length || 0), 0);
-      effectiveCfTotals = summarizeCustomFoodTotals(state.customFoods, { meals: state.meals });
-      effectiveTotals = combineNutrientTotals(r.totals, effectiveCfTotals, optItemsCount, state.customFoods.length);
+    if (Array.isArray(state.customFoods) && r.totals) {
+      const optItemsCount = Array.isArray(r.mealResults)
+        ? r.mealResults.reduce((sum, m) => sum + (m.items?.length || 0), 0)
+        : 0;
+      effectiveCfTotals = summarizeCustomFoodTotals(state.customFoods, {
+        meals: state.meals,
+        eatenItems: state.eatenItems
+      });
+      const activeCfCount = countConsumedCustomFoods(state.customFoods, state.eatenItems);
+      effectiveTotals = combineNutrientTotals(r.totals, effectiveCfTotals, optItemsCount, activeCfCount);
     }
 
     const effectiveDeviations = evaluateAllNutrientTargets(effectiveTotals, state.targets, {
@@ -3449,6 +3536,8 @@ export const UI = {
       const today = getLocalDateString();
       const existingSnapshot = state.intakeHistory && state.intakeHistory[today];
       const isSnapshotted = Boolean(existingSnapshot);
+      const snapStatus = compareSnapshotToLiveConsumption(existingSnapshot, state, { todayDate: today });
+      const isSnapshotStale = Boolean(isSnapshotted && snapStatus.isStale);
       const snapshotBtnText = isSnapshotted ? 'UPDATE TODAY SNAPSHOT' : 'SNAPSHOT TODAY';
       const yesterday = addLocalCalendarDays(today, -1);
       const snapshotItemCount = existingSnapshot?.eatenItemCount ?? null;
@@ -3462,14 +3551,31 @@ export const UI = {
         }
       }
 
+      const liveKcalDisplay = (() => {
+        const val = snapStatus.liveTotals?.calories;
+        if (typeof val !== 'number' || !Number.isFinite(val)) return '0 kcal';
+        const isUnknown = Boolean(snapStatus.liveTotals?.caloriesUnknown);
+        return `${isUnknown ? '≥' : ''}${Math.round(val)} kcal`;
+      })();
+
       const snapshotRecordedText = existingSnapshot?.recordedAt
         ? formatDateTime12h(existingSnapshot.recordedAt)
         : '';
-      const snapshotBadgeTitle = existingSnapshot?.totals?.caloriesUnknown
-        ? `Saved snapshot (not live) — known subtotal; contains items with unknown calories${snapshotRecordedText ? ` (recorded ${snapshotRecordedText})` : ''}`
-        : `Saved snapshot (not live)${snapshotRecordedText ? ` — recorded ${snapshotRecordedText}` : ''}; click UPDATE TODAY SNAPSHOT to refresh`;
+      const snapshotBadgeLabel = isSnapshotStale ? 'Snapshot (outdated)' : 'Snapshot';
+      const snapshotBadgeTitle = isSnapshotStale
+        ? `Saved snapshot does not match current consumption (${snapshotKcalDisplay} saved vs ${liveKcalDisplay} current)`
+        : (existingSnapshot?.totals?.caloriesUnknown
+          ? `Saved snapshot (not live) — known subtotal; contains items with unknown calories${snapshotRecordedText ? ` (recorded ${snapshotRecordedText})` : ''}`
+          : `Saved snapshot (not live)${snapshotRecordedText ? ` — recorded ${snapshotRecordedText}` : ''}; click UPDATE TODAY SNAPSHOT to refresh`);
       const snapshotBadge = isSnapshotted
-        ? `<span class="snapshot-status-badge" title="${escAttr(snapshotBadgeTitle)}"><span>Snapshot</span>${snapshotItemCount !== null ? `<span>${snapshotItemCount} item${snapshotItemCount !== 1 ? 's' : ''}</span>` : ''}<span>${snapshotKcalDisplay}</span>${snapshotRecordedText ? `<span class="snapshot-recorded-time">saved ${esc(snapshotRecordedText)}</span>` : ''}</span>`
+        ? `<span class="snapshot-status-badge${isSnapshotStale ? ' is-stale' : ''}" title="${escAttr(snapshotBadgeTitle)}"><span>${snapshotBadgeLabel}</span>${snapshotItemCount !== null ? `<span>${snapshotItemCount} item${snapshotItemCount !== 1 ? 's' : ''}</span>` : ''}<span>${snapshotKcalDisplay}</span>${snapshotRecordedText ? `<span class="snapshot-recorded-time">saved ${esc(snapshotRecordedText)}</span>` : ''}</span>`
+        : '';
+
+      const staleCountDiff = isSnapshotStale && snapStatus.savedCount !== snapStatus.liveCount
+        ? ` (${snapStatus.savedCount} saved item${snapStatus.savedCount !== 1 ? 's' : ''} vs ${snapStatus.liveCount} current)`
+        : '';
+      const snapshotStaleBanner = isSnapshotStale
+        ? `<div class="snapshot-stale-banner" role="status" data-snapshot-stale="true">Saved snapshot represents an earlier state: <strong>${esc(snapshotKcalDisplay)}</strong> saved vs <strong>${esc(liveKcalDisplay)}</strong> consumed${esc(staleCountDiff)}. Click <strong>UPDATE TODAY SNAPSHOT</strong> to sync.</div>`
         : '';
 
       dailySummaryEl.innerHTML = `
@@ -3478,6 +3584,7 @@ export const UI = {
             <div class="summary-title">Daily Summary</div>
             ${snapshotBadge}
           </div>
+          ${snapshotStaleBanner}
 
           <div class="summary-table-wrap">
             <table class="daily-summary-table">
@@ -3510,17 +3617,10 @@ export const UI = {
             </div>
           </div>
           <div class="summary-actions">
-            <button type="button" class="btn btn-sm ${isSnapshotted ? 'btn-update-snapshot' : 'btn-snapshot'}" id="snapshot-intake-btn">
+            <button type="button" class="btn btn-sm ${isSnapshotted ? 'btn-update-snapshot' : 'btn-snapshot'}${isSnapshotStale ? ' is-stale' : ''}" id="snapshot-intake-btn">
               ${snapshotBtnText}
             </button>
             <button type="button" class="btn btn-sm" id="late-snapshot-toggle-btn">LOG LATE SNAPSHOT</button>
-          </div>
-          <div id="today-overwrite-confirm" class="late-snapshot-panel hidden">
-            <div class="late-snapshot-warning">A snapshot already exists for today (${esc(formatDateMMDDYYYY(today))} — ${esc(snapshotKcalDisplay)}). Overwrite today's snapshot?</div>
-            <div class="late-snapshot-actions">
-              <button type="button" class="btn btn-sm btn-primary" id="today-overwrite-yes-btn">CONFIRM OVERWRITE</button>
-              <button type="button" class="btn btn-sm" id="today-overwrite-cancel-btn">CANCEL</button>
-            </div>
           </div>
           <div id="late-snapshot-panel" class="late-snapshot-panel hidden">
             <div class="late-snapshot-row">
@@ -3567,9 +3667,6 @@ export const UI = {
       };
 
       const snapshotBtn = document.getElementById('snapshot-intake-btn');
-      const todayConfirmPanel = document.getElementById('today-overwrite-confirm');
-      const todayOverwriteYesBtn = document.getElementById('today-overwrite-yes-btn');
-      const todayOverwriteCancelBtn = document.getElementById('today-overwrite-cancel-btn');
 
       if (snapshotBtn) {
         snapshotBtn.addEventListener('click', () => {
@@ -3578,20 +3675,10 @@ export const UI = {
             UI._showSnapshotHint(snapshotBtn, 'Mark items as EATEN first (hold an ingredient row) or add custom foods.', 'warn');
             return;
           }
-          if (state.intakeHistory && state.intakeHistory[today]) {
-            todayConfirmPanel?.classList.remove('hidden');
-            return;
-          }
-          commitSnapshotForDate(today, snapshotBtn, { isLate: false, allowOverwrite: false });
+          // Routine updates to today's snapshot save directly without redundant overwrite confirmation.
+          commitSnapshotForDate(today, snapshotBtn, { isLate: false, allowOverwrite: isSnapshotted });
         });
       }
-
-      todayOverwriteYesBtn?.addEventListener('click', () => {
-        commitSnapshotForDate(today, snapshotBtn || todayOverwriteYesBtn, { isLate: false, allowOverwrite: true });
-      });
-      todayOverwriteCancelBtn?.addEventListener('click', () => {
-        todayConfirmPanel?.classList.add('hidden');
-      });
 
       const lateToggleBtn = document.getElementById('late-snapshot-toggle-btn');
       const latePanel = document.getElementById('late-snapshot-panel');

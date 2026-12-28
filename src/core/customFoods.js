@@ -25,6 +25,7 @@ import {
   syncPartialServings,
   convertQuantity
 } from './units.js';
+import { resolveCustomFoodConsumedQuantity } from './consumptionLock.js';
 
 const MACROS = PRIMARY_MACROS;
 const NUTRIENTS = ALL_NUTRIENTS;
@@ -1289,17 +1290,31 @@ export function getUnassignedCustomFoods(customFoods = null, meals = null) {
 /**
  * Aggregates custom food nutrition.
  *
+ * Canonical modes:
+ * - Default (`usePlanning: false, useLogged: false`): ACTUAL CONSUMPTION.
+ *   Uses `resolveCustomFoodConsumedQuantity()` so `amountEaten` is authoritative:
+ *   excludes zero-consumption entries (`eatenQuantity <= 0`) and scales all 7
+ *   nutrients by `eatenQuantity / amountLogged`. Matches snapshots exactly.
+ * - `usePlanning: true`: Planning values (unscaled, includes all entries) for
+ *   solver target budgeting (`getRemainingTargets`, `getRemainingMealTarget`, etc.).
+ * - `useLogged: true`: Full logged/recorded values (unscaled, includes all entries)
+ *   solely for preserving existing solver `total_error` constraint semantics.
+ *
  * Per-macro returns: { total: number, known: number, hasUnknown: boolean, hasKnown: boolean }
  * (`known` is an alias to `total` for backward compatibility).
  *
  * @param {string|object|null} mealFilter - if provided, only include custom foods assigned to this meal
  * @param {Array} customFoods - optional custom foods array (defaults to state.customFoods)
- * @param {object} options - { usePlanning: boolean, meals?: Array }
+ * @param {object} options - { usePlanning?: boolean, useLogged?: boolean, meals?: Array, eatenItems?: Object, claimedKeys?: Set }
  */
 export function aggregateCustomFoods(mealFilter = null, customFoods = null, options = {}) {
   const usePlanning = Boolean(options && options.usePlanning);
+  const useLogged = Boolean(options && options.useLogged);
+  const useActualConsumption = !usePlanning && !useLogged;
   const foods = customFoods || state.customFoods;
   const mealsList = options?.meals || state.meals;
+  const eatenItems = options?.eatenItems !== undefined ? options.eatenItems : (state.eatenItems || {});
+  const claimedKeys = options?.claimedKeys ?? null;
   const result = {};
   NUTRIENTS.forEach(m => {
     result[m] = { total: 0, known: 0, hasUnknown: false, hasKnown: false };
@@ -1310,6 +1325,13 @@ export function aggregateCustomFoods(mealFilter = null, customFoods = null, opti
     : foods;
 
   filtered.forEach(cf => {
+    let ratio = 1;
+    if (useActualConsumption) {
+      const resolved = resolveCustomFoodConsumedQuantity(cf, eatenItems, claimedKeys);
+      if (!(resolved.eatenQuantity > 0)) return;
+      ratio = resolved.ratio;
+    }
+
     NUTRIENTS.forEach(m => {
       const pVal = getPlanningValue(m, cf);
       const rVal = getRecordedValue(m, cf);
@@ -1328,13 +1350,11 @@ export function aggregateCustomFoods(mealFilter = null, customFoods = null, opti
           result[m].hasUnknown = true;
         }
       } else {
-        if (rVal !== null) {
-          result[m].total += rVal;
-          result[m].known += rVal;
-          result[m].hasKnown = true;
-        } else if (pVal !== null) {
-          result[m].total += pVal;
-          result[m].known += pVal;
+        const rawVal = rVal !== null ? rVal : pVal;
+        if (rawVal !== null) {
+          const contrib = useActualConsumption ? rawVal * ratio : rawVal;
+          result[m].total += contrib;
+          result[m].known += contrib;
           result[m].hasKnown = true;
         } else {
           result[m].hasUnknown = true;
@@ -1347,23 +1367,45 @@ export function aggregateCustomFoods(mealFilter = null, customFoods = null, opti
 }
 
 /**
+ * Counts how many custom food entries contribute to actual consumption
+ * (`eatenQuantity > 0` under canonical `resolveCustomFoodConsumedQuantity()`).
+ */
+export function countConsumedCustomFoods(customFoods = null, eatenItems = null) {
+  const foods = Array.isArray(customFoods) ? customFoods : (state.customFoods || []);
+  const eatenMap = eatenItems !== null && eatenItems !== undefined ? eatenItems : (state.eatenItems || {});
+  let count = 0;
+  foods.forEach(cf => {
+    if (resolveCustomFoodConsumedQuantity(cf, eatenMap).eatenQuantity > 0) {
+      count++;
+    }
+  });
+  return count;
+}
+
+/**
  * Summarizes custom food nutrient totals into flat canonical totals with unknown flags.
+ * By default reflects actual consumption (excludes zero-eaten, scales partial entries).
  */
 export function summarizeCustomFoodTotals(customFoods = null, options = {}) {
   const foods = Array.isArray(customFoods) ? customFoods : (state.customFoods || []);
   const mealFilter = options?.mealFilter ?? null;
   const mealsList = options?.meals || state.meals;
+  const eatenItems = options?.eatenItems !== undefined ? options.eatenItems : (state.eatenItems || {});
   const filtered = mealFilter
     ? getCustomFoodsForMeal(mealFilter, foods, mealsList)
     : foods;
   const agg = aggregateCustomFoods(null, filtered, options);
+  const useFullCount = Boolean(options?.usePlanning || options?.useLogged);
+  const activeCount = useFullCount
+    ? filtered.length
+    : countConsumedCustomFoods(filtered, eatenItems);
   const totals = {};
 
   NUTRIENTS.forEach(k => {
     if (MACROS.includes(k)) {
       totals[k] = agg[k].known;
     } else {
-      totals[k] = filtered.length === 0 ? 0 : (agg[k].hasKnown ? agg[k].known : null);
+      totals[k] = activeCount === 0 ? 0 : (agg[k].hasKnown ? agg[k].known : null);
     }
     totals[`${k}Unknown`] = agg[k].hasUnknown;
     totals[`${k}HasKnown`] = agg[k].hasKnown;
@@ -1413,11 +1455,13 @@ export function combineNutrientTotals(optimizedTotals, customFoodTotals, optCoun
  * Canonical meal-level nutrient aggregator for solver results, UI, and formatters.
  * Resolves optimized-only totals, custom-food totals, combined totals, and aligned targets.
  */
-export function resolveMealTotals(meal, customFoods = null, meals = null) {
+export function resolveMealTotals(meal, customFoods = null, meals = null, options = {}) {
   const mealsList = Array.isArray(meals) ? meals : state.meals;
   const foods = Array.isArray(customFoods) ? customFoods : (state.customFoods || []);
+  const eatenItems = options?.eatenItems !== undefined ? options.eatenItems : (state.eatenItems || {});
   const assignedCustom = meal ? getCustomFoodsForMeal(meal, foods, mealsList) : [];
-  const customFoodTotals = summarizeCustomFoodTotals(assignedCustom, { meals: mealsList });
+  const customFoodTotals = summarizeCustomFoodTotals(assignedCustom, { meals: mealsList, eatenItems });
+  const activeCfCount = countConsumedCustomFoods(assignedCustom, eatenItems);
 
   const items = Array.isArray(meal?.items) ? meal.items : [];
   let optimizedTotals;
@@ -1470,7 +1514,7 @@ export function resolveMealTotals(meal, customFoods = null, meals = null) {
     optimizedTotals,
     customFoodTotals,
     optCount,
-    assignedCustom.length
+    activeCfCount
   );
 
   const targetCalories = typeof meal?.targetCalories === 'number' && Number.isFinite(meal.targetCalories)
