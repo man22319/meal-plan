@@ -3462,11 +3462,14 @@ export const UI = {
         }
       }
 
+      const snapshotRecordedText = existingSnapshot?.recordedAt
+        ? formatDateTime12h(existingSnapshot.recordedAt)
+        : '';
       const snapshotBadgeTitle = existingSnapshot?.totals?.caloriesUnknown
-        ? `Known subtotal; contains items with unknown calories${existingSnapshot?.recordedAt ? ` (recorded ${formatDateTime12h(existingSnapshot.recordedAt)})` : ''}`
-        : (existingSnapshot?.recordedAt ? `Recorded ${formatDateTime12h(existingSnapshot.recordedAt)}` : '');
+        ? `Saved snapshot (not live) — known subtotal; contains items with unknown calories${snapshotRecordedText ? ` (recorded ${snapshotRecordedText})` : ''}`
+        : `Saved snapshot (not live)${snapshotRecordedText ? ` — recorded ${snapshotRecordedText}` : ''}; click UPDATE TODAY SNAPSHOT to refresh`;
       const snapshotBadge = isSnapshotted
-        ? `<span class="snapshot-status-badge"${snapshotBadgeTitle ? ` title="${escAttr(snapshotBadgeTitle)}"` : ''}><span>Eaten</span>${snapshotItemCount !== null ? `<span>${snapshotItemCount} item${snapshotItemCount !== 1 ? 's' : ''}</span>` : ''}<span>${snapshotKcalDisplay}</span></span>`
+        ? `<span class="snapshot-status-badge" title="${escAttr(snapshotBadgeTitle)}"><span>Snapshot</span>${snapshotItemCount !== null ? `<span>${snapshotItemCount} item${snapshotItemCount !== 1 ? 's' : ''}</span>` : ''}<span>${snapshotKcalDisplay}</span>${snapshotRecordedText ? `<span class="snapshot-recorded-time">saved ${esc(snapshotRecordedText)}</span>` : ''}</span>`
         : '';
 
       dailySummaryEl.innerHTML = `

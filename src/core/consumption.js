@@ -13,7 +13,12 @@
 import { generateId } from './state.js';
 import { ADDITIONAL_NUTRIENTS, parseOptionalNutrient, scaleNutrientByServings } from './nutrients.js';
 import { resolveFoodQuantityMode, resolveServingSize, syncPartialServings } from './units.js';
-import { buildEatenItemRecord } from './consumptionLock.js';
+import {
+  buildEatenItemRecord,
+  resolveMealItemConsumedQuantity,
+  resolveCustomFoodConsumedQuantity,
+  collectUnplannedEatenEntries
+} from './consumptionLock.js';
 
 /**
  * Duplicates a meal item instance while preserving its food definition
@@ -258,10 +263,11 @@ export function distributeConsolidatedEaten(foodDefId, totalEaten, mealResults, 
  */
 export function aggregateIngredients(solverResult, customFoods = [], eatenItems = {}, knownIngredients = []) {
   const groups = new Map();
+  const claimedKeys = new Set();
 
   // 1. Group solver-allocated meal items
   if (solverResult && Array.isArray(solverResult.mealResults)) {
-    solverResult.mealResults.forEach(meal => {
+    solverResult.mealResults.forEach((meal, mealIdx) => {
       if (Array.isArray(meal.items)) {
         meal.items.forEach(item => {
           const foodDefId = item.foodDefinitionId || item.id;
@@ -320,10 +326,18 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
           group.plannedAmount += qty;
           group.totalServings += serv;
 
-          // Resolve per-item eaten quantity from eatenItems source of truth
-          const mealId = item.mealId || meal.id;
+          // Resolve per-item eaten quantity via shared canonical resolver
+          const mealId = item.mealId || meal.id || null;
           const ingId = item.id || item.foodDefinitionId;
-          const itemEaten = getItemEatenQuantity(mealId, ingId, eatenItems);
+          const resolved = resolveMealItemConsumedQuantity({
+            meal,
+            mealId,
+            mealIdx,
+            item,
+            ingId,
+            eatenItems,
+            claimedKeys
+          });
 
           group.meals.push({
             mealId: mealId,
@@ -332,7 +346,7 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
             amount: qty,
             servings: serv,
             unit: item.unit || group.unit,
-            eatenQuantity: itemEaten
+            eatenQuantity: resolved.eatenQuantity
           });
         });
       }
@@ -345,13 +359,13 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
       const foodDefId = cf.foodDefinitionId || cf.foodDefId || cf.id;
       if (!foodDefId) return;
 
-      const loggedQty = typeof cf.amountLogged === 'number'
-        ? cf.amountLogged
-        : (typeof cf.amount === 'number' && cf.amount > 0 ? cf.amount : 1);
+      const resolved = resolveCustomFoodConsumedQuantity(cf, eatenItems, claimedKeys);
+      const loggedQty = resolved.loggedQty;
+      const itemEaten = resolved.eatenQuantity;
 
       let group = groups.get(foodDefId);
       if (!group) {
-        const amount = typeof cf.amount === 'number' && cf.amount > 0 ? cf.amount : 1;
+        const amount = typeof cf.amount === 'number' && cf.amount > 0 ? cf.amount : (loggedQty > 0 ? loggedQty : 1);
         const quantityMode = resolveFoodQuantityMode(cf, knownIngredients);
         const resolvedServingSize = resolveServingSize(cf, knownIngredients);
         const servingSize = (resolvedServingSize && resolvedServingSize > 0) ? resolvedServingSize : amount;
@@ -394,27 +408,6 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
       group.plannedAmount += loggedQty;
       group.totalServings += (group.servingSize > 0 ? loggedQty / group.servingSize : 1);
 
-      // Resolve custom food eaten quantity with deterministic precedence:
-      // 1. Explicit eaten quantity in eatenItems state map
-      // 2. Explicit cf.amountEaten property on custom food object
-      // 3. Explicit cf.eatenQuantity property on custom food object
-      // 4. Explicit cf.isCompleted === false with no eaten amount (-> 0)
-      // 5. Default: loggedQty (custom foods represent fixed consumed nutrition already eaten)
-      let itemEaten = loggedQty;
-      const mealKey = `${cf.meal || 'custom'}_${foodDefId}`;
-      const eatenFromMap = getItemEatenQuantity(cf.meal || 'custom', foodDefId, eatenItems)
-        || (eatenItems?.[mealKey]?.eatenQuantity ?? eatenItems?.[mealKey]?.quantity);
-
-      if (typeof eatenFromMap === 'number' && eatenFromMap >= 0) {
-        itemEaten = eatenFromMap;
-      } else if (typeof cf.amountEaten === 'number') {
-        itemEaten = cf.amountEaten;
-      } else if (typeof cf.eatenQuantity === 'number') {
-        itemEaten = cf.eatenQuantity;
-      } else if (cf.isCompleted === false) {
-        itemEaten = 0;
-      }
-
       group.meals.push({
         mealId: cf.meal || null,
         mealName: cf.meal || 'Custom Food',
@@ -427,115 +420,69 @@ export function aggregateIngredients(solverResult, customFoods = [], eatenItems 
     });
   }
 
-  // 3. Preserve unplanned items that were eaten (P = 0, E > 0)
-  if (eatenItems && typeof eatenItems === 'object') {
-    const knownMealIds = [];
-    const seenMealIds = new Set();
-    const mealNameById = new Map();
-    if (solverResult && Array.isArray(solverResult.mealResults)) {
-      solverResult.mealResults.forEach(meal => {
-        if (meal?.id && !seenMealIds.has(meal.id)) {
-          seenMealIds.add(meal.id);
-          knownMealIds.push(meal.id);
-          if (meal.name) mealNameById.set(meal.id, meal.name);
-        }
+  // 3. Preserve unplanned items that were eaten (P = 0, E > 0) without double-counting
+  const unplannedEntries = collectUnplannedEatenEntries({
+    eatenItems,
+    claimedKeys,
+    mealResults: solverResult?.mealResults || [],
+    customFoods,
+    knownIngredients
+  });
+
+  unplannedEntries.forEach(entry => {
+    const { mealId, mealName, foodDefId, eatenQuantity: eatenVal, known } = entry;
+    const existingGroup = groups.get(foodDefId);
+    if (existingGroup) {
+      // Food is already planned in another meal — attach unplanned consumption to its group
+      existingGroup.meals.push({
+        mealId,
+        mealName,
+        quantityMode: existingGroup.quantityMode,
+        amount: 0,
+        servings: 0,
+        unit: known?.unit || existingGroup.unit,
+        eatenQuantity: eatenVal,
+        unplanned: true
       });
+      return;
     }
-    if (Array.isArray(customFoods)) {
-      customFoods.forEach(cf => {
-        if (cf?.meal && !seenMealIds.has(cf.meal)) {
-          seenMealIds.add(cf.meal);
-          knownMealIds.push(cf.meal);
-        }
-      });
-    }
-    knownMealIds.sort((a, b) => b.length - a.length);
 
-    const knownIngIds = Array.isArray(knownIngredients)
-      ? Array.from(new Set(
-          knownIngredients.flatMap(i => [i?.id, i?.foodDefinitionId, i?.legacyId].filter(v => typeof v === 'string' && v))
-        )).sort((a, b) => b.length - a.length)
-      : [];
+    const servingSize = known?.servingSize || 100;
+    const quantityMode = resolveFoodQuantityMode(known || { foodDefinitionId: foodDefId }, knownIngredients);
+    const calPerServing = known?.calories || 0;
+    const proPerServing = known?.protein || 0;
+    const carbPerServing = known?.carbs || 0;
+    const fatPerServing = known?.fat || 0;
 
-    Object.keys(eatenItems).forEach(key => {
-      const rec = eatenItems[key];
-      const eatenVal = typeof rec === 'object'
-        ? (rec.eatenQuantity || rec.quantity || 0)
-        : Number(rec);
-      if (eatenVal <= 0) return;
-
-      // Check if any group already accounts for this key
-      let found = false;
-      groups.forEach(group => {
-        group.meals.forEach(m => {
-          const checkKey = `${m.mealId}_${group.foodDefinitionId}`;
-          if (checkKey === key) found = true;
-        });
-      });
-
-      if (!found) {
-        // Match known mealId prefixes (longest first), then known ingredient ID suffixes
-        // (longest first), before falling back to split('_').
-        let mealId = null;
-        let foodDefId = null;
-        const matchedMealId = knownMealIds.find(id => key.startsWith(`${id}_`));
-        if (matchedMealId) {
-          mealId = matchedMealId;
-          foodDefId = key.slice(matchedMealId.length + 1);
-        } else {
-          const matchedIngId = knownIngIds.find(id => key.endsWith(`_${id}`));
-          if (matchedIngId) {
-            foodDefId = matchedIngId;
-            mealId = key.slice(0, key.length - matchedIngId.length - 1) || null;
-          } else {
-            const parts = key.split('_');
-            mealId = parts.length > 1 ? parts[0] : null;
-            foodDefId = parts.length > 1 ? parts.slice(1).join('_') : key;
-          }
-        }
-        if (groups.has(foodDefId)) return; // Already tracked
-
-        const known = Array.isArray(knownIngredients)
-          ? knownIngredients.find(i => i.id === foodDefId || i.foodDefinitionId === foodDefId || i.legacyId === foodDefId || i.name === foodDefId)
-          : null;
-
-        const servingSize = known?.servingSize || 100;
-        const quantityMode = resolveFoodQuantityMode(known || { foodDefinitionId: foodDefId }, knownIngredients);
-        const calPerServing = known?.calories || 0;
-        const proPerServing = known?.protein || 0;
-        const carbPerServing = known?.carbs || 0;
-        const fatPerServing = known?.fat || 0;
-
-        groups.set(foodDefId, {
-          foodDefinitionId: foodDefId,
-          name: known?.name || foodDefId,
-          unit: known?.unit || 'g',
-          quantityMode,
-          servingSize,
-          caloriesPerServing: calPerServing,
-          proteinPerServing: proPerServing,
-          carbsPerServing: carbPerServing,
-          fiberPerServing: parseOptionalNutrient(known?.fiber),
-          fatPerServing: fatPerServing,
-          sodiumPerServing: parseOptionalNutrient(known?.sodium),
-          potassiumPerServing: parseOptionalNutrient(known?.potassium),
-          custom: Boolean(known?.custom),
-          plannedAmount: 0,
-          totalServings: 0,
-          meals: [{
-            mealId,
-            mealName: (mealId && mealNameById.get(mealId)) || mealId || 'Unplanned',
-            quantityMode,
-            amount: 0,
-            servings: 0,
-            unit: known?.unit || 'g',
-            eatenQuantity: eatenVal
-          }],
-          unplanned: true
-        });
-      }
+    groups.set(foodDefId, {
+      foodDefinitionId: foodDefId,
+      name: known?.name || foodDefId,
+      unit: known?.unit || 'g',
+      quantityMode,
+      servingSize,
+      caloriesPerServing: calPerServing,
+      proteinPerServing: proPerServing,
+      carbsPerServing: carbPerServing,
+      fiberPerServing: parseOptionalNutrient(known?.fiber),
+      fatPerServing: fatPerServing,
+      sodiumPerServing: parseOptionalNutrient(known?.sodium),
+      potassiumPerServing: parseOptionalNutrient(known?.potassium),
+      custom: Boolean(known?.custom),
+      plannedAmount: 0,
+      totalServings: 0,
+      meals: [{
+        mealId,
+        mealName,
+        quantityMode,
+        amount: 0,
+        servings: 0,
+        unit: known?.unit || 'g',
+        eatenQuantity: eatenVal,
+        unplanned: true
+      }],
+      unplanned: true
     });
-  }
+  });
 
   // Calculate canonical densities and derive consolidated eaten from individual items
   return Array.from(groups.values()).map(group => {

@@ -19,7 +19,7 @@ import {
   resolveMealTotals,
   recordPartialConsumption
 } from './customFoods.js';
-import { distributeConsolidatedEaten } from './consumption.js';
+import { distributeConsolidatedEaten, getConsolidatedEaten } from './consumption.js';
 import { buildEatenItemRecord, resolveMealItemLock } from './consumptionLock.js';
 import { toSinglePlan } from './singlePlan.js';
 import { resolveServingSize, syncPartialServings, normalizePhysicalUnit } from './units.js';
@@ -4205,9 +4205,11 @@ export const Optimization = {
     if (!state.eatenItems) state.eatenItems = {};
     distributeConsolidatedEaten(foodDefId, totalEaten, state.result.mealResults, state.eatenItems);
 
-    // Also synchronize any custom food entries matching this foodDefinitionId
+    // Also synchronize any custom food entries matching this foodDefinitionId using ONLY
+    // the remainder not already allocated across planned meal items (prevents double-counting).
     if (Array.isArray(state.customFoods)) {
-      let rem = Math.max(0, Number(totalEaten) || 0);
+      const allocatedToMeals = getConsolidatedEaten(foodDefId, state.eatenItems, state.result.mealResults);
+      let rem = Math.max(0, (Number(totalEaten) || 0) - allocatedToMeals);
       state.customFoods.forEach(cf => {
         const cfDefId = cf.foodDefinitionId || cf.foodDefId || cf.id;
         if (cfDefId !== foodDefId) return;
