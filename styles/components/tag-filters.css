@@ -1,0 +1,317 @@
+/* ══════════════════════════════════════════
+   INGREDIENT TAG FILTERS — Monochrome layout
+   Embedded inside the existing Sort panel,
+   plus active filter bar & search results strip
+══════════════════════════════════════════ */
+
+/* ── Active Filter Summary Bar ── */
+.ingredient-filter-active-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.ingredient-filter-active-bar.hidden {
+  display: none;
+}
+
+.filter-active-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.filter-match-count {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--silver);
+  white-space: nowrap;
+}
+
+.filter-active-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+}
+
+.filter-active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.76rem;
+  color: var(--white);
+  line-height: 1.2;
+}
+
+button.filter-active-chip-remove {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.filter-active-chip-remove::after {
+  content: "";
+  position: absolute;
+  inset: -6px -4px;
+}
+
+button.filter-active-chip-remove:hover,
+button.filter-active-chip-remove:focus-visible {
+  color: var(--white);
+  outline: none;
+}
+
+button.filter-mini-btn {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--silver);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button.filter-mini-btn:hover:not(:disabled) {
+  border-color: var(--border-hi);
+  color: var(--white);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+button.filter-mini-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ── Filter by Tag section embedded inside #ingredient-sort-panel ── */
+.ingredient-filter-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.filter-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.filter-panel-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.filter-panel-title {
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--white);
+}
+
+.filter-panel-count {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.filter-panel-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.filter-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.filter-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.filter-group-label-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.filter-group-label {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--silver);
+  letter-spacing: 0;
+}
+
+.filter-group-hint {
+  font-size: 0.68rem;
+  font-style: italic;
+  color: var(--dim);
+}
+
+.filter-options-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+button.filter-option-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--silver);
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+button.filter-option-btn:hover {
+  border-color: var(--border-hi);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--white);
+}
+
+button.filter-option-btn.active {
+  border-color: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--white);
+  font-weight: 500;
+}
+
+.filter-panel-note {
+  font-size: 0.7rem;
+  font-style: italic;
+  color: var(--dim);
+  line-height: 1.3;
+}
+
+/* ── Compact Search Results Summary List (with inline tag symbols) ── */
+.ingredient-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  margin-bottom: 10px;
+  background: #141414;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.ingredient-search-results.hidden {
+  display: none;
+}
+
+.search-results-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.search-results-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.search-result-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.search-result-row:hover,
+.search-result-row:focus-visible {
+  background: rgba(255, 255, 255, 0.05);
+  outline: none;
+}
+
+.search-result-title-cluster {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.search-result-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--white);
+}
+
+.search-result-id {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-style: italic;
+  color: var(--dim);
+}

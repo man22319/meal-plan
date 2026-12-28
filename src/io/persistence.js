@@ -7,6 +7,7 @@ import {
   state,
   ensureId,
   ensureIngredientId,
+  findIngredientById,
   resolveAvailability,
   AVAILABILITY_STATES,
   resolvePreference,
@@ -20,6 +21,7 @@ import {
   WEIGHT_KEY,
   INTAKE_KEY,
   CUSTOM_FOODS_KEY,
+  TAGS_KEY,
   DEFAULT_INGREDIENTS,
   DEFAULT_TARGETS,
   DEFAULT_TARGET_MODES,
@@ -39,12 +41,22 @@ import { normalizeEatenItemRecord } from '../core/consumptionLock.js';
 import { resolveServingSize } from '../core/units.js';
 import { recalculateIntakeHistory } from '../core/history.js';
 import { getEatenItemRecord, recalculateSolverResultMicros, validateSolutionMinQuantity } from '../core/solver.js';
+import {
+  createInitialTagDictionary,
+  mergeTagDictionary,
+  mergeImportedTags,
+  normalizeTagEntry,
+  normalizeTagIds,
+  normalizeIngredientFilters,
+  resolveImportedIngredientTagState,
+  sanitizeAllIngredientTags
+} from '../core/tags.js';
 
 const LEGACY_CONSUMPTION_KEY = 'macroSolver_' + 'ateSoFar';
 
 const SAVED_KEYS = [
   STORAGE_KEY, SETTINGS_KEY, TARGETS_KEY, MEALS_KEY,
-  WEIGHT_KEY, INTAKE_KEY, CUSTOM_FOODS_KEY, RESULT_KEY
+  WEIGHT_KEY, INTAKE_KEY, CUSTOM_FOODS_KEY, TAGS_KEY, RESULT_KEY
 ];
 
 /**
@@ -104,13 +116,15 @@ export const Persistence = {
           weight: (typeof state.micronutrientOptimization?.weight === 'number' && Number.isFinite(state.micronutrientOptimization.weight) && state.micronutrientOptimization.weight >= 0)
             ? state.micronutrientOptimization.weight
             : DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight
-        }
+        },
+        ingredientFilters: normalizeIngredientFilters(state.ingredientFilters, state.tags)
       }));
       localStorage.setItem(TARGETS_KEY, JSON.stringify(state.targets));
       localStorage.setItem(MEALS_KEY, JSON.stringify(state.meals));
       localStorage.setItem(WEIGHT_KEY, JSON.stringify(state.weightHistory || {}));
       localStorage.setItem(INTAKE_KEY, JSON.stringify(state.intakeHistory || {}));
       localStorage.setItem(CUSTOM_FOODS_KEY, JSON.stringify(state.customFoods || []));
+      localStorage.setItem(TAGS_KEY, JSON.stringify(mergeTagDictionary(state.tags)));
       if (state.result) {
         localStorage.setItem(RESULT_KEY, JSON.stringify({
           ...state.result,
@@ -179,6 +193,9 @@ export const Persistence = {
               availability: resolveAvailability(ing.availability),
               preference: resolvePreference(ing.preference)
             };
+            if (Object.prototype.hasOwnProperty.call(ing, 'tagIds') && ing.tagIds !== undefined) {
+              normalizedIng.tagIds = normalizeTagIds(ing.tagIds);
+            }
             if (Object.prototype.hasOwnProperty.call(ing, 'density')) {
               const parsedDensity = parseOptDensity(ing.density);
               if (parsedDensity !== '') {
@@ -242,6 +259,7 @@ export const Persistence = {
           } else {
             state.micronutrientOptimization = { ...DEFAULT_MICRONUTRIENT_OPTIMIZATION };
           }
+          state.ingredientFilters = normalizeIngredientFilters(parsedSettings.ingredientFilters);
         }
       }
 
@@ -320,6 +338,20 @@ export const Persistence = {
           state.customFoods = [];
         }
       }
+
+      const rawTags = localStorage.getItem(TAGS_KEY);
+      if (rawTags) {
+        try {
+          const parsedTags = JSON.parse(rawTags);
+          state.tags = mergeTagDictionary(parsedTags);
+        } catch {
+          state.tags = createInitialTagDictionary();
+        }
+      } else {
+        state.tags = createInitialTagDictionary();
+      }
+      sanitizeAllIngredientTags(state.ingredients, state.tags);
+      state.ingredientFilters = normalizeIngredientFilters(state.ingredientFilters, state.tags);
 
       const rawResult = localStorage.getItem(RESULT_KEY);
       if (rawResult) {
@@ -472,6 +504,7 @@ export const Persistence = {
       localStorage.removeItem(WEIGHT_KEY);
       localStorage.removeItem(INTAKE_KEY);
       localStorage.removeItem(CUSTOM_FOODS_KEY);
+      localStorage.removeItem(TAGS_KEY);
       localStorage.removeItem(LEGACY_CONSUMPTION_KEY);
       localStorage.removeItem(RESULT_KEY);
     } catch { }
@@ -489,6 +522,9 @@ export const Persistence = {
     state.weightHistory = {};
     state.intakeHistory = {};
     state.customFoods = [];
+    state.tags = createInitialTagDictionary();
+    state.ingredientFilters = { query: '', selectedTagIds: [] };
+    state.tagImportReport = null;
     state.result = null;
     state.backfillReport = null;
     state.targetWeight = null;
@@ -496,8 +532,8 @@ export const Persistence = {
 };
 
 export const ImportExport = {
-  exportJSON() {
-    const data = {
+  buildExportPayload() {
+    return {
       ingredients: state.ingredients.map(ing => {
         const exported = {
           id: ensureIngredientId(ing, state.ingredients),
@@ -517,6 +553,9 @@ export const ImportExport = {
           availability: resolveAvailability(ing.availability),
           preference: resolvePreference(ing.preference)
         };
+        if (Object.prototype.hasOwnProperty.call(ing, 'tagIds') && ing.tagIds !== undefined) {
+          exported.tagIds = normalizeTagIds(ing.tagIds, state.tags);
+        }
         if (typeof ing.density === 'number' && Number.isFinite(ing.density) && ing.density > 0) {
           exported.density = ing.density;
         }
@@ -552,8 +591,13 @@ export const ImportExport = {
       adaptiveSeverityEnabled: Boolean(state.adaptiveSeverityEnabled),
       weightHistory: state.weightHistory || {},
       intakeHistory: state.intakeHistory || {},
-      customFoods: state.customFoods || []
+      customFoods: state.customFoods || [],
+      tags: mergeTagDictionary(state.tags)
     };
+  },
+
+  exportJSON() {
+    const data = ImportExport.buildExportPayload();
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -565,165 +609,227 @@ export const ImportExport = {
     URL.revokeObjectURL(url);
   },
 
+  applyImportData(parsed) {
+    const errors = ImportExport._validate(parsed);
+    if (errors.length > 0) {
+      return { ok: false, errors, report: null };
+    }
+
+    const existingIngredients = Array.isArray(state.ingredients) ? state.ingredients : [];
+    const { tags: nextTags, removedInImport } = mergeImportedTags(state.tags, parsed.tags);
+    const unknownTagReferences = [];
+    const removedTagReferences = [];
+    let preservedTagCount = 0;
+    let omittedTagCount = 0;
+
+    state.tags = nextTags;
+    state.ingredients = parsed.ingredients.map((ing) => {
+      const existingIng = (typeof ing.id === 'string' && ing.id.trim() !== '')
+        ? findIngredientById(ing.id, existingIngredients)
+        : null;
+      const imported = {
+        id: ensureIngredientId(ing, parsed.ingredients),
+        name: ing.name.trim(),
+        servingSize: ing.servingSize,
+        unit: ing.unit.trim(),
+        calories: ing.calories,
+        protein: ing.protein,
+        carbs: ing.carbs,
+        fiber: (typeof ing.fiber === 'number' && Number.isFinite(ing.fiber) && ing.fiber >= 0) ? ing.fiber : '',
+        fat: ing.fat,
+        sodium: (typeof ing.sodium === 'number' && Number.isFinite(ing.sodium) && ing.sodium >= 0) ? ing.sodium : '',
+        potassium: (typeof ing.potassium === 'number' && Number.isFinite(ing.potassium) && ing.potassium >= 0) ? ing.potassium : '',
+        minServings: typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0,
+        maxServings: typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5,
+        quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
+        availability: resolveAvailability(ing.availability),
+        preference: resolvePreference(ing.preference)
+      };
+
+      const tagState = resolveImportedIngredientTagState(ing, existingIng, nextTags);
+      if (tagState.hasTagIds) {
+        imported.tagIds = tagState.tagIds;
+      }
+      if (tagState.preservedFromExisting) {
+        preservedTagCount++;
+      } else if (tagState.omitted) {
+        omittedTagCount++;
+      }
+      for (const unkId of tagState.unknownTagIds) {
+        unknownTagReferences.push({ ingredientId: imported.id, ingredientName: imported.name, tagId: unkId });
+      }
+      for (const remId of tagState.removedTagIds) {
+        removedTagReferences.push({ ingredientId: imported.id, ingredientName: imported.name, tagId: remId });
+      }
+
+      if (typeof ing.density === 'number' && Number.isFinite(ing.density) && ing.density > 0) {
+        imported.density = ing.density;
+      }
+      return imported;
+    });
+
+    if (parsed.mealConstraints && typeof parsed.mealConstraints === 'object') {
+      if (!state.mealConstraints) state.mealConstraints = {};
+      if (typeof parsed.mealConstraints.minIngredients === 'number') {
+        state.mealConstraints.minIngredients = parsed.mealConstraints.minIngredients;
+      }
+      if (typeof parsed.mealConstraints.maxIngredients === 'number') {
+        state.mealConstraints.maxIngredients = parsed.mealConstraints.maxIngredients;
+      }
+    }
+
+    if (parsed.weights && typeof parsed.weights === 'object') {
+      if (!state.weights) state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT };
+      ['calories', 'protein', 'carbs', 'fat', 'macroReconciliation', 'preference'].forEach(k => {
+        if (typeof parsed.weights[k] === 'number' && Number.isFinite(parsed.weights[k]) && parsed.weights[k] >= 0) {
+          state.weights[k] = parsed.weights[k];
+        }
+      });
+    }
+
+    if (typeof parsed.maxTotalError === 'number' && !isNaN(parsed.maxTotalError) && parsed.maxTotalError >= 0) {
+      state.maxTotalError = parsed.maxTotalError;
+    }
+
+    if (parsed.targetModes && typeof parsed.targetModes === 'object' && !Array.isArray(parsed.targetModes)) {
+      const nextModes = { ...DEFAULT_TARGET_MODES };
+      ALL_NUTRIENTS.forEach(k => {
+        const m = parsed.targetModes[k];
+        if ((SUPPORTED_TARGET_MODES[k] || ['exact']).includes(m)) {
+          nextModes[k] = m;
+        }
+      });
+      state.targetModes = nextModes;
+    }
+
+    if (parsed.targets && typeof parsed.targets === 'object' && !Array.isArray(parsed.targets)) {
+      ALL_NUTRIENTS.forEach(k => {
+        if (!Object.prototype.hasOwnProperty.call(parsed.targets, k)) {
+          if (!PRIMARY_MACROS.includes(k)) {
+            delete state.targets[k];
+          }
+          return;
+        }
+        const rawVal = parsed.targets[k];
+        if (rawVal === null || rawVal === '') {
+          state.targets[k] = null;
+          return;
+        }
+        if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal >= 0) {
+          state.targets[k] = rawVal;
+          return;
+        }
+        if (rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)) {
+          const cfg = normalizeTargetConfig(k, rawVal, state.targetModes);
+          if (cfg.configured && cfg.valid) {
+            state.targets[k] = JSON.parse(JSON.stringify(rawVal));
+          }
+        }
+      });
+    }
+
+    if (Array.isArray(parsed.meals) && parsed.meals.length >= 1) {
+      state.meals = parsed.meals.map((m, i) => {
+        const id = (typeof m.id === 'string' && m.id.trim() !== '') ? m.id.trim() : ensureId(m, `meal_${i}`);
+        const name = typeof m.name === 'string' ? m.name : `Meal ${i + 1}`;
+        const pct = typeof m.pct === 'number' && !isNaN(m.pct) && m.pct >= 0 ? m.pct : 0;
+        return { id, name, pct };
+      });
+    }
+
+    if (parsed.micronutrientOptimization && typeof parsed.micronutrientOptimization === 'object' && !Array.isArray(parsed.micronutrientOptimization)) {
+      const mo = parsed.micronutrientOptimization;
+      state.micronutrientOptimization = {
+        enabled: mo.enabled === true,
+        weight: (typeof mo.weight === 'number' && Number.isFinite(mo.weight) && mo.weight >= 0)
+          ? mo.weight
+          : DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight
+      };
+    }
+
+    if (parsed.targetWeight === null) {
+      state.targetWeight = null;
+    } else if (typeof parsed.targetWeight === 'number' && Number.isFinite(parsed.targetWeight) && parsed.targetWeight > 0) {
+      state.targetWeight = Math.round(parsed.targetWeight * 10) / 10;
+    } else if (!('targetWeight' in parsed)) {
+      state.targetWeight = null;
+    }
+    state.adaptiveSeverityEnabled = parsed.adaptiveSeverityEnabled === true;
+
+    if (parsed.weightHistory && typeof parsed.weightHistory === 'object' && !Array.isArray(parsed.weightHistory)) {
+      state.weightHistory = parsed.weightHistory;
+    }
+
+    if (parsed.intakeHistory && typeof parsed.intakeHistory === 'object' && !Array.isArray(parsed.intakeHistory)) {
+      state.intakeHistory = parsed.intakeHistory;
+    }
+
+    if (Array.isArray(parsed.customFoods)) {
+      state.customFoods = parsed.customFoods.filter(isValidCustomFoodEntry).map(normalizeCustomFood);
+    } else {
+      state.customFoods = [];
+    }
+
+    state.ingredientFilters = normalizeIngredientFilters(state.ingredientFilters, state.tags);
+
+    const warnings = [];
+    if (unknownTagReferences.length > 0) {
+      const list = unknownTagReferences.map(r => `"${r.ingredientName}" (${r.tagId})`).join(', ');
+      warnings.push(`Unknown tag references were skipped and not imported: ${list}.`);
+    }
+    if (removedTagReferences.length > 0) {
+      const list = removedTagReferences.map(r => `"${r.ingredientName}" (${r.tagId})`).join(', ');
+      warnings.push(`Removed obsolete tag references were skipped: ${list}.`);
+    }
+    if (removedInImport.length > 0) {
+      warnings.push(`Removed obsolete tag definitions were skipped: ${removedInImport.map(t => t.name || t.id).join(', ')}.`);
+    }
+
+    const report = {
+      unknownTagReferences,
+      removedTagReferences,
+      removedInImport,
+      preservedTagCount,
+      omittedTagCount,
+      warnings
+    };
+    state.tagImportReport = report;
+
+    state.actuals = {};
+    state.eatenItems = {};
+    state.result = null;
+    if (state.intakeHistory && Object.keys(state.intakeHistory).length > 0) {
+      const historyRes = recalculateIntakeHistory(state.intakeHistory, state.ingredients, {
+        customFoods: state.customFoods
+      });
+      if (historyRes.changed) {
+        state.intakeHistory = historyRes.intakeHistory;
+      }
+      state.backfillReport = {
+        processedCount: historyRes.processedCount,
+        updatedCount: historyRes.updatedCount,
+        unavailableCount: historyRes.unavailableCount,
+        unavailableRecords: historyRes.unavailableRecords
+      };
+    } else {
+      state.backfillReport = null;
+    }
+    adoptSinglePlan();
+    Persistence.save();
+    return { ok: true, errors: [], report };
+  },
+
   importJSON(file, onSuccess, onError) {
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
         const parsed = JSON.parse(e.target.result);
-        const errors = ImportExport._validate(parsed);
-        if (errors.length > 0) {
-          if (onError) onError(errors);
+        const res = ImportExport.applyImportData(parsed);
+        if (!res.ok) {
+          if (onError) onError(res.errors);
           return;
         }
-        state.ingredients = parsed.ingredients.map((ing) => {
-          const imported = {
-            id: ensureIngredientId(ing, parsed.ingredients),
-            name: ing.name.trim(),
-            servingSize: ing.servingSize,
-            unit: ing.unit.trim(),
-            calories: ing.calories,
-            protein: ing.protein,
-            carbs: ing.carbs,
-            fiber: (typeof ing.fiber === 'number' && Number.isFinite(ing.fiber) && ing.fiber >= 0) ? ing.fiber : '',
-            fat: ing.fat,
-            sodium: (typeof ing.sodium === 'number' && Number.isFinite(ing.sodium) && ing.sodium >= 0) ? ing.sodium : '',
-            potassium: (typeof ing.potassium === 'number' && Number.isFinite(ing.potassium) && ing.potassium >= 0) ? ing.potassium : '',
-            minServings: typeof ing.minServings === 'number' && ing.minServings >= 0 ? ing.minServings : 0,
-            maxServings: typeof ing.maxServings === 'number' && ing.maxServings > 0 ? ing.maxServings : 5,
-            quantityMode: ing.quantityMode === 'discrete' ? 'discrete' : 'continuous',
-            availability: resolveAvailability(ing.availability),
-            preference: resolvePreference(ing.preference)
-          };
-          if (typeof ing.density === 'number' && Number.isFinite(ing.density) && ing.density > 0) {
-            imported.density = ing.density;
-          }
-          return imported;
-        });
-
-        if (parsed.mealConstraints && typeof parsed.mealConstraints === 'object') {
-          if (!state.mealConstraints) state.mealConstraints = {};
-          if (typeof parsed.mealConstraints.minIngredients === 'number') {
-            state.mealConstraints.minIngredients = parsed.mealConstraints.minIngredients;
-          }
-          if (typeof parsed.mealConstraints.maxIngredients === 'number') {
-            state.mealConstraints.maxIngredients = parsed.mealConstraints.maxIngredients;
-          }
-        }
-
-        if (parsed.weights && typeof parsed.weights === 'object') {
-          if (!state.weights) state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT };
-          ['calories', 'protein', 'carbs', 'fat', 'macroReconciliation', 'preference'].forEach(k => {
-            if (typeof parsed.weights[k] === 'number' && Number.isFinite(parsed.weights[k]) && parsed.weights[k] >= 0) {
-              state.weights[k] = parsed.weights[k];
-            }
-          });
-        }
-
-        if (typeof parsed.maxTotalError === 'number' && !isNaN(parsed.maxTotalError) && parsed.maxTotalError >= 0) {
-          state.maxTotalError = parsed.maxTotalError;
-        }
-
-        if (parsed.targetModes && typeof parsed.targetModes === 'object' && !Array.isArray(parsed.targetModes)) {
-          const nextModes = { ...DEFAULT_TARGET_MODES };
-          ALL_NUTRIENTS.forEach(k => {
-            const m = parsed.targetModes[k];
-            if ((SUPPORTED_TARGET_MODES[k] || ['exact']).includes(m)) {
-              nextModes[k] = m;
-            }
-          });
-          state.targetModes = nextModes;
-        }
-
-        if (parsed.targets && typeof parsed.targets === 'object' && !Array.isArray(parsed.targets)) {
-          ALL_NUTRIENTS.forEach(k => {
-            if (!Object.prototype.hasOwnProperty.call(parsed.targets, k)) {
-              if (!PRIMARY_MACROS.includes(k)) {
-                delete state.targets[k];
-              }
-              return;
-            }
-            const rawVal = parsed.targets[k];
-            if (rawVal === null || rawVal === '') {
-              state.targets[k] = null;
-              return;
-            }
-            if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal >= 0) {
-              state.targets[k] = rawVal;
-              return;
-            }
-            if (rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)) {
-              const cfg = normalizeTargetConfig(k, rawVal, state.targetModes);
-              if (cfg.configured && cfg.valid) {
-                state.targets[k] = JSON.parse(JSON.stringify(rawVal));
-              }
-            }
-          });
-        }
-
-        if (Array.isArray(parsed.meals) && parsed.meals.length >= 1) {
-          state.meals = parsed.meals.map((m, i) => {
-            const id = (typeof m.id === 'string' && m.id.trim() !== '') ? m.id.trim() : ensureId(m, `meal_${i}`);
-            const name = typeof m.name === 'string' ? m.name : `Meal ${i + 1}`;
-            const pct = typeof m.pct === 'number' && !isNaN(m.pct) && m.pct >= 0 ? m.pct : 0;
-            return { id, name, pct };
-          });
-        }
-
-        if (parsed.micronutrientOptimization && typeof parsed.micronutrientOptimization === 'object' && !Array.isArray(parsed.micronutrientOptimization)) {
-          const mo = parsed.micronutrientOptimization;
-          state.micronutrientOptimization = {
-            enabled: mo.enabled === true,
-            weight: (typeof mo.weight === 'number' && Number.isFinite(mo.weight) && mo.weight >= 0)
-              ? mo.weight
-              : DEFAULT_MICRONUTRIENT_OPTIMIZATION.weight
-          };
-        }
-
-        if (parsed.targetWeight === null) {
-          state.targetWeight = null;
-        } else if (typeof parsed.targetWeight === 'number' && Number.isFinite(parsed.targetWeight) && parsed.targetWeight > 0) {
-          state.targetWeight = Math.round(parsed.targetWeight * 10) / 10;
-        } else if (!('targetWeight' in parsed)) {
-          state.targetWeight = null;
-        }
-        state.adaptiveSeverityEnabled = parsed.adaptiveSeverityEnabled === true;
-
-        if (parsed.weightHistory && typeof parsed.weightHistory === 'object' && !Array.isArray(parsed.weightHistory)) {
-          state.weightHistory = parsed.weightHistory;
-        }
-
-        if (parsed.intakeHistory && typeof parsed.intakeHistory === 'object' && !Array.isArray(parsed.intakeHistory)) {
-          state.intakeHistory = parsed.intakeHistory;
-        }
-
-        if (Array.isArray(parsed.customFoods)) {
-          state.customFoods = parsed.customFoods.filter(isValidCustomFoodEntry).map(normalizeCustomFood);
-        } else {
-          state.customFoods = [];
-        }
-
-        state.actuals = {};
-        state.eatenItems = {};
-        state.result = null;
-        if (state.intakeHistory && Object.keys(state.intakeHistory).length > 0) {
-          const historyRes = recalculateIntakeHistory(state.intakeHistory, state.ingredients, {
-            customFoods: state.customFoods
-          });
-          if (historyRes.changed) {
-            state.intakeHistory = historyRes.intakeHistory;
-          }
-          state.backfillReport = {
-            processedCount: historyRes.processedCount,
-            updatedCount: historyRes.updatedCount,
-            unavailableCount: historyRes.unavailableCount,
-            unavailableRecords: historyRes.unavailableRecords
-          };
-        } else {
-          state.backfillReport = null;
-        }
-        adoptSinglePlan();
-        Persistence.save();
-        if (onSuccess) onSuccess();
+        if (onSuccess) onSuccess(res.report);
       } catch {
         if (onError) onError(['Import failed: file is not valid JSON.']);
       }
@@ -816,7 +922,24 @@ export const ImportExport = {
       if (typeof ing.preference !== 'undefined' && !PREFERENCE_STATES.includes(ing.preference)) {
         errors.push(`"${label}": preference must be "preferred", "neutral", or "not_preferred".`);
       }
+      if (typeof ing.tagIds !== 'undefined') {
+        if (!Array.isArray(ing.tagIds) || ing.tagIds.some(id => typeof id !== 'string' || id.trim() === '')) {
+          errors.push(`"${label}": tagIds must be an array of non-empty strings.`);
+        }
+      }
     });
+
+    if (typeof data.tags !== 'undefined') {
+      if (!Array.isArray(data.tags)) {
+        errors.push('tags must be an array of tag objects.');
+      } else {
+        data.tags.forEach((t, idx) => {
+          if (!normalizeTagEntry(t)) {
+            errors.push(`tags[${idx}] must be a valid tag object with id and name.`);
+          }
+        });
+      }
+    }
 
     if (typeof data.mealConstraints !== 'undefined') {
       if (!data.mealConstraints || typeof data.mealConstraints !== 'object' || Array.isArray(data.mealConstraints)) {

@@ -264,8 +264,8 @@
               </svg>
             </button>
             <button type="button" id="ingredient-sort-toggle-btn" class="ingredient-sort-toggle-btn"
-              aria-label="Sort ingredients" aria-expanded="false" aria-controls="ingredient-sort-panel"
-              title="Sort ingredients">
+              aria-label="Sort and filter ingredients" aria-expanded="false" aria-controls="ingredient-sort-panel"
+              title="Sort and filter ingredients">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9"
                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M3 6h18" />
@@ -284,8 +284,11 @@
         </div>
         <div class="card">
           <div id="ingredient-sort-active-bar" class="ingredient-sort-active-bar hidden" aria-live="polite"></div>
+          <div id="ingredient-filter-active-bar" class="ingredient-filter-active-bar hidden" aria-live="polite"></div>
           <div id="ingredient-sort-panel" class="ingredient-sort-panel hidden" role="region"
-            aria-label="Sort ingredients"></div>
+            aria-label="Sort and filter ingredients"></div>
+          <div id="ingredient-search-results" class="ingredient-search-results hidden" role="region"
+            aria-label="Matching ingredients"></div>
           <div id="appraisal-key" class="appraisal-key hidden"></div>
           <div id="ingredient-search-empty" class="empty-state hidden">
             <div class="empty-title">No matches found</div>

@@ -2,6 +2,8 @@
 // STATE — application data model
 // ══════════════════════════════════════════
 
+import { createInitialTagDictionary } from './tags.js';
+
 export const STORAGE_KEY = 'macroSolver_ingredients';
 export const SETTINGS_KEY = 'macroSolver_settings';
 export const TARGETS_KEY = 'macroSolver_targets';
@@ -10,6 +12,7 @@ export const RESULT_KEY = 'macroSolver_result';
 export const WEIGHT_KEY = 'macroSolver_weights';
 export const INTAKE_KEY = 'macroSolver_intake';
 export const CUSTOM_FOODS_KEY = 'macroSolver_customFoods';
+export const TAGS_KEY = 'macroSolver_tags';
 export const COLLAPSE_KEY = 'macroSolver_sectionCollapse';
 export const COLLAPSE_KEY_PREFIX = 'macroSolver_collapse_';
 
@@ -167,9 +170,9 @@ export const DEFAULT_MEALS = [
 ];
 
 export const DEFAULT_INGREDIENTS = [
-  { id: 'ing_chicken', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fiber: '', fat: 3.6, sodium: '', potassium: '', minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' },
-  { id: 'ing_yuca', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fiber: '', fat: 0, sodium: '', potassium: '', minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' },
-  { id: 'ing_milk', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fiber: '', fat: 8, sodium: '', potassium: '', minServings: 0, maxServings: 2, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' }
+  { id: 'ing_chicken', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fiber: '', fat: 3.6, sodium: '', potassium: '', minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal', preference: 'neutral', tagIds: [] },
+  { id: 'ing_yuca', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fiber: '', fat: 0, sodium: '', potassium: '', minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal', preference: 'neutral', tagIds: [] },
+  { id: 'ing_milk', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fiber: '', fat: 8, sodium: '', potassium: '', minServings: 0, maxServings: 2, quantityMode: 'continuous', availability: 'normal', preference: 'neutral', tagIds: [] }
 ];
 
 export const DEFAULT_MAX_TOTAL_ERROR = 3.0;
@@ -204,6 +207,9 @@ export const state = {
   targetWeight: null,
   intakeHistory: {},
   customFoods: [],
+  tags: createInitialTagDictionary(),
+  ingredientFilters: { query: '', selectedTagIds: [] },
+  tagImportReport: null,
   result: null,
   backfillReport: null
 };

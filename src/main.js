@@ -181,14 +181,14 @@ function setupEventListeners() {
   const searchClearBtn = document.getElementById('ingredient-search-clear');
 
   searchInput?.addEventListener('input', () => {
-    UI.filterIngredients();
+    UI.filterIngredients({ persist: true });
   });
 
   searchInput?.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (searchInput.value) {
         searchInput.value = '';
-        UI.filterIngredients();
+        UI.filterIngredients({ persist: true });
       }
       searchInput.blur();
     }
@@ -197,12 +197,12 @@ function setupEventListeners() {
   searchClearBtn?.addEventListener('click', () => {
     if (searchInput) {
       searchInput.value = '';
-      UI.filterIngredients();
+      UI.filterIngredients({ persist: true });
       searchInput.focus();
     }
   });
 
-  // Close sort panel with Escape when focused inside sort controls
+  // Close sort & filter panel with Escape when focused inside it
   const sortPanel = document.getElementById('ingredient-sort-panel');
   sortPanel?.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -227,8 +227,9 @@ function setupEventListeners() {
     if (fileInput.files && fileInput.files.length > 0) {
       ImportExport.importJSON(
         fileInput.files[0],
-        () => {
-          if (searchInput) searchInput.value = '';
+        (report) => {
+          UI.syncSearchInputFromState();
+          UI.resetTagPickerState();
           UI.resetIngredientRecencyTracker();
           UI.renderTargets();
           UI.renderIngredients();
@@ -238,7 +239,11 @@ function setupEventListeners() {
           UI.renderWeightTab();
           resetSolverTelemetry();
           UI.hideResults();
-          UI.clearErrors();
+          if (report?.warnings?.length > 0) {
+            UI.showErrors(report.warnings);
+          } else {
+            UI.clearErrors();
+          }
         },
         (errors) => {
           UI.showErrors(errors);
@@ -256,6 +261,7 @@ function setupEventListeners() {
   document.getElementById('clear-data-btn')?.addEventListener('click', () => {
     if (searchInput) searchInput.value = '';
     Persistence.resetToDefaults();
+    UI.resetTagPickerState();
     UI.resetIngredientSort({ render: false });
     UI.resetIngredientRecencyTracker();
     UI.renderTargets();
@@ -369,6 +375,7 @@ function setupEventListeners() {
     }
 
     const restoreY = scrollByTab[target] || 0;
+    UI._closeTagInspector();
     if (typeof window.scrollTo === 'function') {
       window.scrollTo({ top: restoreY, behavior: 'instant' });
     }
@@ -493,6 +500,7 @@ document.addEventListener('DOMContentLoaded', () => {
   ]);
   Persistence.load();
   UI.resetIngredientRecencyTracker();
+  UI.syncSearchInputFromState();
   UI.renderTargets();
   UI.renderIngredients();
   UI.renderWeights();

@@ -1,0 +1,639 @@
+/* ══════════════════════════════════════════
+   TAGS — Pure filled food identity symbols &
+   compact monochrome ingredient tag editor
+══════════════════════════════════════════ */
+
+/* Pure food identity icon: zero border, zero background, zero outline */
+.food-tag-icon {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  box-shadow: none;
+  outline: none;
+  overflow: visible;
+}
+
+/* ── Ingredient card title integration ── */
+.ingredient-card .ing-name-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ing-name-title-cluster {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Shrink-to-fit editable title input so tag icons hug the ingredient name */
+.ing-name-sizer {
+  display: inline-grid;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 2.5ch;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.ing-name-sizer::after {
+  content: attr(data-value) " ";
+  grid-area: 1 / 1;
+  font-family: inherit;
+  font-size: 1.3rem;
+  font-weight: 600;
+  padding: 0 4px;
+  visibility: hidden;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  height: 0;
+  line-height: 0;
+}
+
+html .ingredient-card .ing-name-sizer > input.ing-name-input[type="text"] {
+  grid-area: 1 / 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  font-size: 1.3rem;
+  font-weight: 600;
+  padding: 0 4px;
+  background: transparent;
+  border-color: transparent;
+  text-overflow: ellipsis;
+}
+
+/* Compact inline icon strip right beside the title */
+.ing-title-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.ing-title-tags--result {
+  gap: 3px;
+  margin-left: 5px;
+  vertical-align: middle;
+}
+
+/* Accessible tap target without any visual badge, background, or border */
+button.ing-title-tag-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+  flex-shrink: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button.ing-title-tag-btn::after {
+  content: "";
+  position: absolute;
+  inset: -6px -3px;
+}
+
+button.ing-title-tag-btn:focus-visible {
+  outline: 1px solid rgba(255, 255, 255, 0.55);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.ing-title-tags--result button.ing-title-tag-btn {
+  width: 15px;
+  height: 15px;
+}
+
+/* Compact monochrome overflow trigger (+N) */
+button.ing-tags-overflow-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  height: 16px;
+  padding: 0 2px;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button.ing-tags-overflow-btn::after {
+  content: "";
+  position: absolute;
+  inset: -6px -4px;
+}
+
+button.ing-tags-overflow-btn:hover,
+button.ing-tags-overflow-btn:focus-visible {
+  color: var(--white);
+  outline: none;
+}
+
+.ingredient-card .ing-id-meta {
+  flex-shrink: 0;
+  max-width: 32%;
+}
+
+/* Results row title alignment: keep name + icons on one compact line */
+.result-ingredient-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.result-ingredient-name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Tag Inspector Popover (floats on body to avoid clipping) ── */
+.tag-inspector-popover {
+  position: fixed;
+  z-index: 120;
+  max-width: min(260px, calc(100vw - 24px));
+  padding: 8px 10px;
+  border: 1px solid var(--border-hi);
+  border-radius: 10px;
+  background: #181818;
+  color: var(--white);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  font-size: 0.78rem;
+  line-height: 1.3;
+  pointer-events: auto;
+}
+
+.tag-inspector-popover.hidden {
+  display: none;
+}
+
+.tag-inspector-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tag-inspector-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.tag-inspector-name {
+  color: var(--white);
+  font-weight: 500;
+}
+
+.tag-inspector-cat {
+  color: var(--muted);
+  font-size: 0.72rem;
+  margin-left: auto;
+}
+
+/* ── Ingredient Card Tags Management Row ── */
+.ingredient-card > .ing-tags-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 6px 2px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.ing-tags-summary-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ing-tags-label {
+  font-size: 0.75rem;
+  font-style: italic;
+  color: var(--dim);
+  flex-shrink: 0;
+  margin: 0;
+  padding-top: 5px;
+}
+
+.ing-tags-assigned-list {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+  padding-top: 5px;
+}
+
+.ing-tags-empty-hint {
+  font-size: 0.75rem;
+  font-style: italic;
+  color: var(--muted);
+}
+
+/* No container/badge/border around the icon; plain monochrome text + subtle remove × */
+.ing-assigned-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  font-size: 0.76rem;
+  color: var(--silver);
+  line-height: 1.2;
+}
+
+.ing-assigned-tag-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 120px;
+}
+
+button.ing-assigned-tag-remove {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  font-size: 0.9rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ing-assigned-tag-remove::after {
+  content: "";
+  position: absolute;
+  inset: -6px -4px;
+}
+
+button.ing-assigned-tag-remove:hover,
+button.ing-assigned-tag-remove:focus-visible {
+  color: var(--white);
+  outline: none;
+}
+
+button.ing-tags-edit-btn {
+  flex-shrink: 0;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--silver);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button.ing-tags-edit-btn:hover,
+button.ing-tags-edit-btn.active {
+  border-color: var(--border-hi);
+  color: var(--white);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* ── Collapsible Searchable Tag Picker inside card ── */
+.ing-tag-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  margin-top: 2px;
+  border-radius: 10px;
+  background: #101010;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ing-tag-picker-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+html .ing-tag-picker input.ing-tag-search-input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  height: 36px;
+  padding: 4px 10px;
+  font-size: 16px;
+  border-radius: 8px;
+  background: #191919;
+  border: 1px solid var(--border);
+  color: var(--white);
+}
+
+button.ing-tag-new-toggle {
+  flex-shrink: 0;
+  min-height: 36px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--silver);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button.ing-tag-new-toggle:hover,
+button.ing-tag-new-toggle.active {
+  border-color: var(--border-hi);
+  color: var(--white);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.ing-tag-dict-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ing-tag-dict-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+button.ing-tag-option-btn {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--silver);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.ing-tag-option-btn:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--white);
+}
+
+button.ing-tag-option-btn.assigned {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--white);
+}
+
+.ing-tag-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ing-tag-option-cat {
+  font-size: 0.72rem;
+  color: var(--dim);
+  flex-shrink: 0;
+}
+
+.ing-tag-option-check {
+  width: 16px;
+  text-align: center;
+  font-size: 0.82rem;
+  color: var(--white);
+  flex-shrink: 0;
+}
+
+button.ing-tag-dict-delete {
+  flex-shrink: 0;
+  min-width: 30px;
+  width: 30px;
+  min-height: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.ing-tag-dict-delete:hover,
+button.ing-tag-dict-delete:focus-visible {
+  color: var(--white);
+  background: rgba(255, 255, 255, 0.07);
+  outline: none;
+}
+
+.ing-tag-dict-empty {
+  padding: 8px 6px;
+  font-size: 0.76rem;
+  font-style: italic;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+button.ing-tag-quick-create {
+  align-self: flex-start;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border-hi);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--white);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+/* ── Inline Custom Tag Creator ── */
+.ing-tag-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ing-tag-create-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 6px;
+}
+
+html .ing-tag-create-form input[type="text"] {
+  min-height: 36px;
+  height: 36px;
+  padding: 4px 8px;
+  font-size: 16px;
+  border-radius: 6px;
+  background: #191919;
+  border: 1px solid var(--border);
+  color: var(--white);
+}
+
+.ing-tag-create-sub-label {
+  font-size: 0.7rem;
+  font-style: italic;
+  color: var(--dim);
+  margin-bottom: 2px;
+}
+
+.ing-tag-icon-palette {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  align-items: center;
+}
+
+button.ing-tag-icon-choice {
+  min-width: 0;
+  min-height: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0 0 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.52;
+  cursor: pointer;
+}
+
+button.ing-tag-icon-choice.selected {
+  opacity: 1;
+  border-bottom-color: var(--white);
+}
+
+.ing-tag-color-palette {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+}
+
+button.ing-tag-color-choice {
+  min-width: 0;
+  min-height: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+}
+
+button.ing-tag-color-choice.selected {
+  outline-color: var(--white);
+}
+
+.ing-tag-create-error {
+  font-size: 0.74rem;
+  color: var(--silver);
+}
+
+.ing-tag-create-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+button.ing-tag-create-submit,
+button.ing-tag-create-cancel {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+button.ing-tag-create-submit {
+  background: var(--white);
+  color: var(--bg);
+  border: 1px solid var(--white);
+  font-weight: 600;
+}
+
+button.ing-tag-create-cancel {
+  background: transparent;
+  color: var(--silver);
+  border: 1px solid var(--border);
+}
+
+/* Override skin.css min-height on small tag actions */
+@media (max-width: 440px) {
+  .ingredient-card .ing-name-sizer::after,
+  html .ingredient-card .ing-name-sizer > input.ing-name-input[type="text"] {
+    font-size: 1.18rem;
+  }
+  .ing-tag-create-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

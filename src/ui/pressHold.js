@@ -213,6 +213,7 @@ export function bindPressAndHold(el, { onComplete } = {}) {
   }
 
   function startHold(e) {
+    if (e.target?.closest?.('.ing-title-tag-btn, .ing-tags-overflow-btn')) return;
     if (e.type === 'pointerdown' && e.button !== undefined && e.button !== 0) return;
     if (e.type === 'touchstart' && window.PointerEvent) return;
     suppressClick = false;

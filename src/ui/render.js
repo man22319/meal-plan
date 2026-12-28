@@ -118,6 +118,28 @@ import {
   formatSignedDeviationPercent
 } from '../core/deviationColor.js';
 import { PRECISION } from '../core/precision.js';
+import {
+  TAG_ICON_KEYS,
+  TAG_COLOR_PRESETS,
+  mergeTagDictionary,
+  resolveIngredientTags,
+  searchTags,
+  assignTagToIngredient,
+  removeTagFromIngredient,
+  createCustomTag,
+  deleteCustomTag,
+  countIngredientsWithTag,
+  groupTagsByFamily,
+  normalizeIngredientFilters,
+  matchesIngredientFilters,
+  toggleFilterTagId,
+  clearFilterFamily
+} from '../core/tags.js';
+import {
+  renderTagIconSvg,
+  renderTagIconStripHtml,
+  TAG_ICON_LABELS
+} from './tagIcons.js';
 
 
 
@@ -406,6 +428,14 @@ const selectedAppraisalByIngId = {};
 const appraisalServingsByIngId = {};
 let activeIngredientSort = { ...DEFAULT_SORT_STATE };
 const ingredientRecencyTracker = createRecencyTracker();
+const MAX_VISIBLE_TITLE_TAGS = 3;
+let openTagPickerIngId = null;
+let tagPickerCreateOpen = false;
+let tagPickerCreateDraft = { name: '', category: 'Custom', icon: 'custom', color: '#f5f5f5' };
+let tagPickerCreateError = '';
+const tagPickerSearchByIngId = {};
+let activeTagPopoverAnchor = null;
+let tagPopoverGlobalBound = false;
 
 export function formatSolveStatusLine(solveInfo) {
   if (!solveInfo || typeof solveInfo !== 'object') return '';
@@ -955,15 +985,16 @@ export const UI = {
     }
 
     const isDefault = activeIngredientSort.key === 'default';
+    const hasTagFilters = (UI.getIngredientFilterState().selectedTagIds || []).length > 0;
     const summaryLabel = formatActiveSortLabel(activeIngredientSort);
     const arrow = activeIngredientSort.direction === 'asc' ? '↑' : '↓';
     const dirLabel = getSortDirectionLabel(activeIngredientSort.key, activeIngredientSort.direction);
 
     if (toggleBtn?.classList) {
-      toggleBtn.classList.toggle('has-sort', !isDefault);
+      toggleBtn.classList.toggle('has-sort', !isDefault || hasTagFilters);
     }
     if (activeDot?.classList) {
-      activeDot.classList.toggle('hidden', isDefault);
+      activeDot.classList.toggle('hidden', isDefault && !hasTagFilters);
     }
 
     if (activeBar) {
@@ -1059,6 +1090,7 @@ export const UI = {
         `).join('')}
       </div>
       <div class="sort-panel-note">mL entries normalized to per 100 g using density (g/mL) when set. Unavailable values always appear last.</div>
+      <div id="ingredient-filter-panel" class="ingredient-filter-section" role="region" aria-label="Filter ingredients by tag"></div>
     `;
 
     panelEl.querySelectorAll?.('.sort-option-btn').forEach(btn => {
@@ -1087,41 +1119,312 @@ export const UI = {
     panelEl.querySelector?.('[data-sort-action="close"]')?.addEventListener('click', () => {
       UI._toggleSortPanel(true);
     });
+
+    UI.renderIngredientFilterControls();
   },
 
-  filterIngredients() {
+  getIngredientFilterState() {
+    if (!state.ingredientFilters || typeof state.ingredientFilters !== 'object') {
+      state.ingredientFilters = { query: '', selectedTagIds: [] };
+    }
+    return normalizeIngredientFilters(state.ingredientFilters, UI._getTagDictionary());
+  },
+
+  _toggleFilterPanel(forceHidden) {
+    UI._toggleSortPanel(forceHidden);
+  },
+
+  setIngredientFilterTag(tagId, { persist = true, render = true } = {}) {
+    const dict = UI._getTagDictionary();
+    const cur = UI.getIngredientFilterState();
+    const nextSelected = toggleFilterTagId(cur.selectedTagIds, tagId).filter(id => dict.some(t => t.id === id));
+    state.ingredientFilters = { query: cur.query, selectedTagIds: nextSelected };
+    if (persist) Persistence.save();
+    if (render) {
+      UI.renderIngredientFilterControls();
+      UI.filterIngredients();
+    }
+    return { ...state.ingredientFilters };
+  },
+
+  clearIngredientFilterFamily(familyKey, { persist = true, render = true } = {}) {
+    const dict = UI._getTagDictionary();
+    const cur = UI.getIngredientFilterState();
+    state.ingredientFilters = {
+      query: cur.query,
+      selectedTagIds: clearFilterFamily(cur.selectedTagIds, familyKey, dict)
+    };
+    if (persist) Persistence.save();
+    if (render) {
+      UI.renderIngredientFilterControls();
+      UI.filterIngredients();
+    }
+    return { ...state.ingredientFilters };
+  },
+
+  clearAllIngredientFilters({ persist = true, render = true, clearQuery = true } = {}) {
+    const cur = UI.getIngredientFilterState();
+    const nextQuery = clearQuery ? '' : cur.query;
+    state.ingredientFilters = { query: nextQuery, selectedTagIds: [] };
+    if (clearQuery) {
+      const searchInput = document.getElementById('ingredient-search-input');
+      if (searchInput) searchInput.value = '';
+    }
+    if (persist) Persistence.save();
+    if (render) {
+      UI.renderIngredientFilterControls();
+      UI.filterIngredients();
+    }
+    return { ...state.ingredientFilters };
+  },
+
+  syncSearchInputFromState() {
+    const searchInput = document.getElementById('ingredient-search-input');
+    if (searchInput) {
+      const cur = UI.getIngredientFilterState();
+      searchInput.value = cur.query || '';
+    }
+  },
+
+  renderIngredientFilterControls(matchCount = null, totalCount = null) {
+    const sortToggleBtn = document.getElementById('ingredient-sort-toggle-btn');
+    const sortActiveDot = document.getElementById('ingredient-sort-active-dot');
+    const activeBar = document.getElementById('ingredient-filter-active-bar');
+    const panelEl = document.getElementById('ingredient-filter-panel');
+
+    const dict = UI._getTagDictionary();
+    const filters = UI.getIngredientFilterState();
+    state.ingredientFilters = filters;
+    const selectedSet = new Set(filters.selectedTagIds);
+    const hasTagFilters = selectedSet.size > 0;
+    const isDefaultSort = activeIngredientSort.key === 'default';
+    const total = totalCount !== null ? totalCount : state.ingredients.length;
+    const matched = matchCount !== null
+      ? matchCount
+      : state.ingredients.filter(ing => matchesIngredientFilters(ing, filters, dict)).length;
+    const countLabel = `${matched} of ${total} ingredient${total === 1 ? '' : 's'}`;
+
+    if (sortToggleBtn?.classList) {
+      sortToggleBtn.classList.toggle('has-sort', !isDefaultSort || hasTagFilters);
+    }
+    if (sortActiveDot?.classList) {
+      sortActiveDot.classList.toggle('hidden', isDefaultSort && !hasTagFilters);
+    }
+
+    if (activeBar) {
+      const hasQuery = Boolean(filters.query && filters.query.trim() !== '');
+      if (!hasTagFilters && !hasQuery) {
+        activeBar.classList?.add('hidden');
+        activeBar.innerHTML = '';
+      } else {
+        const selectedTags = filters.selectedTagIds
+          .map(id => dict.find(t => t.id === id))
+          .filter(Boolean);
+        const chipsHtml = selectedTags.map(tag => `
+          <span class="filter-active-chip" data-filter-chip="${escAttr(tag.id)}">
+            ${renderTagIconSvg(tag, { size: 14, decorative: true })}
+            <span>${esc(tag.name)}</span>
+            <button type="button" class="filter-active-chip-remove" data-filter-remove="${escAttr(tag.id)}" aria-label="${escAttr(`Remove ${tag.name} filter`)}" title="${escAttr(`Remove ${tag.name}`)}">×</button>
+          </span>
+        `).join('');
+
+        activeBar.classList?.remove('hidden');
+        activeBar.innerHTML = `
+          <div class="filter-active-top">
+            <span class="filter-match-count">${esc(countLabel)}</span>
+            <button type="button" class="filter-mini-btn" data-filter-action="clear-all">Clear all</button>
+          </div>
+          ${chipsHtml ? `<div class="filter-active-chips">${chipsHtml}</div>` : ''}
+        `;
+        activeBar.querySelectorAll?.('[data-filter-remove]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            UI.setIngredientFilterTag(btn.dataset.filterRemove);
+          });
+        });
+        activeBar.querySelector?.('[data-filter-action="clear-all"]')?.addEventListener('click', () => {
+          UI.clearAllIngredientFilters();
+        });
+      }
+    }
+
+    if (!panelEl) return;
+
+    const families = groupTagsByFamily(dict);
+    panelEl.innerHTML = `
+      <div class="filter-panel-header">
+        <div class="filter-panel-title-wrap">
+          <span class="filter-panel-title">Filter by Tag</span>
+          <span class="filter-panel-count">${esc(countLabel)}</span>
+        </div>
+        <div class="filter-panel-controls">
+          <button type="button" class="filter-mini-btn" data-filter-action="clear-all"${!hasTagFilters && !(filters.query || '').trim() ? ' disabled' : ''}>Clear all</button>
+        </div>
+      </div>
+      <div class="filter-groups">
+        ${families.map(fam => {
+          const famHasActive = fam.tags.some(t => selectedSet.has(t.id));
+          return `
+            <div class="filter-group" data-filter-family="${escAttr(fam.key)}">
+              <div class="filter-group-head">
+                <div class="filter-group-label-wrap">
+                  <span class="filter-group-label">${esc(fam.label)}</span>
+                  <span class="filter-group-hint">any match</span>
+                </div>
+                ${famHasActive ? `<button type="button" class="filter-mini-btn" data-filter-clear-family="${escAttr(fam.key)}">Clear</button>` : ''}
+              </div>
+              <div class="filter-options-grid">
+                ${fam.tags.map(tag => {
+                  const isActive = selectedSet.has(tag.id);
+                  return `<button type="button" class="filter-option-btn${isActive ? ' active' : ''}" data-filter-tag="${escAttr(tag.id)}" aria-pressed="${isActive ? 'true' : 'false'}">${renderTagIconSvg(tag, { size: 15, decorative: true })}<span>${esc(tag.name)}</span></button>`;
+                }).join('')}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+      <div class="filter-panel-note">Matches any selected tag within a group, and every active group together with text search.</div>
+    `;
+
+    panelEl.querySelectorAll?.('[data-filter-tag]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        UI.setIngredientFilterTag(btn.dataset.filterTag);
+      });
+    });
+    panelEl.querySelectorAll?.('[data-filter-clear-family]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        UI.clearIngredientFilterFamily(btn.dataset.filterClearFamily);
+      });
+    });
+    panelEl.querySelector?.('[data-filter-action="clear-all"]')?.addEventListener('click', () => {
+      UI.clearAllIngredientFilters();
+    });
+  },
+
+  _renderIngredientSearchResults(matchingIndices, totalCount, isFiltered) {
+    const resultsEl = document.getElementById('ingredient-search-results');
+    if (!resultsEl) return;
+    if (!isFiltered || matchingIndices.length === 0) {
+      resultsEl.classList?.add('hidden');
+      resultsEl.innerHTML = '';
+      return;
+    }
+
+    const dict = UI._getTagDictionary();
+    const rowsHtml = matchingIndices.map(idx => {
+      const ing = state.ingredients[idx];
+      if (!ing) return '';
+      const assignedTags = resolveIngredientTags(ing, dict);
+      const iconsHtml = assignedTags.length > 0
+        ? renderTagIconStripHtml(assignedTags, {
+            maxVisible: MAX_VISIBLE_TITLE_TAGS,
+            size: 14,
+            context: 'search',
+            ingIndex: idx,
+            ingId: ing.id
+          })
+        : '';
+      return `
+        <div class="search-result-row" role="button" tabindex="0" data-scroll-ing-idx="${idx}" data-scroll-ing-id="${escAttr(ing.id || '')}">
+          <div class="search-result-title-cluster">
+            <span class="search-result-name">${esc(ing.name || 'Unnamed ingredient')}</span>
+            ${iconsHtml}
+          </div>
+          <span class="search-result-id">${esc(ing.id || '')}</span>
+        </div>
+      `;
+    }).join('');
+
+    resultsEl.classList?.remove('hidden');
+    resultsEl.innerHTML = `
+      <div class="search-results-header">
+        <span>Matching ingredients</span>
+        <span>${matchingIndices.length} of ${totalCount}</span>
+      </div>
+      <div class="search-results-list">${rowsHtml}</div>
+    `;
+
+    UI._bindTagInspectEvents(resultsEl);
+
+    resultsEl.querySelectorAll?.('.search-result-row').forEach(row => {
+      const scrollToCard = () => {
+        const listEl = document.getElementById('ingredient-list');
+        const idx = row.dataset?.scrollIngIdx;
+        const card = listEl?.querySelector?.(`.ingredient-card[data-i="${idx}"]`);
+        card?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      };
+      row.addEventListener('click', (e) => {
+        if (e.target?.closest?.('.ing-title-tag-btn, .ing-tags-overflow-btn')) return;
+        scrollToCard();
+      });
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          if (e.target?.closest?.('.ing-title-tag-btn, .ing-tags-overflow-btn')) return;
+          e.preventDefault();
+          scrollToCard();
+        }
+      });
+    });
+  },
+
+  filterIngredients({ persist = false } = {}) {
     const searchInput = document.getElementById('ingredient-search-input');
     const clearBtn = document.getElementById('ingredient-search-clear');
     const emptyNotice = document.getElementById('ingredient-search-empty');
     const container = document.getElementById('ingredient-list');
     if (!container) return;
 
-    const query = (searchInput?.value || '').toLowerCase().trim();
+    const dict = UI._getTagDictionary();
+    const rawQuery = searchInput ? String(searchInput.value ?? '') : (state.ingredientFilters?.query || '');
+    const query = rawQuery.toLowerCase().trim();
+    const selectedTagIds = normalizeIngredientFilters(state.ingredientFilters, dict).selectedTagIds;
+    state.ingredientFilters = { query: rawQuery, selectedTagIds };
+    if (persist) {
+      Persistence.save();
+    }
+
     if (clearBtn) {
       clearBtn.classList.toggle('hidden', query === '');
     }
 
+    const hasTagFilters = selectedTagIds.length > 0;
+    const isFiltered = query !== '' || hasTagFilters;
+
     if (state.ingredients.length === 0) {
       if (emptyNotice) emptyNotice.classList.add('hidden');
+      UI._renderIngredientSearchResults([], 0, false);
+      UI.renderIngredientFilterControls(0, 0);
       return;
     }
 
     const cards = container.querySelectorAll('.ingredient-card');
+    const matchingIndices = [];
     let visibleCount = 0;
 
     cards.forEach(card => {
       const idx = parseInt(card.dataset.i, 10);
-      const ingName = (state.ingredients[idx]?.name || card.querySelector('.ing-name-input')?.value || '').toLowerCase();
-      const matches = query === '' || ingName.includes(query);
+      const stateIng = state.ingredients[idx];
+      const ingName = stateIng?.name ?? card.querySelector('.ing-name-input')?.value ?? '';
+      const candidate = stateIng
+        ? { ...stateIng, name: ingName }
+        : { name: ingName, tagIds: [] };
+      const matches = matchesIngredientFilters(candidate, { query: rawQuery, selectedTagIds }, dict);
       card.style.display = matches ? '' : 'none';
-      if (matches) visibleCount++;
+      if (matches) {
+        visibleCount++;
+        matchingIndices.push(idx);
+      }
     });
 
+    UI.renderIngredientFilterControls(visibleCount, state.ingredients.length);
+    UI._renderIngredientSearchResults(matchingIndices, state.ingredients.length, isFiltered);
+
     if (emptyNotice) {
-      if (query !== '' && visibleCount === 0) {
+      if (isFiltered && visibleCount === 0) {
         emptyNotice.classList.remove('hidden');
         const querySpan = emptyNotice.querySelector('.search-query-text');
-        if (querySpan) querySpan.textContent = searchInput?.value.trim() || '';
+        if (querySpan) {
+          querySpan.textContent = rawQuery.trim() || 'selected tag filters';
+        }
       } else {
         emptyNotice.classList.add('hidden');
       }
@@ -1423,9 +1726,528 @@ export const UI = {
     });
   },
 
+  _getTagDictionary() {
+    if (!Array.isArray(state.tags) || state.tags.length === 0) {
+      state.tags = mergeTagDictionary(state.tags);
+    }
+    return state.tags;
+  },
+
+  resetTagPickerState() {
+    openTagPickerIngId = null;
+    tagPickerCreateOpen = false;
+    tagPickerCreateDraft = { name: '', category: 'Custom', icon: 'custom', color: '#f5f5f5' };
+    tagPickerCreateError = '';
+    Object.keys(tagPickerSearchByIngId).forEach(k => delete tagPickerSearchByIngId[k]);
+    UI._closeTagInspector();
+  },
+
+  _ensureTagPopoverEl() {
+    if (typeof document === 'undefined' || !document.body) return null;
+    let pop = document.getElementById('tag-inspector-popover');
+    if (!pop && typeof document.createElement === 'function') {
+      pop = document.createElement('div');
+      pop.id = 'tag-inspector-popover';
+      pop.className = 'tag-inspector-popover hidden';
+      pop.setAttribute('role', 'tooltip');
+      document.body.appendChild(pop);
+    }
+    if (!tagPopoverGlobalBound && typeof document.addEventListener === 'function') {
+      tagPopoverGlobalBound = true;
+      document.addEventListener('click', (e) => {
+        if (!activeTagPopoverAnchor) return;
+        const popEl = document.getElementById('tag-inspector-popover');
+        if (popEl && popEl.contains?.(e.target)) return;
+        if (e.target?.closest?.('.ing-title-tag-btn, .ing-tags-overflow-btn')) return;
+        UI._closeTagInspector();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && activeTagPopoverAnchor) {
+          UI._closeTagInspector();
+        }
+      });
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('scroll', () => {
+          if (activeTagPopoverAnchor) UI._closeTagInspector();
+        }, true);
+        window.addEventListener('resize', () => {
+          if (activeTagPopoverAnchor) UI._closeTagInspector();
+        });
+      }
+    }
+    return pop;
+  },
+
+  _closeTagInspector() {
+    activeTagPopoverAnchor = null;
+    if (typeof document === 'undefined') return;
+    const pop = document.getElementById('tag-inspector-popover');
+    if (pop) {
+      pop.classList?.add('hidden');
+      pop.innerHTML = '';
+    }
+  },
+
+  _openTagInspector(anchorEl, tags) {
+    if (!anchorEl || !Array.isArray(tags) || tags.length === 0) return;
+    if (activeTagPopoverAnchor === anchorEl) {
+      UI._closeTagInspector();
+      return;
+    }
+    const pop = UI._ensureTagPopoverEl();
+    if (!pop) return;
+
+    pop.innerHTML = `<div class="tag-inspector-list">${tags.map(tag => {
+      const showCat = tag.category && tag.category.toLowerCase() !== (tag.name || '').toLowerCase();
+      return `<div class="tag-inspector-item">${renderTagIconSvg(tag, { size: 15, decorative: true })}<span class="tag-inspector-name">${esc(tag.name)}</span>${showCat ? `<span class="tag-inspector-cat">${esc(tag.category)}</span>` : ''}</div>`;
+    }).join('')}</div>`;
+    pop.classList?.remove('hidden');
+    activeTagPopoverAnchor = anchorEl;
+
+    if (typeof anchorEl.getBoundingClientRect === 'function' && typeof pop.getBoundingClientRect === 'function' && typeof window !== 'undefined') {
+      const aRect = anchorEl.getBoundingClientRect();
+      const pRect = pop.getBoundingClientRect();
+      const vw = window.innerWidth || 440;
+      const vh = window.innerHeight || 800;
+      const margin = 10;
+      let left = aRect.left + (aRect.width / 2) - (pRect.width / 2);
+      left = Math.max(margin, Math.min(vw - pRect.width - margin, left));
+      let top = aRect.bottom + 6;
+      if (top + pRect.height > vh - margin) {
+        top = Math.max(margin, aRect.top - pRect.height - 6);
+      }
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+    }
+  },
+
+  _bindTagInspectEvents(rootEl) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+    rootEl.querySelectorAll('.ing-title-tag-btn, .ing-tags-overflow-btn').forEach(btn => {
+      if (btn.dataset?.inspectBound) return;
+      if (btn.dataset) btn.dataset.inspectBound = 'true';
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const dict = UI._getTagDictionary();
+        const ingId = btn.dataset?.ingId;
+        const ingIdx = btn.dataset?.ingIndex;
+        const ing = ingId
+          ? findIngredientById(ingId, state.ingredients)
+          : (ingIdx !== undefined && ingIdx !== null ? state.ingredients[parseInt(ingIdx, 10)] : null);
+
+        if (btn.dataset?.tagOverflow === 'true') {
+          const allTags = ing ? resolveIngredientTags(ing, dict) : [];
+          UI._openTagInspector(btn, allTags);
+        } else {
+          const tagId = btn.dataset?.tagInspect;
+          const tag = dict.find(t => t && t.id === tagId);
+          if (tag) UI._openTagInspector(btn, [tag]);
+        }
+      });
+    });
+  },
+
+  _buildTagPickerDictRowsHtml(ing, idx, query) {
+    const dict = UI._getTagDictionary();
+    const matches = searchTags(dict, query);
+    const assignedSet = new Set(resolveIngredientTags(ing, dict).map(t => t.id));
+    const trimmedQuery = (query || '').trim();
+    const exactMatch = trimmedQuery !== '' && dict.some(t => t.name.trim().toLowerCase() === trimmedQuery.toLowerCase());
+
+    if (matches.length === 0) {
+      return `
+        <div class="ing-tag-dict-empty">
+          <span>No tags match "${esc(trimmedQuery)}".</span>
+          ${trimmedQuery ? `<button type="button" class="ing-tag-quick-create" data-i="${idx}" data-tag-quick-create="${escAttr(trimmedQuery)}">+ Create "${esc(trimmedQuery)}"</button>` : ''}
+        </div>
+      `;
+    }
+
+    const rowsHtml = matches.map(tag => {
+      const isAssigned = assignedSet.has(tag.id);
+      const showCat = tag.category && tag.category.toLowerCase() !== tag.name.toLowerCase();
+      const deleteBtnHtml = tag.isBuiltIn
+        ? ''
+        : `<button type="button" class="ing-tag-dict-delete" data-i="${idx}" data-tag-delete="${escAttr(tag.id)}" aria-label="${escAttr(`Delete custom tag ${tag.name}`)}" title="${escAttr(`Delete custom tag ${tag.name}`)}">×</button>`;
+      return `
+        <div class="ing-tag-dict-row">
+          <button type="button"
+                  class="ing-tag-option-btn${isAssigned ? ' assigned' : ''}"
+                  data-i="${idx}"
+                  data-tag-toggle="${escAttr(tag.id)}"
+                  aria-pressed="${isAssigned ? 'true' : 'false'}">
+            ${renderTagIconSvg(tag, { size: 16, decorative: true })}
+            <span class="ing-tag-option-name">${esc(tag.name)}</span>
+            ${showCat ? `<span class="ing-tag-option-cat">${esc(tag.category)}</span>` : ''}
+            <span class="ing-tag-option-check" aria-hidden="true">${isAssigned ? '✓' : ''}</span>
+          </button>
+          ${deleteBtnHtml}
+        </div>
+      `;
+    }).join('');
+
+    const createHintHtml = trimmedQuery && !exactMatch
+      ? `<button type="button" class="ing-tag-quick-create" data-i="${idx}" data-tag-quick-create="${escAttr(trimmedQuery)}">+ Create "${esc(trimmedQuery)}"</button>`
+      : '';
+
+    return `${rowsHtml}${createHintHtml}`;
+  },
+
+  _buildTagCreateFormHtml(idx) {
+    const draft = tagPickerCreateDraft;
+    const iconChoicesHtml = TAG_ICON_KEYS.map(key => {
+      const isSelected = draft.icon === key;
+      const previewTag = {
+        name: TAG_ICON_LABELS[key] || key,
+        icon: key,
+        color: draft.color || '#f5f5f5',
+        secondaryColor: '#ffffff'
+      };
+      return `<button type="button" class="ing-tag-icon-choice${isSelected ? ' selected' : ''}" data-i="${idx}" data-tag-icon-choice="${escAttr(key)}" aria-label="${escAttr(TAG_ICON_LABELS[key] || key)}" title="${escAttr(TAG_ICON_LABELS[key] || key)}" aria-pressed="${isSelected ? 'true' : 'false'}">${renderTagIconSvg(previewTag, { size: 16, decorative: true })}</button>`;
+    }).join('');
+
+    const colorChoicesHtml = TAG_COLOR_PRESETS.map(preset => {
+      const isSelected = (draft.color || '').toLowerCase() === preset.value.toLowerCase();
+      return `<button type="button" class="ing-tag-color-choice${isSelected ? ' selected' : ''}" data-i="${idx}" data-tag-color-choice="${escAttr(preset.value)}" style="background-color:${escAttr(preset.value)}" aria-label="${escAttr(preset.label)}" title="${escAttr(preset.label)}" aria-pressed="${isSelected ? 'true' : 'false'}"></button>`;
+    }).join('');
+
+    const errHtml = tagPickerCreateError
+      ? `<div class="ing-tag-create-error" role="alert">${esc(tagPickerCreateError)}</div>`
+      : '';
+
+    return `
+      <div class="ing-tag-create-form" data-i="${idx}">
+        <div class="ing-tag-create-fields">
+          <input type="text" class="ing-tag-create-name" data-i="${idx}" value="${escAttr(draft.name)}" placeholder="Tag name" aria-label="Custom tag name" maxlength="36" autocomplete="off" />
+          <input type="text" class="ing-tag-create-category" data-i="${idx}" value="${escAttr(draft.category)}" placeholder="Category" aria-label="Custom tag category" maxlength="32" autocomplete="off" />
+        </div>
+        <div>
+          <div class="ing-tag-create-sub-label">Symbol</div>
+          <div class="ing-tag-icon-palette">${iconChoicesHtml}</div>
+        </div>
+        <div>
+          <div class="ing-tag-create-sub-label">Color</div>
+          <div class="ing-tag-color-palette">${colorChoicesHtml}</div>
+        </div>
+        ${errHtml}
+        <div class="ing-tag-create-actions">
+          <button type="button" class="ing-tag-create-cancel" data-i="${idx}">Cancel</button>
+          <button type="button" class="ing-tag-create-submit" data-i="${idx}">Create &amp; Assign</button>
+        </div>
+      </div>
+    `;
+  },
+
+  buildIngredientTagsRowHtml(ing, idx) {
+    const dict = UI._getTagDictionary();
+    const ingKey = ing.id || String(idx);
+    const assigned = resolveIngredientTags(ing, dict);
+    const isOpen = openTagPickerIngId === ingKey;
+    const query = tagPickerSearchByIngId[ingKey] || '';
+
+    const assignedHtml = assigned.length > 0
+      ? assigned.map(tag => `
+          <span class="ing-assigned-tag" data-tag-id="${escAttr(tag.id)}">
+            ${renderTagIconSvg(tag, { size: 15, decorative: true })}
+            <span class="ing-assigned-tag-name">${esc(tag.name)}</span>
+            <button type="button" class="ing-assigned-tag-remove" data-i="${idx}" data-tag-remove="${escAttr(tag.id)}" aria-label="${escAttr(`Remove tag ${tag.name}`)}" title="${escAttr(`Remove ${tag.name}`)}">×</button>
+          </span>
+        `).join('')
+      : '<span class="ing-tags-empty-hint">None</span>';
+
+    const pickerHtml = isOpen
+      ? `
+        <div class="ing-tag-picker" data-i="${idx}" data-id="${escAttr(ingKey)}">
+          <div class="ing-tag-picker-top">
+            <input type="text" class="ing-tag-search-input" data-i="${idx}" value="${escAttr(query)}" placeholder="Search tags..." aria-label="Search tag dictionary" autocomplete="off" />
+            <button type="button" class="ing-tag-new-toggle${tagPickerCreateOpen ? ' active' : ''}" data-i="${idx}" aria-expanded="${tagPickerCreateOpen ? 'true' : 'false'}">+ New</button>
+          </div>
+          <div class="ing-tag-dict-list" data-i="${idx}">
+            ${UI._buildTagPickerDictRowsHtml(ing, idx, query)}
+          </div>
+          ${tagPickerCreateOpen ? UI._buildTagCreateFormHtml(idx) : ''}
+        </div>
+      `
+      : '';
+
+    return `
+      <div class="ing-tags-summary-line">
+        <label class="ing-tags-label">Tags</label>
+        <div class="ing-tags-assigned-list">${assignedHtml}</div>
+        <button type="button" class="ing-tags-edit-btn${isOpen ? ' active' : ''}" data-i="${idx}" data-tag-picker-toggle="${escAttr(ingKey)}" aria-expanded="${isOpen ? 'true' : 'false'}">${isOpen ? 'Done' : '+ Tag'}</button>
+      </div>
+      ${pickerHtml}
+    `;
+  },
+
+  _bindTagDictEvents(rowEl, idx) {
+    if (!rowEl || typeof rowEl.querySelectorAll !== 'function') return;
+    const ing = state.ingredients[idx];
+    if (!ing) return;
+    const ingKey = ing.id || String(idx);
+
+    rowEl.querySelectorAll('[data-tag-toggle]').forEach(btn => {
+      btn.addEventListener('click', function () {
+        const tagId = this.dataset.tagToggle;
+        const dict = UI._getTagDictionary();
+        const isAssigned = resolveIngredientTags(ing, dict).some(t => t.id === tagId);
+        if (isAssigned) {
+          removeTagFromIngredient(ing, tagId);
+        } else {
+          assignTagToIngredient(ing, tagId, dict);
+        }
+        Persistence.save();
+        UI.updateIngredientTagsUI(idx, { preserveSearchFocus: true });
+      });
+    });
+
+    rowEl.querySelectorAll('[data-tag-delete]').forEach(btn => {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        const tagId = this.dataset.tagDelete;
+        const dict = UI._getTagDictionary();
+        const tag = dict.find(t => t && t.id === tagId);
+        if (!tag || tag.isBuiltIn) return;
+        const useCount = countIngredientsWithTag(state.ingredients, tagId);
+        const msg = useCount > 0
+          ? `Delete custom tag "${tag.name}"? It will be removed from ${useCount} ingredient${useCount === 1 ? '' : 's'}.`
+          : `Delete custom tag "${tag.name}"?`;
+        if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(msg)) {
+          return;
+        }
+        const res = deleteCustomTag(dict, state.ingredients, tagId);
+      if (res.deleted) {
+        state.ingredientFilters = normalizeIngredientFilters(state.ingredientFilters, dict);
+        UI._closeTagInspector();
+        Persistence.save();
+        state.ingredients.forEach((_, i) => UI.updateIngredientTagsUI(i, { syncResults: false }));
+        UI.renderIngredientFilterControls();
+        UI.filterIngredients();
+        if (state.result) UI.renderResults({ scroll: false });
+      }
+      });
+    });
+
+    rowEl.querySelectorAll('[data-tag-quick-create]').forEach(btn => {
+      btn.addEventListener('click', function () {
+        const prefill = this.dataset.tagQuickCreate || tagPickerSearchByIngId[ingKey] || '';
+        tagPickerCreateOpen = true;
+        tagPickerCreateError = '';
+        tagPickerCreateDraft = { name: prefill.trim(), category: 'Custom', icon: 'custom', color: '#f5f5f5' };
+        UI.updateIngredientTagsUI(idx);
+        const card = document.querySelector?.(`.ingredient-card[data-i="${idx}"]`);
+        card?.querySelector?.('.ing-tag-create-name')?.focus?.();
+      });
+    });
+  },
+
+  bindIngredientTagsRowEvents(rowEl, idx) {
+    if (!rowEl || typeof rowEl.querySelectorAll !== 'function') return;
+    const ing = state.ingredients[idx];
+    if (!ing) return;
+    const ingKey = ing.id || String(idx);
+
+    const toggleBtn = rowEl.querySelector?.('[data-tag-picker-toggle]');
+    if (toggleBtn) {
+      toggleBtn.addEventListener('click', () => {
+        if (openTagPickerIngId === ingKey) {
+          openTagPickerIngId = null;
+          tagPickerCreateOpen = false;
+          tagPickerCreateError = '';
+        } else {
+          const prevKey = openTagPickerIngId;
+          openTagPickerIngId = ingKey;
+          tagPickerCreateOpen = false;
+          tagPickerCreateError = '';
+          if (prevKey && prevKey !== ingKey) {
+            const prevIdx = state.ingredients.findIndex((it, i2) => (it.id || String(i2)) === prevKey);
+            if (prevIdx !== -1) UI.updateIngredientTagsUI(prevIdx, { syncResults: false });
+          }
+        }
+        UI.updateIngredientTagsUI(idx, { syncResults: false });
+        if (openTagPickerIngId === ingKey) {
+          rowEl.querySelector?.('.ing-tag-search-input')?.focus?.();
+        }
+      });
+    }
+
+    rowEl.querySelectorAll('[data-tag-remove]').forEach(btn => {
+      btn.addEventListener('click', function () {
+        const tagId = this.dataset.tagRemove;
+        removeTagFromIngredient(ing, tagId);
+        UI._closeTagInspector();
+        Persistence.save();
+        UI.updateIngredientTagsUI(idx);
+      });
+    });
+
+    const searchInput = rowEl.querySelector?.('.ing-tag-search-input');
+    if (searchInput) {
+      searchInput.addEventListener('input', function () {
+        tagPickerSearchByIngId[ingKey] = this.value;
+        const listEl = rowEl.querySelector?.('.ing-tag-dict-list');
+        if (listEl) {
+          listEl.innerHTML = UI._buildTagPickerDictRowsHtml(ing, idx, this.value);
+          UI._bindTagDictEvents(listEl, idx);
+        }
+      });
+    }
+
+    const newToggleBtn = rowEl.querySelector?.('.ing-tag-new-toggle');
+    if (newToggleBtn) {
+      newToggleBtn.addEventListener('click', () => {
+        tagPickerCreateOpen = !tagPickerCreateOpen;
+        tagPickerCreateError = '';
+        if (tagPickerCreateOpen) {
+          const currentQuery = (tagPickerSearchByIngId[ingKey] || '').trim();
+          tagPickerCreateDraft = { name: currentQuery, category: 'Custom', icon: 'custom', color: '#f5f5f5' };
+        }
+        UI.updateIngredientTagsUI(idx, { syncResults: false });
+        if (tagPickerCreateOpen) {
+          rowEl.querySelector?.('.ing-tag-create-name')?.focus?.();
+        }
+      });
+    }
+
+    UI._bindTagDictEvents(rowEl, idx);
+
+    const createNameInput = rowEl.querySelector?.('.ing-tag-create-name');
+    if (createNameInput) {
+      createNameInput.addEventListener('input', function () {
+        tagPickerCreateDraft.name = this.value;
+        if (tagPickerCreateError) {
+          tagPickerCreateError = '';
+          const errEl = rowEl.querySelector?.('.ing-tag-create-error');
+          if (errEl) errEl.textContent = '';
+        }
+      });
+    }
+    const createCatInput = rowEl.querySelector?.('.ing-tag-create-category');
+    if (createCatInput) {
+      createCatInput.addEventListener('input', function () {
+        tagPickerCreateDraft.category = this.value;
+      });
+    }
+
+    rowEl.querySelectorAll('[data-tag-icon-choice]').forEach(btn => {
+      btn.addEventListener('click', function () {
+        tagPickerCreateDraft.icon = this.dataset.tagIconChoice || 'custom';
+        rowEl.querySelectorAll('[data-tag-icon-choice]').forEach(other => {
+          const active = other.dataset.tagIconChoice === tagPickerCreateDraft.icon;
+          other.classList?.toggle('selected', active);
+          other.setAttribute?.('aria-pressed', active ? 'true' : 'false');
+        });
+      });
+    });
+
+    rowEl.querySelectorAll('[data-tag-color-choice]').forEach(btn => {
+      btn.addEventListener('click', function () {
+        tagPickerCreateDraft.color = this.dataset.tagColorChoice || '#f5f5f5';
+        rowEl.querySelectorAll('[data-tag-color-choice]').forEach(other => {
+          const active = other.dataset.tagColorChoice === tagPickerCreateDraft.color;
+          other.classList?.toggle('selected', active);
+          other.setAttribute?.('aria-pressed', active ? 'true' : 'false');
+        });
+        rowEl.querySelectorAll('[data-tag-icon-choice] .food-tag-icon').forEach(svg => {
+          svg.querySelectorAll?.('path, ellipse, circle').forEach(shape => {
+            if (shape.getAttribute?.('data-secondary') === 'true') return;
+            shape.setAttribute?.('fill', tagPickerCreateDraft.color);
+          });
+        });
+      });
+    });
+
+    rowEl.querySelector?.('.ing-tag-create-cancel')?.addEventListener('click', () => {
+      tagPickerCreateOpen = false;
+      tagPickerCreateError = '';
+      UI.updateIngredientTagsUI(idx, { syncResults: false });
+    });
+
+    const submitCreate = () => {
+      const dict = UI._getTagDictionary();
+      const res = createCustomTag(dict, {
+        name: tagPickerCreateDraft.name,
+        category: tagPickerCreateDraft.category,
+        icon: tagPickerCreateDraft.icon,
+        color: tagPickerCreateDraft.color
+      });
+      if (res.error) {
+        tagPickerCreateError = res.error;
+        UI.updateIngredientTagsUI(idx, { syncResults: false });
+        return;
+      }
+      assignTagToIngredient(ing, res.tag.id, dict);
+      tagPickerCreateOpen = false;
+      tagPickerCreateError = '';
+      tagPickerCreateDraft = { name: '', category: 'Custom', icon: 'custom', color: '#f5f5f5' };
+      tagPickerSearchByIngId[ingKey] = '';
+      Persistence.save();
+      UI.updateIngredientTagsUI(idx);
+    };
+
+    rowEl.querySelector?.('.ing-tag-create-submit')?.addEventListener('click', submitCreate);
+    [createNameInput, createCatInput].forEach(inp => {
+      inp?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submitCreate();
+        }
+      });
+    });
+  },
+
+  updateIngredientTagsUI(idx, { preserveSearchFocus = false, syncResults = true } = {}) {
+    const container = document.getElementById('ingredient-list');
+    const ing = state.ingredients[idx];
+    if (!container || !ing) return;
+    const dict = UI._getTagDictionary();
+    const card = container.querySelector?.(`.ingredient-card[data-i="${idx}"]`);
+    if (card) {
+      const cluster = card.querySelector?.('.ing-name-title-cluster');
+      if (cluster) {
+        const oldStrip = cluster.querySelector?.('.ing-title-tags');
+        const assignedTags = resolveIngredientTags(ing, dict);
+        const stripHtml = renderTagIconStripHtml(assignedTags, {
+          maxVisible: MAX_VISIBLE_TITLE_TAGS,
+          size: 16,
+          context: 'title',
+          ingIndex: idx,
+          ingId: ing.id
+        });
+        if (oldStrip) oldStrip.remove?.();
+        if (stripHtml && typeof cluster.insertAdjacentHTML === 'function') {
+          cluster.insertAdjacentHTML('beforeend', stripHtml);
+          UI._bindTagInspectEvents(cluster);
+        }
+      }
+      const tagsRow = card.querySelector?.(`.ing-tags-row[data-i="${idx}"]`);
+      if (tagsRow) {
+        tagsRow.innerHTML = UI.buildIngredientTagsRowHtml(ing, idx);
+        UI.bindIngredientTagsRowEvents(tagsRow, idx);
+        if (preserveSearchFocus) {
+          const searchEl = tagsRow.querySelector?.('.ing-tag-search-input');
+          if (searchEl) {
+            searchEl.focus?.();
+            const len = searchEl.value?.length || 0;
+            searchEl.setSelectionRange?.(len, len);
+          }
+        }
+      }
+    }
+      if (syncResults && state.result) {
+        UI.renderResults({ scroll: false });
+      }
+      UI.renderIngredientFilterControls();
+      if (state.ingredientFilters?.selectedTagIds?.length > 0 || (state.ingredientFilters?.query || '').trim() !== '') {
+        UI.filterIngredients();
+      }
+    },
+
   renderIngredients() {
     UI.renderAppraisalKey();
     UI.renderIngredientSortControls();
+    UI.renderIngredientFilterControls();
     UI.initIngredientAddTriggers();
     const container = document.getElementById('ingredient-list');
     if (!container) return;
@@ -1467,12 +2289,26 @@ export const UI = {
         : pref === 'not_preferred'
           ? 'Avoided unless needed'
           : 'No preference bias';
+      const dict = UI._getTagDictionary();
+      const assignedTags = resolveIngredientTags(ing, dict);
+      const titleTagsHtml = renderTagIconStripHtml(assignedTags, {
+        maxVisible: MAX_VISIBLE_TITLE_TAGS,
+        size: 16,
+        context: 'title',
+        ingIndex: i,
+        ingId: ing.id
+      });
 
       return `
       <div class="ingredient-card" data-i="${i}" data-id="${escAttr(ing.id)}" data-preference="${pref}">
         <div class="ing-row ing-name-row">
           <div class="ing-name-wrap">
-            <input type="text" class="ing-name-input" aria-label="Ingredient name" value="${escAttr(ing.name)}" data-i="${i}" data-f="name" placeholder="Ingredient name" />
+            <div class="ing-name-title-cluster">
+              <span class="ing-name-sizer" data-value="${escAttr(ing.name || 'Ingredient name')}">
+                <input type="text" size="1" class="ing-name-input" aria-label="Ingredient name" value="${escAttr(ing.name)}" data-i="${i}" data-f="name" placeholder="Ingredient name" />
+              </span>
+              ${titleTagsHtml}
+            </div>
             <div class="ing-id-meta ing-id-badge"><span class="ing-id-label">ID:</span> <span class="ing-id-value">${esc(ing.id)}</span></div>
           </div>
           <button type="button" class="del-btn" data-del="${i}" aria-label="Delete ingredient" title="Delete">×</button>
@@ -1612,6 +2448,10 @@ export const UI = {
             </button>
           </div>
         </div>
+
+        <div class="ing-tags-row" data-i="${i}">
+          ${UI.buildIngredientTagsRowHtml(ing, i)}
+        </div>
       </div>
     `;
     }).join('');
@@ -1625,6 +2465,9 @@ export const UI = {
         if (field === 'name' || field === 'unit') {
           state.ingredients[idx][field] = this.value;
           if (field === 'name') {
+            if (this.parentElement?.classList?.contains?.('ing-name-sizer')) {
+              this.parentElement.dataset.value = this.value || this.placeholder || '';
+            }
             UI.filterIngredients();
           } else {
             if (field === 'unit') {
@@ -1689,6 +2532,13 @@ export const UI = {
       const idx = parseInt(wrap.dataset.i, 10);
       UI.bindAppraisalCardEvents(wrap, idx);
     });
+
+    container.querySelectorAll('.ing-tags-row').forEach(rowEl => {
+      const idx = parseInt(rowEl.dataset.i, 10);
+      UI.bindIngredientTagsRowEvents(rowEl, idx);
+    });
+
+    UI._bindTagInspectEvents(container);
 
     container.querySelectorAll('.segmented-btn[data-mode]').forEach(btn => {
       btn.addEventListener('click', function () {
@@ -1769,6 +2619,9 @@ export const UI = {
     if (searchInput && searchInput.value) {
       searchInput.value = '';
     }
+    if (state.ingredientFilters) {
+      state.ingredientFilters = { query: '', selectedTagIds: [] };
+    }
     const newIng = {
       id: generateIngredientId(state.ingredients),
       name: '',
@@ -1785,7 +2638,8 @@ export const UI = {
       maxServings: '',
       quantityMode: 'continuous',
       availability: 'normal',
-      preference: 'neutral'
+      preference: 'neutral',
+      tagIds: []
     };
     state.ingredients.push(newIng);
     ingredientRecencyTracker.capture(state.ingredients);
@@ -3084,6 +3938,17 @@ export const UI = {
                   : `${consumptionLabels.partialPrefix}: ${Math.round(synced.eatenPhysical)}/${Math.round(synced.plannedPhysical)}`)
                 : consumptionLabels.holdPrompt);
 
+            const dbIng = findIngredientById(item.id || item.foodDefinitionId, state.ingredients);
+            const rowTags = dbIng ? resolveIngredientTags(dbIng, UI._getTagDictionary()) : [];
+            const rowTagsHtml = rowTags.length > 0
+              ? renderTagIconStripHtml(rowTags, {
+                  maxVisible: MAX_VISIBLE_TITLE_TAGS,
+                  size: 14,
+                  context: 'result',
+                  ingId: dbIng.id
+                })
+              : '';
+
             return `
                 <div class="result-ingredient-row ${isActual ? 'is-actual' : ''} ${isCompleted ? 'is-eaten' : ''} ${isPartiallyEaten ? 'is-partial' : ''}"
                      role="button"
@@ -3110,7 +3975,7 @@ export const UI = {
                     </svg>
                   </div>
                   <div class="result-ingredient-left">
-                    <span class="result-ingredient-name">${esc(item.name)}</span>
+                    <span class="result-ingredient-name"><span class="result-ingredient-name-text">${esc(item.name)}</span>${rowTagsHtml}</span>
                     ${subDisplay}
                   </div>
                   <div class="result-ingredient-right">
@@ -3281,6 +4146,8 @@ export const UI = {
           }
         });
       });
+
+      UI._bindTagInspectEvents(cardsEl);
     }
 
     // ── Unassigned Custom Foods Result Card ──
