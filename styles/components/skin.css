@@ -1,0 +1,46 @@
+/* Texture, containers, type voice, utilities, collectible ingredient cards */
+body { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' fill='none' stroke='%23fff' stroke-opacity='.035'%3E%3Cpath d='M14 2 26 14 14 26 2 14Z'/%3E%3Ccircle cx='14' cy='14' r='1.5'/%3E%3C/svg%3E"); }
+.card { border-color: transparent; border-radius: 20px; }
+#tab-ingredients .card { background: transparent; border: 0; box-shadow: none; padding-inline: 0; }
+::placeholder, .ing-mode-hint, .ing-id-meta, .empty-desc { font-style: italic; font-weight: 400; }
+button.btn.btn-sm { position: relative; min-height: 34px; padding: 0 12px; border-radius: 999px; font-size: .75rem; }
+button.btn.btn-sm::after { content: ""; position: absolute; inset: -5px 0; }
+button.btn#import-btn, button.btn#export-btn { min-width: 36px; width: 36px; padding: 0; background: transparent; border-color: transparent; font-size: 0; }
+button:active:not(:disabled) { scale: .97; }
+
+.ingredient-card { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid #3a3a3a; border-bottom-width: 4px; border-radius: 20px 20px 12px 12px; background: #171717; transition: border-color .16s, transform .16s ease-out; }
+.ingredient-card:focus-within { border-color: #777; }
+.ingredient-card > * { margin: 0; padding: 0; border: 0; }
+/* Identity band */
+.ingredient-card > .ing-name-row { display: flex; align-items: center; gap: 4px; padding: 2px 2px 2px 6px; background: #262626; border-radius: 13px 13px 6px 6px; }
+.ingredient-card .ing-name-wrap { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+html .ingredient-card input.ing-name-input[type="text"] { flex: 1; min-width: 0; font-size: 1.3rem; font-weight: 600; padding: 0 4px; background: transparent; border-color: transparent; }
+.ingredient-card .ing-id-meta { margin: 0; font-size: .75rem; max-width: 38%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ingredient-card .del-btn { min-width: 36px; width: 36px; border: 0; background: transparent; font-size: 1.1rem; }
+/* Serving and limits as inline rows */
+.ingredient-card > .ing-grid { display: flex; justify-content: space-between; gap: 12px; padding: 0 6px; }
+.ingredient-card .ing-grid .ing-field:not(.hidden) { flex: 1; min-width: 0; display: flex; flex-direction: row; align-items: center; gap: 6px; }
+.ingredient-card .ing-field label { margin: 0; font-style: italic; }
+.ingredient-card .ing-field :is(input, select) { flex: 1; min-width: 0; width: 100%; background: transparent; border-width: 0 0 1px; border-radius: 0; }
+/* Stat panels */
+.ingredient-card > :is(.ing-macros-wrap, .ing-appraisal-wrap) { background: #0e0e0e; border-radius: 12px; padding: 6px; }
+.ing-macros-wrap span, .ing-macros-wrap label { display: block; text-align: center; margin: 0; font-size: .75rem; }
+.ingredient-card .ing-macros-wrap input[type="number"] { text-align: center; font-size: 1.3rem; font-weight: 600; background: transparent; border: 0; border-bottom: 1px solid #262626; border-radius: 0; padding: 0; }
+.ing-macros-wrap .ing-micro-inputs input[type="number"] { font-size: 16px; }
+.ing-macros-wrap > * { margin-block: 0; padding-block: 0; border: 0; }
+.ingredient-card .ing-appraisal-rows { display: flex; flex-direction: column; gap: 4px; }
+.ingredient-card .ing-appraisal-group { margin: 0; padding: 0; border: 0; }
+.ing-appraisal-group + .ing-appraisal-group { border-top: 1px solid #2c2c2c !important; }
+.ing-appraisal-group-meta { justify-content: flex-start; gap: 8px; min-height: 24px; }
+.ing-appraisal-group-lbl { font-style: italic; font-weight: 500; }
+.ingredient-card .ing-appraisal-pills { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-columns: none; gap: 2px; }
+.ingredient-card button.appraisal-pill { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; width: 100%; padding: 2px 0; border-width: 0 0 2px; border-radius: 0; background: transparent; }
+.appraisal-pill .appraisal-abbr { font-size: .75rem; font-style: italic; font-weight: 400; }
+.appraisal-pill .appraisal-val { font-size: .9rem; font-weight: 600; }
+/* Settings: label left, control right */
+.ingredient-card > .ing-mode-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.2fr); align-items: center; gap: 8px; padding: 0 6px; }
+.ingredient-card .ing-mode-header { display: flex; flex-direction: column; align-items: flex-start; margin: 0; line-height: 1.25; }
+.ingredient-card .ing-mode-hint { font-size: .75rem; text-align: left; }
+.ingredient-card .segmented-control { margin: 0; min-width: 0; }
+#tab-ingredients .card { margin-block: 0; padding-block: 0; border: 0; }
+.ingredient-card .ing-name-row .ing-name-wrap { flex-direction: row; align-items: center; }
