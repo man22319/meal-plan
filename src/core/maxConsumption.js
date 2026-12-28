@@ -14,7 +14,8 @@
 import {
   state,
   findIngredientById,
-  DEFAULT_MAX_TOTAL_ERROR
+  DEFAULT_MAX_TOTAL_ERROR,
+  canonicalJsonStringify
 } from './state.js';
 import {
   buildDietMilpModel,
@@ -23,8 +24,10 @@ import {
   computeMinHardServings,
   getActualRecord,
   getEatenItemRecord,
+  solveModel,
   CERTIFICATION_STATUS
 } from './solver.js';
+import { toSinglePlan } from './singlePlan.js';
 import { resolveMealItemLock } from './consumptionLock.js';
 import {
   resolveIngredientMeasurement,
@@ -57,6 +60,720 @@ const TRADEOFF_TIE_EPS = 1e-4;
 
 export const MSC_THRESHOLD_SCALE_NOTE =
   'Aggregate error sums unfavorable percentage deviations (w_i = 1, s_i = configured target/boundary) across all configured, evaluable dimensions among calories, protein, carbs, fat, fiber, sodium, and potassium. Directional bounds (min/max/range) contribute 0% when satisfied. For diets with only primary macros configured, the scale is identical to the prior 4-macro metric; when fiber, sodium, or potassium targets are configured and violated, existing maxTotalError thresholds become stricter.';
+
+export const PREDICTION_STATUS = Object.freeze({
+  OPTIMAL: 'OPTIMAL',
+  FEASIBLE: 'FEASIBLE',
+  INFEASIBLE: 'INFEASIBLE',
+  TIMEOUT: 'TIMEOUT',
+  NUMERICAL_FAILURE: 'NUMERICAL_FAILURE',
+  INVALID_INPUT: 'INVALID_INPUT'
+});
+
+export const PREDICTION_STATUS_LABELS = Object.freeze({
+  [PREDICTION_STATUS.OPTIMAL]: 'Optimal',
+  [PREDICTION_STATUS.FEASIBLE]: 'Feasible (optimality not proven)',
+  [PREDICTION_STATUS.INFEASIBLE]: 'Infeasible',
+  [PREDICTION_STATUS.TIMEOUT]: 'Timeout',
+  [PREDICTION_STATUS.NUMERICAL_FAILURE]: 'Numerical failure',
+  [PREDICTION_STATUS.INVALID_INPUT]: 'Invalid input'
+});
+
+export const BOUNDARY_CERTIFICATION = Object.freeze({
+  EXACT_UPPER_BOUND: 'EXACT_UPPER_BOUND',
+  EXACT_DISCRETE_SCAN: 'EXACT_DISCRETE_SCAN',
+  GRID_REFINED: 'GRID_REFINED',
+  SEARCH_INCOMPLETE: 'SEARCH_INCOMPLETE',
+  INFEASIBLE: 'INFEASIBLE'
+});
+
+export const BOUNDARY_CERTIFICATION_LABELS = Object.freeze({
+  [BOUNDARY_CERTIFICATION.EXACT_UPPER_BOUND]: 'Exact (upper bound verified)',
+  [BOUNDARY_CERTIFICATION.EXACT_DISCRETE_SCAN]: 'Exact (complete discrete scan)',
+  [BOUNDARY_CERTIFICATION.GRID_REFINED]: 'Approximate (grid-refined)',
+  [BOUNDARY_CERTIFICATION.SEARCH_INCOMPLETE]: 'Incomplete search',
+  [BOUNDARY_CERTIFICATION.INFEASIBLE]: 'Infeasible'
+});
+
+const DEFAULT_CONTINUOUS_GRID_POINTS = 16;
+
+const MSC_CACHE_MAX_ENTRIES = 120;
+const mscSolveCache = new Map();
+let mscCacheHits = 0;
+let mscCacheMisses = 0;
+
+function deepCloneJsonSafe(val) {
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map(deepCloneJsonSafe);
+  const out = {};
+  for (const k of Object.keys(val)) {
+    const v = val[k];
+    if (typeof v !== 'function' && typeof v !== 'undefined') {
+      out[k] = deepCloneJsonSafe(v);
+    }
+  }
+  return out;
+}
+
+/**
+ * Produces an isolated deep clone of all solver-relevant state fields so
+ * MSC evaluations never mutate live consumption, history, or saved results.
+ */
+export function cloneStateForSolver(sourceState = state) {
+  const s = sourceState || state;
+  const cloned = {
+    targets: deepCloneJsonSafe(s.targets || {}),
+    targetModes: deepCloneJsonSafe(s.targetModes || {}),
+    meals: deepCloneJsonSafe(Array.isArray(s.meals) ? s.meals : []),
+    ingredients: deepCloneJsonSafe(Array.isArray(s.ingredients) ? s.ingredients : []),
+    mealConstraints: deepCloneJsonSafe(s.mealConstraints || {}),
+    weights: deepCloneJsonSafe(s.weights || {}),
+    penalties: deepCloneJsonSafe(s.penalties || {}),
+    actuals: deepCloneJsonSafe(s.actuals || {}),
+    eatenItems: deepCloneJsonSafe(s.eatenItems || {}),
+    customFoods: deepCloneJsonSafe(Array.isArray(s.customFoods) ? s.customFoods : []),
+    maxTotalError: s.maxTotalError ?? DEFAULT_MAX_TOTAL_ERROR
+  };
+  if (s.micronutrientOptimization !== undefined) {
+    cloned.micronutrientOptimization = deepCloneJsonSafe(s.micronutrientOptimization);
+  }
+  if (s.nutrientBands !== undefined) {
+    cloned.nutrientBands = deepCloneJsonSafe(s.nutrientBands);
+  }
+  if (s.microObjectives !== undefined) {
+    cloned.microObjectives = deepCloneJsonSafe(s.microObjectives);
+  }
+  if (s.solverTimeoutMs !== undefined) {
+    cloned.solverTimeoutMs = s.solverTimeoutMs;
+  }
+  if (s.tolerance !== undefined) {
+    cloned.tolerance = s.tolerance;
+  }
+  return cloned;
+}
+
+/**
+ * Builds a complete, collision-free canonical signature covering every input
+ * that can affect the production solver's optimization result.
+ */
+export function computeMscStateSignature(customState = state, extra = {}) {
+  const s = customState || state;
+  const payload = {
+    targets: s.targets || {},
+    targetModes: s.targetModes || {},
+    meals: (Array.isArray(s.meals) ? s.meals : []).map(m => ({
+      id: m?.id ?? null,
+      name: m?.name ?? null,
+      pct: m?.pct ?? null
+    })),
+    ingredients: (Array.isArray(s.ingredients) ? s.ingredients : []).map(i => ({
+      id: i?.id ?? null,
+      foodDefinitionId: i?.foodDefinitionId ?? null,
+      legacyId: i?.legacyId ?? null,
+      name: i?.name ?? null,
+      servingSize: i?.servingSize ?? null,
+      unit: i?.unit ?? null,
+      calories: i?.calories ?? null,
+      protein: i?.protein ?? null,
+      carbs: i?.carbs ?? null,
+      fiber: i?.fiber ?? null,
+      fat: i?.fat ?? null,
+      sodium: i?.sodium ?? null,
+      potassium: i?.potassium ?? null,
+      minServings: i?.minServings ?? null,
+      maxServings: i?.maxServings ?? null,
+      preferredServings: i?.preferredServings ?? null,
+      quantityMode: i?.quantityMode ?? null,
+      allowFractionalServings: i?.allowFractionalServings ?? null,
+      availability: i?.availability ?? null,
+      preference: i?.preference ?? null,
+      density: i?.density ?? null,
+      confidence: i?.confidence ?? null,
+      ranges: i?.ranges ?? null
+    })).sort((a, b) => String(a.id || a.name || '').localeCompare(String(b.id || b.name || ''))),
+    mealConstraints: s.mealConstraints || {},
+    weights: s.weights || {},
+    penalties: s.penalties || {},
+    actuals: s.actuals || {},
+    eatenItems: s.eatenItems || {},
+    customFoods: (Array.isArray(s.customFoods) ? s.customFoods : []).map(cf => ({
+      id: cf?.id ?? null,
+      name: cf?.name ?? null,
+      amount: cf?.amount ?? null,
+      amountLogged: cf?.amountLogged ?? null,
+      amountEaten: typeof cf?.amountEaten === 'number' ? cf.amountEaten : 0,
+      eatenQuantity: cf?.eatenQuantity ?? null,
+      isCompleted: Boolean(cf?.isCompleted),
+      unit: cf?.unit ?? null,
+      calories: cf?.calories ?? null,
+      protein: cf?.protein ?? null,
+      carbs: cf?.carbs ?? null,
+      fiber: cf?.fiber ?? null,
+      fat: cf?.fat ?? null,
+      sodium: cf?.sodium ?? null,
+      potassium: cf?.potassium ?? null,
+      confidence: cf?.confidence ?? null,
+      ranges: cf?.ranges ?? null,
+      meal: cf?.meal ?? null,
+      foodDefId: cf?.foodDefId || cf?.foodDefinitionId || null
+    })),
+    micronutrientOptimization: s.micronutrientOptimization ?? null,
+    nutrientBands: s.nutrientBands ?? null,
+    microObjectives: s.microObjectives ?? null,
+    solverTimeoutMs: s.solverTimeoutMs ?? null,
+    tolerance: s.tolerance ?? null,
+    extra
+  };
+  return canonicalJsonStringify(payload);
+}
+
+function getCachedSolve(key) {
+  if (!mscSolveCache.has(key)) {
+    mscCacheMisses++;
+    return null;
+  }
+  const value = mscSolveCache.get(key);
+  // Refresh LRU ordering
+  mscSolveCache.delete(key);
+  mscSolveCache.set(key, value);
+  mscCacheHits++;
+  return value;
+}
+
+function setCachedSolve(key, value) {
+  if (mscSolveCache.has(key)) {
+    mscSolveCache.delete(key);
+  } else if (mscSolveCache.size >= MSC_CACHE_MAX_ENTRIES) {
+    const oldestKey = mscSolveCache.keys().next().value;
+    if (oldestKey !== undefined) mscSolveCache.delete(oldestKey);
+  }
+  mscSolveCache.set(key, value);
+}
+
+export function clearMscPredictionCache() {
+  mscSolveCache.clear();
+  mscCacheHits = 0;
+  mscCacheMisses = 0;
+}
+
+export function getMscPredictionCacheStats() {
+  return {
+    size: mscSolveCache.size,
+    hits: mscCacheHits,
+    misses: mscCacheMisses,
+    maxEntries: MSC_CACHE_MAX_ENTRIES
+  };
+}
+
+/**
+ * Maps raw production solver outcome metadata into an explicit, honest
+ * prediction status without silently collapsing failures into "Unknown".
+ */
+export function classifyPredictionStatus(outcome) {
+  if (!outcome || typeof outcome !== 'object') {
+    return {
+      status: PREDICTION_STATUS.NUMERICAL_FAILURE,
+      label: PREDICTION_STATUS_LABELS[PREDICTION_STATUS.NUMERICAL_FAILURE],
+      reason: 'Solver returned no outcome object.'
+    };
+  }
+
+  const solverStatus = String(outcome.solverStatus || outcome.status || '').toUpperCase();
+  const termReason = String(outcome.terminationReason || '').toUpperCase();
+  const errText = Array.isArray(outcome.errors) && outcome.errors.length > 0
+    ? outcome.errors[0]
+    : (typeof outcome.error === 'string' ? outcome.error : '');
+
+  if (outcome.feasible && outcome.result) {
+    if (outcome.isOptimal === true || outcome.isProvenOptimal === true) {
+      return {
+        status: PREDICTION_STATUS.OPTIMAL,
+        label: PREDICTION_STATUS_LABELS[PREDICTION_STATUS.OPTIMAL],
+        reason: outcome.isProvenOptimal
+          ? 'Solver proved optimality for this solution.'
+          : 'Solver reached optimality within configured MIP gap tolerance.'
+      };
+    }
+    const reason = solverStatus === 'FEASIBLE_TIMEOUT' || termReason === 'TIMEOUT'
+      ? 'Solver exceeded allowed time after finding a valid solution; optimality was not established.'
+      : (solverStatus === 'NUMERICAL_INCONSISTENCY' || solverStatus === 'NUMERICAL_INCOMPLETE'
+        ? `Valid solution found, but numerical precision prevented proving optimality (${solverStatus}).`
+        : 'Valid feasible solution found, but optimality was not established.');
+    return {
+      status: PREDICTION_STATUS.FEASIBLE,
+      label: PREDICTION_STATUS_LABELS[PREDICTION_STATUS.FEASIBLE],
+      reason
+    };
+  }
+
+  if (solverStatus === 'TIMEOUT_NO_INCUMBENT' || termReason === 'TIMEOUT_NO_INCUMBENT' || solverStatus === 'TIMEOUT' || termReason === 'TIMEOUT') {
+    return {
+      status: PREDICTION_STATUS.TIMEOUT,
+      label: PREDICTION_STATUS_LABELS[PREDICTION_STATUS.TIMEOUT],
+      reason: errText || 'Optimization exceeded its allowed time before finding a valid solution.'
+    };
+  }
+
+  if (
+    solverStatus === 'NUMERICAL_FAILURE' ||
+    solverStatus === 'NUMERICAL_INCOMPLETE' ||
+    solverStatus === 'NUMERICAL_INCONSISTENCY' ||
+    solverStatus === 'CYCLE_DETECTED' ||
+    solverStatus === 'UNBOUNDED' ||
+    solverStatus === 'INVARIANT_VIOLATION' ||
+    solverStatus === 'SOLVER_ERROR' ||
+    solverStatus === 'SOLVER_FAILURE' ||
+    solverStatus === 'VERIFICATION_FAILED' ||
+    termReason === 'CYCLE_DETECTED' ||
+    termReason === 'UNBOUNDED'
+  ) {
+    return {
+      status: PREDICTION_STATUS.NUMERICAL_FAILURE,
+      label: PREDICTION_STATUS_LABELS[PREDICTION_STATUS.NUMERICAL_FAILURE],
+      reason: errText || `Solver could not reliably establish a result (${solverStatus || termReason}).`
+    };
+  }
+
+  if (outcome.isProvenInfeasible === true || solverStatus === 'INFEASIBLE' || termReason === 'INFEASIBLE') {
+    return {
+      status: PREDICTION_STATUS.INFEASIBLE,
+      label: PREDICTION_STATUS_LABELS[PREDICTION_STATUS.INFEASIBLE],
+      reason: errText || 'No valid solution exists under the current constraints.'
+    };
+  }
+
+  return {
+    status: PREDICTION_STATUS.NUMERICAL_FAILURE,
+    label: PREDICTION_STATUS_LABELS[PREDICTION_STATUS.NUMERICAL_FAILURE],
+    reason: errText || `Solver failed without a feasible result (${solverStatus || 'UNKNOWN'}).`
+  };
+}
+
+/**
+ * Executes the actual production solver on an isolated state clone while
+ * saving/restoring solver.lastSolvedModel to prevent any singleton leakage.
+ */
+function runIsolatedProductionSolve(clonedState, {
+  solveFn = solveModel,
+  solveOptions = {},
+  cacheKey = null,
+  useCache = true
+} = {}) {
+  const canUseCache = useCache && solveFn === solveModel && typeof cacheKey === 'string' && cacheKey.length > 0;
+  if (canUseCache) {
+    const cached = getCachedSolve(cacheKey);
+    if (cached) {
+      return { ...cached, fromCache: true };
+    }
+  }
+
+  const solverRef = typeof globalThis !== 'undefined' && globalThis.solver
+    ? globalThis.solver
+    : (typeof window !== 'undefined' && window.solver ? window.solver : null);
+  const hadLastSolved = Boolean(solverRef && Object.prototype.hasOwnProperty.call(solverRef, 'lastSolvedModel'));
+  const prevLastSolved = solverRef ? solverRef.lastSolvedModel : undefined;
+
+  let outcome;
+  try {
+    outcome = solveFn(clonedState, { validate: false, captureTelemetry: false, ...solveOptions });
+  } catch (e) {
+    outcome = {
+      feasible: false,
+      hasFeasibleIncumbent: false,
+      isProvenInfeasible: false,
+      isOptimal: false,
+      isProvenOptimal: false,
+      certification: CERTIFICATION_STATUS.NO_FEASIBLE_SOLUTION,
+      solverStatus: 'SOLVER_ERROR',
+      result: null,
+      errors: [e?.message || 'Unexpected solver exception.']
+    };
+  } finally {
+    if (solverRef) {
+      if (hadLastSolved) {
+        solverRef.lastSolvedModel = prevLastSolved;
+      } else {
+        delete solverRef.lastSolvedModel;
+      }
+    }
+  }
+
+  const classified = classifyPredictionStatus(outcome);
+  const hasResult = Boolean(outcome?.feasible && outcome?.result);
+  const errorDetails = hasResult ? calculateTotalErrorDetails(outcome.result.combinedDeviations) : null;
+  const entry = {
+    feasible: hasResult,
+    optimizationStatus: classified.status,
+    optimizationStatusLabel: classified.label,
+    statusReason: classified.reason,
+    solverStatus: outcome?.solverStatus ?? null,
+    certification: outcome?.certification ?? null,
+    terminationReason: outcome?.terminationReason ?? null,
+    isOptimal: Boolean(outcome?.isOptimal),
+    isProvenOptimal: Boolean(outcome?.isProvenOptimal),
+    isProvenInfeasible: Boolean(outcome?.isProvenInfeasible),
+    totalError: errorDetails ? errorDetails.totalError : Infinity,
+    errorDetails,
+    totals: hasResult ? outcome.result.combinedTotals : null,
+    deviations: hasResult ? outcome.result.combinedDeviations : null,
+    result: hasResult ? outcome.result : null,
+    errors: Array.isArray(outcome?.errors) ? outcome.errors : [],
+    timeoutMs: outcome?.timeoutMs ?? null,
+    fromCache: false
+  };
+
+  if (canUseCache) {
+    setCachedSolve(cacheKey, entry);
+  }
+
+  return entry;
+}
+
+/**
+ * Resolves the canonical single-plan meal ID and injects a proposed locked
+ * consumption quantity into an isolated state clone (never mutating input).
+ */
+function buildProposedConsumptionState(sourceState, ingredient, physicalQuantity, meta) {
+  const cloned = cloneStateForSolver(sourceState);
+  const plan = toSinglePlan({
+    meals: cloned.meals,
+    ingredients: cloned.ingredients,
+    actuals: cloned.actuals,
+    eatenItems: cloned.eatenItems,
+    customFoods: cloned.customFoods
+  });
+  const targetMealId = plan.meals?.[0]?.id || 'plan';
+  const lockKey = `${targetMealId}_${ingredient.id}`;
+
+  // Use canonical actuals lock so buildDietMilpModel treats it identically to
+  // a committed/recorded portion during the real Solve operation.
+  cloned.actuals = {
+    ...plan.actuals,
+    [lockKey]: {
+      actualQuantity: physicalQuantity,
+      unit: meta.servingUnit,
+      isActual: true
+    }
+  };
+  cloned.eatenItems = { ...plan.eatenItems };
+  return { cloned, lockKey, targetMealId };
+}
+
+/**
+ * Evaluates the post-optimization nutritional consequence of consuming a
+ * proposed ingredient quantity by running the ACTUAL production solver
+ * (`solveModel`) on both:
+ *   State A: current consumption state after optimization (baseline)
+ *   State B: proposed consumption state after optimization (projected)
+ *
+ * Guarantees production-state isolation (cloned state + restored solver
+ * singleton metadata) and explicit optimization status reporting.
+ *
+ * @param {string} foodId - Ingredient ID
+ * @param {number|string} quantity - Proposed consumption quantity (in ingredient unit or options.unit; 0 allowed)
+ * @param {object} [options] - { threshold?, unit?, maxQuantity?, respectBounds?, timeout?, tolerance?, twoStage?, nutrientBands?, microObjectives?, useCache?, solve?, forceLockZero? }
+ * @param {object} [customState] - Source application state (defaults to global state)
+ * @returns {object} Post-optimization comparison between State A and State B
+ */
+export function evaluateProposedConsumption(foodId, quantity, options = {}, customState = state) {
+  const s = customState || state;
+
+  // Validate threshold & state prerequisites using existing validators, while allowing quantity === 0
+  const rawThreshold = options?.threshold;
+  const effectiveThreshold = (rawThreshold !== null && rawThreshold !== undefined && rawThreshold !== '')
+    ? rawThreshold
+    : (s?.maxTotalError ?? DEFAULT_MAX_TOTAL_ERROR);
+  const threshVal = validateThreshold(effectiveThreshold);
+  if (!threshVal.valid) {
+    return {
+      success: false,
+      optimizationStatus: PREDICTION_STATUS.INVALID_INPUT,
+      optimizationStatusLabel: PREDICTION_STATUS_LABELS[PREDICTION_STATUS.INVALID_INPUT],
+      status: 'INVALID_INPUT',
+      statusReason: threshVal.error,
+      error: threshVal.error
+    };
+  }
+
+  if (quantity === null || quantity === undefined || quantity === '' || typeof quantity === 'boolean') {
+    const err = 'Enter a valid proposed quantity (0 or greater).';
+    return {
+      success: false,
+      optimizationStatus: PREDICTION_STATUS.INVALID_INPUT,
+      optimizationStatusLabel: PREDICTION_STATUS_LABELS[PREDICTION_STATUS.INVALID_INPUT],
+      status: 'INVALID_INPUT',
+      statusReason: err,
+      error: err
+    };
+  }
+  const numQty = typeof quantity === 'string' ? (quantity.trim() === '' ? NaN : Number(quantity.trim())) : Number(quantity);
+  if (!Number.isFinite(numQty) || numQty < 0) {
+    const err = 'Enter a valid proposed quantity (0 or greater).';
+    return {
+      success: false,
+      optimizationStatus: PREDICTION_STATUS.INVALID_INPUT,
+      optimizationStatusLabel: PREDICTION_STATUS_LABELS[PREDICTION_STATUS.INVALID_INPUT],
+      status: 'INVALID_INPUT',
+      statusReason: err,
+      error: err
+    };
+  }
+
+  // Reuse validateMaxConsumptionInputs for ID, unit, macro, and state validation
+  // (pass checkQuantity: null when numQty === 0 so 0 is accepted here without breaking MC-12).
+  const validation = validateMaxConsumptionInputs(
+    foodId,
+    {
+      ...options,
+      threshold: threshVal.value,
+      checkQuantity: numQty === 0 ? null : numQty
+    },
+    s
+  );
+  if (!validation.valid) {
+    return {
+      success: false,
+      optimizationStatus: PREDICTION_STATUS.INVALID_INPUT,
+      optimizationStatusLabel: PREDICTION_STATUS_LABELS[PREDICTION_STATUS.INVALID_INPUT],
+      status: 'INVALID_INPUT',
+      statusReason: validation.error,
+      error: validation.error
+    };
+  }
+
+  const {
+    ingredient,
+    meta,
+    threshold,
+    maxQuantityConstraint,
+    respectBounds
+  } = validation;
+
+  const resolvedQty = numQty === 0 ? 0 : validation.requestedQuantity;
+  const requestedServings = meta.mode === 'discrete'
+    ? resolvedQty
+    : (resolvedQty / meta.servingSize);
+  const physicalQuantity = meta.mode === 'discrete'
+    ? resolvedQty * meta.servingSize
+    : resolvedQty;
+
+  const bounds = computeIngredientServingBounds(ingredient, s, meta, {
+    maxQuantityConstraint,
+    respectBounds
+  });
+
+  const boundViolations = [];
+  if (resolvedQty > 0) {
+    if (bounds.availCap <= 0) {
+      boundViolations.push(bounds.availCapLabel || 'Ingredient availability is set to "Out" (0 available).');
+    } else if (Number.isFinite(bounds.availCap) && requestedServings > bounds.availCap + 1e-7) {
+      boundViolations.push(bounds.availCapLabel);
+    }
+    if (Number.isFinite(bounds.servingBoundCap) && requestedServings > bounds.servingBoundCap + 1e-7) {
+      boundViolations.push(bounds.servingBoundLabel);
+    }
+    if (Number.isFinite(bounds.userMaxServings) && requestedServings > bounds.userMaxServings + 1e-7) {
+      boundViolations.push(bounds.userCapLabel);
+    }
+    if (bounds.minServings > 0 && requestedServings < bounds.minServings - 1e-7) {
+      boundViolations.push(`Below ingredient minServings (${bounds.minServings} servings)`);
+    }
+  }
+  const withinBounds = boundViolations.length === 0;
+
+  const solveFn = typeof options?.solve === 'function' ? options.solve : solveModel;
+  const useCache = options?.useCache !== false;
+  const solveOptions = {};
+  if (typeof options?.timeout === 'number' && Number.isFinite(options.timeout) && options.timeout > 0) {
+    solveOptions.timeout = options.timeout;
+  }
+  if (typeof options?.tolerance === 'number' && Number.isFinite(options.tolerance) && options.tolerance >= 0) {
+    solveOptions.tolerance = options.tolerance;
+  }
+  if (options?.twoStage !== undefined) {
+    solveOptions.twoStage = options.twoStage;
+  }
+  if (options?.nutrientBands !== undefined) {
+    solveOptions.nutrientBands = options.nutrientBands;
+  } else if (options?.microObjectives !== undefined) {
+    solveOptions.microObjectives = options.microObjectives;
+  }
+
+  // State A: Current consumption state after production optimization
+  const baselineStateClone = cloneStateForSolver(s);
+  const baselineCacheKey = computeMscStateSignature(baselineStateClone, {
+    kind: 'baseline',
+    solveOptions
+  });
+  const baselineRun = runIsolatedProductionSolve(baselineStateClone, {
+    solveFn,
+    solveOptions,
+    cacheKey: baselineCacheKey,
+    useCache
+  });
+
+  // State B: Proposed consumption state after production optimization
+  // When resolvedQty === 0 and not explicitly locking 0, treat as zero-quantity change (State B === State A)
+  const isZeroChange = resolvedQty === 0 && !options?.forceLockZero;
+  let proposedRun;
+  if (isZeroChange) {
+    proposedRun = { ...baselineRun, fromCache: baselineRun.fromCache };
+  } else {
+    const { cloned: proposedStateClone } = buildProposedConsumptionState(s, ingredient, physicalQuantity, meta);
+    const proposedCacheKey = computeMscStateSignature(proposedStateClone, {
+      kind: 'proposed',
+      ingredientId: ingredient.id,
+      physicalQuantity,
+      solveOptions
+    });
+    proposedRun = runIsolatedProductionSolve(proposedStateClone, {
+      solveFn,
+      solveOptions,
+      cacheKey: proposedCacheKey,
+      useCache
+    });
+  }
+
+  const verifiedLimit = threshold === 0 ? 1e-6 : threshold + ERROR_TOLERANCE_EPS;
+  const dietFeasible = Boolean(proposedRun.feasible);
+  const totalError = dietFeasible ? proposedRun.totalError : Infinity;
+  const baselineError = baselineRun.feasible && Number.isFinite(baselineRun.totalError)
+    ? baselineRun.totalError
+    : null;
+  const projectedError = dietFeasible && Number.isFinite(totalError)
+    ? totalError
+    : null;
+  const errorDelta = (baselineError !== null && projectedError !== null)
+    ? projectedError - baselineError
+    : null;
+
+  let impact = 'unavailable';
+  if (errorDelta !== null) {
+    if (errorDelta < -CONTRIBUTOR_MIN_PCT) impact = 'improves';
+    else if (errorDelta > CONTRIBUTOR_MIN_PCT) impact = 'worsens';
+    else impact = 'unchanged';
+  }
+
+  const withinThreshold = dietFeasible && Number.isFinite(totalError) && totalError <= verifiedLimit;
+  const compatible = dietFeasible && withinThreshold && withinBounds;
+
+  const qtyText = meta.mode === 'discrete'
+    ? `${formatQuantity(resolvedQty)} ${Math.abs(resolvedQty - 1) < 1e-6 ? 'serving' : 'servings'}`
+    : `${formatQuantity(resolvedQty)} ${meta.unit}`;
+
+  let status;
+  let message;
+  if (!dietFeasible) {
+    status = proposedRun.optimizationStatus;
+    if (proposedRun.optimizationStatus === PREDICTION_STATUS.TIMEOUT) {
+      message = `Optimization timed out while evaluating ${qtyText}: ${proposedRun.statusReason}`;
+    } else if (proposedRun.optimizationStatus === PREDICTION_STATUS.NUMERICAL_FAILURE) {
+      message = `Numerical failure while evaluating ${qtyText}: ${proposedRun.statusReason}`;
+    } else {
+      message = `No valid optimized meal plan exists for ${qtyText} under current constraints.`;
+    }
+  } else if (compatible) {
+    status = 'SAFE';
+    const optSuffix = proposedRun.optimizationStatus === PREDICTION_STATUS.FEASIBLE
+      ? ' (feasible solution; optimality not proven)'
+      : '';
+    message = `After optimization, ${qtyText} is within the ${threshold.toFixed(2)}% error limit (projected error: ${totalError.toFixed(2)}%)${optSuffix}.`;
+  } else if (!withinBounds && withinThreshold) {
+    status = 'EXCEEDS_BOUNDS';
+    message = `${qtyText} violates consumption limits: ${boundViolations[0]}`;
+  } else if (!Number.isFinite(totalError)) {
+    status = 'EXCEEDS_THRESHOLD';
+    message = `After optimization, ${qtyText} violates a zero-target nutritional boundary.`;
+  } else {
+    status = 'EXCEEDS_THRESHOLD';
+    const optSuffix = proposedRun.optimizationStatus === PREDICTION_STATUS.FEASIBLE
+      ? ' (feasible solution; optimality not proven)'
+      : '';
+    message = `After optimization, ${qtyText} produces ${totalError.toFixed(2)}% error, exceeding the ${threshold.toFixed(2)}% limit${optSuffix}.`;
+  }
+
+  const perNutrientBreakdown = proposedRun.feasible
+    ? buildSevenDimensionBreakdown(
+      baselineRun.feasible ? baselineRun.totals : null,
+      baselineRun.feasible ? baselineRun.deviations : null,
+      proposedRun.totals,
+      proposedRun.deviations
+    )
+    : [];
+
+  return {
+    success: true,
+    ingredientId: ingredient.id,
+    ingredientName: ingredient.name,
+    quantity: resolvedQty,
+    unit: meta.unit,
+    physicalQuantity,
+    physicalUnit: meta.servingUnit,
+    servings: requestedServings,
+    compatible,
+    feasible: dietFeasible,
+    withinThreshold,
+    withinBounds,
+    boundViolations,
+    totalError,
+    baselineError,
+    projectedError,
+    errorDelta,
+    impact,
+    optimizationStatus: proposedRun.optimizationStatus,
+    optimizationStatusLabel: proposedRun.optimizationStatusLabel,
+    statusReason: proposedRun.statusReason,
+    solverStatus: proposedRun.solverStatus,
+    certification: proposedRun.certification,
+    terminationReason: proposedRun.terminationReason,
+    isOptimal: proposedRun.isOptimal,
+    isProvenOptimal: proposedRun.isProvenOptimal,
+    baseline: {
+      feasible: baselineRun.feasible,
+      optimizationStatus: baselineRun.optimizationStatus,
+      optimizationStatusLabel: baselineRun.optimizationStatusLabel,
+      statusReason: baselineRun.statusReason,
+      solverStatus: baselineRun.solverStatus,
+      certification: baselineRun.certification,
+      isOptimal: baselineRun.isOptimal,
+      totalError: baselineRun.totalError,
+      errorDetails: baselineRun.errorDetails,
+      totals: baselineRun.totals,
+      deviations: baselineRun.deviations,
+      result: baselineRun.result,
+      fromCache: baselineRun.fromCache
+    },
+    proposed: {
+      feasible: proposedRun.feasible,
+      optimizationStatus: proposedRun.optimizationStatus,
+      optimizationStatusLabel: proposedRun.optimizationStatusLabel,
+      statusReason: proposedRun.statusReason,
+      solverStatus: proposedRun.solverStatus,
+      certification: proposedRun.certification,
+      isOptimal: proposedRun.isOptimal,
+      totalError: proposedRun.totalError,
+      errorDetails: proposedRun.errorDetails,
+      totals: proposedRun.totals,
+      deviations: proposedRun.deviations,
+      result: proposedRun.result,
+      fromCache: proposedRun.fromCache
+    },
+    deviations: proposedRun.deviations,
+    totals: proposedRun.totals,
+    errorDetails: proposedRun.errorDetails,
+    perNutrientBreakdown,
+    contributors: proposedRun.deviations ? getNutrientContributors(proposedRun.deviations) : [],
+    formattedContributors: proposedRun.deviations ? formatNutrientContributors(proposedRun.deviations) : [],
+    unknownNutrients: proposedRun.errorDetails?.unknownNutrients || [],
+    usedProductionSolver: solveFn === solveModel,
+    isZeroChange,
+    threshold,
+    status,
+    message,
+    baselineFromCache: baselineRun.fromCache,
+    proposedFromCache: proposedRun.fromCache
+  };
+}
 
 /**
  * Computes the canonical error term for a single nutrient deviation entry.
@@ -1703,96 +2420,511 @@ function buildTradeoffDiagnostics({
   };
 }
 
+function isValidCandidateQuantity(q, meta, bounds, upperQuantity) {
+  if (typeof q !== 'number' || !Number.isFinite(q) || q < 0) return false;
+  if (q > upperQuantity + 1e-9) return false;
+  const serv = meta.mode === 'discrete' ? q : (q / meta.servingSize);
+  if (meta.mode === 'discrete' && !Number.isInteger(q)) return false;
+  if (bounds.minServings > 0 && serv > 0 && serv < bounds.minServings - 1e-7) return false;
+  return true;
+}
+
 /**
- * Evaluates a specific requested quantity for safety within the configured error
- * threshold, dietary feasibility, and active inventory/serving bounds.
+ * Searches [0, theoreticalMaxQty] for the highest quantity whose ACTUAL
+ * production solveModel() output satisfies the error threshold and bounds.
+ *
+ * - Never assumes monotonicity of E_prod(q).
+ * - Never treats a timed-out or numerically failed evaluation as failing/infeasible.
+ * - Uses complete downward scan for discrete ingredients.
+ * - Uses a deterministic 16-point downward grid + non-monotonic local grid
+ *   refinement for continuous ingredients, honestly certifying GRID_REFINED
+ *   (or SEARCH_INCOMPLETE when indeterminate points exist above the maximum).
+ */
+function searchProductionConsistentMax({
+  baseState,
+  ingredient,
+  meta,
+  bounds,
+  threshold,
+  theoreticalMaxQty,
+  upperQuantity,
+  rawServings,
+  options = {}
+}) {
+  const convertedMaxQuantity = Number.isFinite(bounds?.userMaxServings)
+    ? (meta.mode === 'discrete' ? bounds.userMaxServings : bounds.userMaxServings * meta.servingSize)
+    : null;
+  const evalBaseOptions = {
+    threshold,
+    maxQuantity: convertedMaxQuantity,
+    respectBounds: options?.respectBounds !== false,
+    timeout: options?.timeout,
+    tolerance: options?.tolerance,
+    twoStage: options?.twoStage,
+    nutrientBands: options?.nutrientBands,
+    microObjectives: options?.microObjectives,
+    useCache: options?.useCache !== false,
+    solve: options?.solve
+  };
+
+  const probeCache = new Map();
+  const evaluatedPoints = [];
+  const keyOf = (q) => q.toFixed(6);
+
+  const probe = (qRaw) => {
+    const q = meta.mode === 'discrete' ? Math.round(qRaw) : Math.max(0, Math.round(qRaw * 1e6) / 1e6);
+    const k = keyOf(q);
+    if (probeCache.has(k)) {
+      return probeCache.get(k);
+    }
+    const ev = evaluateProposedConsumption(ingredient.id, q, evalBaseOptions, baseState);
+    const isIndeterminate = !ev.success || (
+      !ev.feasible && (
+        ev.optimizationStatus === PREDICTION_STATUS.TIMEOUT ||
+        ev.optimizationStatus === PREDICTION_STATUS.NUMERICAL_FAILURE
+      )
+    );
+    const isPass = Boolean(ev.success && ev.feasible && ev.withinThreshold && ev.withinBounds);
+    const isFail = Boolean(ev.success && !isIndeterminate && !isPass);
+    const summary = {
+      quantity: q,
+      servings: meta.mode === 'discrete' ? q : q / meta.servingSize,
+      feasible: Boolean(ev.feasible),
+      withinThreshold: Boolean(ev.withinThreshold),
+      withinBounds: Boolean(ev.withinBounds),
+      compatible: isPass,
+      indeterminate: isIndeterminate,
+      status: ev.status,
+      optimizationStatus: ev.optimizationStatus,
+      optimizationStatusLabel: ev.optimizationStatusLabel,
+      statusReason: ev.statusReason ?? null,
+      totalError: ev.feasible ? ev.totalError : Infinity,
+      fromCache: Boolean(ev.proposedFromCache)
+    };
+    evaluatedPoints.push(summary);
+    const wrapped = { quantity: q, ev, summary, isPass, isFail, isIndeterminate };
+    probeCache.set(k, wrapped);
+    return wrapped;
+  };
+
+  const buildBoundaryVerification = (qMax, maxProbe) => {
+    const step = meta.mode === 'discrete' ? 1 : 0.1;
+    const rawBelow = meta.mode === 'discrete'
+      ? qMax - 1
+      : Math.max(0, Math.round((qMax - step) * 10) / 10);
+    const rawAbove = meta.mode === 'discrete'
+      ? qMax + 1
+      : Math.round((qMax + step) * 10) / 10;
+
+    const belowProbe = (qMax > 0 && isValidCandidateQuantity(rawBelow, meta, bounds, upperQuantity))
+      ? probe(rawBelow)
+      : null;
+    const aboveProbe = isValidCandidateQuantity(rawAbove, meta, bounds, upperQuantity)
+      ? probe(rawAbove)
+      : null;
+
+    const serialize = (p) => {
+      if (!p) return null;
+      return {
+        quantity: p.quantity,
+        unit: meta.unit,
+        feasible: p.summary.feasible,
+        withinThreshold: p.summary.withinThreshold,
+        withinBounds: p.summary.withinBounds,
+        compatible: p.isPass,
+        indeterminate: p.isIndeterminate,
+        status: p.summary.status,
+        optimizationStatus: p.summary.optimizationStatus,
+        optimizationStatusLabel: p.summary.optimizationStatusLabel,
+        statusReason: p.summary.statusReason,
+        totalError: p.summary.totalError,
+        deviations: p.ev.deviations || null,
+        fromCache: p.summary.fromCache
+      };
+    };
+
+    return {
+      step,
+      atMax: serialize(maxProbe),
+      belowMax: serialize(belowProbe),
+      aboveMax: serialize(aboveProbe)
+    };
+  };
+
+  const computeNearestFailingAbove = (qMax) => {
+    let nearest = null;
+    for (const pt of evaluatedPoints) {
+      if (!pt.indeterminate && !pt.compatible && pt.quantity > qMax + 1e-9) {
+        if (nearest === null || pt.quantity < nearest) nearest = pt.quantity;
+      }
+    }
+    return nearest;
+  };
+
+  const countIndeterminate = (minExclusive = -Infinity) => {
+    let n = 0;
+    for (const pt of evaluatedPoints) {
+      if (pt.indeterminate && pt.quantity > minExclusive + 1e-9) n++;
+    }
+    return n;
+  };
+
+  const qTop = meta.mode === 'discrete'
+    ? Math.min(Math.floor(upperQuantity + 1e-9), Math.max(0, Math.round(rawServings)))
+    : Math.min(upperQuantity, Math.max(0, theoreticalMaxQty));
+
+  // Fast path: probe the theoretical upper bound first (1 production solve).
+  if (isValidCandidateQuantity(qTop, meta, bounds, upperQuantity)) {
+    const topProbe = probe(qTop);
+    if (topProbe.isPass) {
+      const bv = buildBoundaryVerification(topProbe.quantity, topProbe);
+      return {
+        found: true,
+        maxQuantity: topProbe.quantity,
+        maxProbe: topProbe,
+        boundaryCertification: BOUNDARY_CERTIFICATION.EXACT_UPPER_BOUND,
+        boundaryCertificationLabel: BOUNDARY_CERTIFICATION_LABELS[BOUNDARY_CERTIFICATION.EXACT_UPPER_BOUND],
+        isExact: true,
+        highestVerifiedPassingQuantity: topProbe.quantity,
+        nearestVerifiedFailingQuantity: computeNearestFailingAbove(topProbe.quantity),
+        gridStep: 0,
+        evaluatedPointCount: evaluatedPoints.length,
+        evaluatedPoints,
+        searchCoverage: {
+          mode: meta.mode,
+          rangeMin: 0,
+          rangeMax: qTop,
+          gridPoints: 1,
+          gridStep: 0,
+          indeterminateCount: countIndeterminate(),
+          indeterminateAboveMax: 0,
+          refinedInterval: null,
+          isExact: true
+        },
+        boundaryVerification: bv
+      };
+    }
+  }
+
+  // Discrete mode: complete downward scan across every valid integer serving.
+  if (meta.mode === 'discrete') {
+    let passProbe = null;
+    for (let cand = qTop; cand >= 0; cand--) {
+      if (!isValidCandidateQuantity(cand, meta, bounds, upperQuantity)) continue;
+      const p = probe(cand);
+      if (p.isPass) {
+        passProbe = p;
+        break;
+      }
+    }
+
+    if (!passProbe) {
+      const indCount = countIndeterminate();
+      const cert = indCount > 0 ? BOUNDARY_CERTIFICATION.SEARCH_INCOMPLETE : BOUNDARY_CERTIFICATION.INFEASIBLE;
+      return {
+        found: false,
+        maxQuantity: null,
+        maxProbe: null,
+        boundaryCertification: cert,
+        boundaryCertificationLabel: BOUNDARY_CERTIFICATION_LABELS[cert],
+        isExact: indCount === 0,
+        highestVerifiedPassingQuantity: null,
+        nearestVerifiedFailingQuantity: computeNearestFailingAbove(-1),
+        gridStep: 1,
+        evaluatedPointCount: evaluatedPoints.length,
+        evaluatedPoints,
+        searchCoverage: {
+          mode: 'discrete',
+          rangeMin: 0,
+          rangeMax: qTop,
+          gridPoints: evaluatedPoints.length,
+          gridStep: 1,
+          indeterminateCount: indCount,
+          indeterminateAboveMax: indCount,
+          refinedInterval: null,
+          isExact: indCount === 0
+        },
+        boundaryVerification: null
+      };
+    }
+
+    const indAbove = countIndeterminate(passProbe.quantity);
+    const cert = indAbove > 0 ? BOUNDARY_CERTIFICATION.SEARCH_INCOMPLETE : BOUNDARY_CERTIFICATION.EXACT_DISCRETE_SCAN;
+    const bv = buildBoundaryVerification(passProbe.quantity, passProbe);
+    return {
+      found: true,
+      maxQuantity: passProbe.quantity,
+      maxProbe: passProbe,
+      boundaryCertification: cert,
+      boundaryCertificationLabel: BOUNDARY_CERTIFICATION_LABELS[cert],
+      isExact: indAbove === 0,
+      highestVerifiedPassingQuantity: passProbe.quantity,
+      nearestVerifiedFailingQuantity: computeNearestFailingAbove(passProbe.quantity),
+      gridStep: 1,
+      evaluatedPointCount: evaluatedPoints.length,
+      evaluatedPoints,
+      searchCoverage: {
+        mode: 'discrete',
+        rangeMin: 0,
+        rangeMax: qTop,
+        gridPoints: evaluatedPoints.length,
+        gridStep: 1,
+        indeterminateCount: countIndeterminate(),
+        indeterminateAboveMax: indAbove,
+        refinedInterval: null,
+        isExact: indAbove === 0
+      },
+      boundaryVerification: bv
+    };
+  }
+
+  // Continuous mode: deterministic 16-point downward grid + non-monotonic local grid refinement.
+  const gridPoints = Math.max(2, Math.floor(Number(options?.gridPoints) || DEFAULT_CONTINUOUS_GRID_POINTS));
+  const gridStep = qTop > 0 ? qTop / (gridPoints - 1) : 0;
+  const coarseGrid = [];
+  for (let i = 0; i < gridPoints; i++) {
+    const rawQ = i === gridPoints - 1 ? 0 : Math.max(0, qTop - i * gridStep);
+    const roundedQ = Math.round(rawQ * 1000) / 1000;
+    if (isValidCandidateQuantity(roundedQ, meta, bounds, upperQuantity)) {
+      if (coarseGrid.length === 0 || Math.abs(coarseGrid[coarseGrid.length - 1] - roundedQ) > 1e-6) {
+        coarseGrid.push(roundedQ);
+      }
+    }
+  }
+  if (coarseGrid.length === 0 || coarseGrid[coarseGrid.length - 1] !== 0) {
+    if (isValidCandidateQuantity(0, meta, bounds, upperQuantity)) coarseGrid.push(0);
+  }
+
+  let highestPassProbe = null;
+  let upperBracket = null; // smallest evaluated point strictly above highestPassProbe
+  for (const q of coarseGrid) {
+    const p = probe(q);
+    if (p.isPass) {
+      highestPassProbe = p;
+      break;
+    }
+    upperBracket = p;
+  }
+
+  if (!highestPassProbe) {
+    const indCount = countIndeterminate();
+    // Even if all 16 continuous grid points fail, Stage A indicated feasibility,
+    // so a discrete grid miss is NOT proof of infeasibility -> SEARCH_INCOMPLETE.
+    return {
+      found: false,
+      maxQuantity: null,
+      maxProbe: null,
+      boundaryCertification: BOUNDARY_CERTIFICATION.SEARCH_INCOMPLETE,
+      boundaryCertificationLabel: BOUNDARY_CERTIFICATION_LABELS[BOUNDARY_CERTIFICATION.SEARCH_INCOMPLETE],
+      isExact: false,
+      highestVerifiedPassingQuantity: null,
+      nearestVerifiedFailingQuantity: computeNearestFailingAbove(-1),
+      gridStep,
+      evaluatedPointCount: evaluatedPoints.length,
+      evaluatedPoints,
+      searchCoverage: {
+        mode: 'continuous',
+        rangeMin: 0,
+        rangeMax: qTop,
+        gridPoints,
+        gridStep,
+        indeterminateCount: indCount,
+        indeterminateAboveMax: indCount,
+        refinedInterval: null,
+        isExact: false
+      },
+      boundaryVerification: null
+    };
+  }
+
+  // Refine the highest discovered passing region with bounded downward sub-grids
+  // (never assuming monotonicity across the interval).
+  let refinedLo = highestPassProbe.quantity;
+  let refinedHi = upperBracket ? upperBracket.quantity : highestPassProbe.quantity;
+  const maxRefinementRounds = 3;
+  for (let round = 0; round < maxRefinementRounds && refinedHi - refinedLo > 0.15; round++) {
+    const subCount = 5;
+    const subStep = (refinedHi - refinedLo) / (subCount + 1);
+    const subPoints = [];
+    for (let sIdx = 1; sIdx <= subCount; sIdx++) {
+      const candidate = Math.round((refinedHi - sIdx * subStep) * 10) / 10;
+      if (candidate > refinedLo + 1e-6 && candidate < refinedHi - 1e-6 && isValidCandidateQuantity(candidate, meta, bounds, upperQuantity)) {
+        if (!subPoints.includes(candidate)) subPoints.push(candidate);
+      }
+    }
+    if (subPoints.length === 0) break;
+
+    let roundHit = null;
+    let prevAbove = upperBracket;
+    for (const q of subPoints) {
+      const p = probe(q);
+      if (p.isPass) {
+        roundHit = p;
+        highestPassProbe = p;
+        refinedLo = p.quantity;
+        if (prevAbove) {
+          upperBracket = prevAbove;
+          refinedHi = prevAbove.quantity;
+        }
+        break;
+      }
+      prevAbove = p;
+    }
+    if (!roundHit && prevAbove) {
+      upperBracket = prevAbove;
+      refinedHi = prevAbove.quantity;
+    }
+  }
+
+  // Snap to 0.1 precision conservatively if needed while preserving strict verification
+  let finalPassProbe = highestPassProbe;
+  const snappedFloor = Math.floor(highestPassProbe.quantity * 10) / 10;
+  if (Math.abs(snappedFloor - highestPassProbe.quantity) > 1e-6 && isValidCandidateQuantity(snappedFloor, meta, bounds, upperQuantity)) {
+    const snapProbe = probe(snappedFloor);
+    if (snapProbe.isPass) finalPassProbe = snapProbe;
+  }
+
+  const bv = buildBoundaryVerification(finalPassProbe.quantity, finalPassProbe);
+  const indAbove = countIndeterminate(finalPassProbe.quantity);
+  const nearestFail = computeNearestFailingAbove(finalPassProbe.quantity);
+  const cert = indAbove > 0
+    ? BOUNDARY_CERTIFICATION.SEARCH_INCOMPLETE
+    : BOUNDARY_CERTIFICATION.GRID_REFINED;
+
+  return {
+    found: true,
+    maxQuantity: finalPassProbe.quantity,
+    maxProbe: finalPassProbe,
+    boundaryCertification: cert,
+    boundaryCertificationLabel: BOUNDARY_CERTIFICATION_LABELS[cert],
+    isExact: false,
+    highestVerifiedPassingQuantity: finalPassProbe.quantity,
+    nearestVerifiedFailingQuantity: nearestFail,
+    gridStep,
+    evaluatedPointCount: evaluatedPoints.length,
+    evaluatedPoints,
+    searchCoverage: {
+      mode: 'continuous',
+      rangeMin: 0,
+      rangeMax: qTop,
+      gridPoints,
+      gridStep,
+      indeterminateCount: countIndeterminate(),
+      indeterminateAboveMax: indAbove,
+      refinedInterval: upperBracket ? { low: refinedLo, high: refinedHi } : null,
+      isExact: false
+    },
+    boundaryVerification: bv
+  };
+}
+
+/**
+ * Evaluates a specific requested quantity using the actual production solver
+ * (`solveModel`) on both the current consumption state (State A) and the
+ * proposed consumption state (State B), preserving explicit optimization status,
+ * isolation, and caching.
  */
 function evaluateRequestedQuantityCheck(requestedQuantity, {
   baseState,
   ingredient,
-  macroCheck,
   meta,
   bounds,
   threshold,
-  verifiedLimit,
-  fallbackMealMode
+  options = {}
 }) {
-  const requestedServings = meta.mode === 'discrete'
-    ? requestedQuantity
-    : (requestedQuantity / meta.servingSize);
-  const physicalQuantity = meta.mode === 'discrete'
-    ? requestedQuantity * meta.servingSize
-    : requestedQuantity;
-
-  const boundViolations = [];
-  if (bounds.availCap <= 0 && requestedServings > 0) {
-    boundViolations.push(bounds.availCapLabel || 'Ingredient availability is set to "Out" (0 available).');
-  } else if (Number.isFinite(bounds.availCap) && requestedServings > bounds.availCap + 1e-7) {
-    boundViolations.push(bounds.availCapLabel);
-  }
-  if (Number.isFinite(bounds.servingBoundCap) && requestedServings > bounds.servingBoundCap + 1e-7) {
-    boundViolations.push(bounds.servingBoundLabel);
-  }
-  if (Number.isFinite(bounds.userMaxServings) && requestedServings > bounds.userMaxServings + 1e-7) {
-    boundViolations.push(bounds.userCapLabel);
-  }
-  if (bounds.minServings > 0 && requestedServings > 0 && requestedServings < bounds.minServings - 1e-7) {
-    boundViolations.push(`Below ingredient minServings (${bounds.minServings} servings)`);
-  }
-  const withinBounds = boundViolations.length === 0;
-
-  let diag = runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
-    fixedServings: requestedServings,
-    fallbackMealMode
-  });
-  if (!diag.feasible && !fallbackMealMode && (baseState.mealConstraints?.minIngredients || 0) > 0 && ingredient.availability !== 'out' && !bounds.isMeasuredEaten) {
-    const diagFb = runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
-      fixedServings: requestedServings,
-      fallbackMealMode: true
-    });
-    if (diagFb.feasible) diag = diagFb;
-  }
-
-  const dietFeasible = Boolean(diag.feasible);
-  const totalError = dietFeasible ? diag.totalError : Infinity;
-  const deviations = dietFeasible ? diag.deviations : null;
-  const effLimit = Math.max(verifiedLimit, threshold + ERROR_TOLERANCE_EPS);
-  const withinThreshold = dietFeasible && Number.isFinite(totalError) && totalError <= effLimit;
-  const compatible = dietFeasible && withinThreshold && withinBounds;
-
-  const qtyText = meta.mode === 'discrete'
-    ? `${formatQuantity(requestedQuantity)} ${Math.abs(requestedQuantity - 1) < 1e-6 ? 'serving' : 'servings'}`
-    : `${formatQuantity(requestedQuantity)} ${meta.unit}`;
-
-  let message;
-  if (compatible) {
-    message = `The requested amount of ${qtyText} is within the ${threshold.toFixed(2)}% error limit (total error: ${totalError.toFixed(2)}%).`;
-  } else if (!withinBounds && withinThreshold) {
-    message = `The requested amount of ${qtyText} violates consumption limits: ${boundViolations[0]}`;
-  } else if (!dietFeasible) {
-    message = `The requested amount of ${qtyText} is structurally infeasible under current constraints.`;
-  } else if (!Number.isFinite(totalError)) {
-    message = `The requested amount of ${qtyText} violates a zero-target nutritional boundary.`;
-  } else {
-    message = `The requested amount of ${qtyText} produces ${totalError.toFixed(2)}% error, exceeding the ${threshold.toFixed(2)}% limit.`;
+  const convertedMaxQtyForCheck = Number.isFinite(bounds?.userMaxServings)
+    ? (meta.mode === 'discrete' ? bounds.userMaxServings : bounds.userMaxServings * meta.servingSize)
+    : null;
+  const evalOptions = {
+    threshold,
+    maxQuantity: convertedMaxQtyForCheck,
+    respectBounds: options?.respectBounds !== false,
+    timeout: options?.timeout,
+    tolerance: options?.tolerance,
+    twoStage: options?.twoStage,
+    nutrientBands: options?.nutrientBands,
+    microObjectives: options?.microObjectives,
+    useCache: options?.useCache !== false,
+    solve: options?.solve
+  };
+  // Note: requestedQuantity is already converted into meta.unit by validateMaxConsumptionInputs.
+  const evaluated = evaluateProposedConsumption(ingredient.id, requestedQuantity, evalOptions, baseState);
+  if (!evaluated.success) {
+    return {
+      quantity: requestedQuantity,
+      unit: meta.unit,
+      physicalQuantity: meta.mode === 'discrete' ? requestedQuantity * meta.servingSize : requestedQuantity,
+      physicalUnit: meta.servingUnit,
+      servings: meta.mode === 'discrete' ? requestedQuantity : (requestedQuantity / meta.servingSize),
+      compatible: false,
+      feasible: false,
+      withinThreshold: false,
+      withinBounds: false,
+      boundViolations: [],
+      totalError: Infinity,
+      baselineError: null,
+      projectedError: null,
+      errorDelta: null,
+      impact: 'unavailable',
+      optimizationStatus: PREDICTION_STATUS.INVALID_INPUT,
+      optimizationStatusLabel: PREDICTION_STATUS_LABELS[PREDICTION_STATUS.INVALID_INPUT],
+      statusReason: evaluated.error || 'Invalid input.',
+      solverStatus: null,
+      certification: null,
+      terminationReason: null,
+      isOptimal: false,
+      deviations: null,
+      totals: null,
+      errorDetails: null,
+      perNutrientBreakdown: [],
+      contributors: [],
+      status: PREDICTION_STATUS.INVALID_INPUT,
+      message: evaluated.error || 'Invalid input.',
+      usedProductionSolver: false
+    };
   }
 
+  // Ensure bound violations reflect caller-computed bounds consistently
+  const boundViolations = evaluated.boundViolations;
+  const withinBounds = evaluated.withinBounds && (bounds ? boundViolations.length === 0 : true);
   return {
-    quantity: requestedQuantity,
-    unit: meta.unit,
-    physicalQuantity,
-    physicalUnit: meta.servingUnit,
-    servings: requestedServings,
-    compatible,
-    feasible: dietFeasible,
-    withinThreshold,
+    quantity: evaluated.quantity,
+    unit: evaluated.unit,
+    physicalQuantity: evaluated.physicalQuantity,
+    physicalUnit: evaluated.physicalUnit,
+    servings: evaluated.servings,
+    compatible: evaluated.compatible,
+    feasible: evaluated.feasible,
+    withinThreshold: evaluated.withinThreshold,
     withinBounds,
     boundViolations,
-    totalError,
-    deviations,
-    contributors: deviations ? formatNutrientContributors(deviations) : [],
-    status: compatible ? 'SAFE' : (dietFeasible && withinBounds ? 'EXCEEDS_THRESHOLD' : (dietFeasible ? 'EXCEEDS_BOUNDS' : 'INFEASIBLE')),
-    message
+    totalError: evaluated.totalError,
+    baselineError: evaluated.baselineError,
+    projectedError: evaluated.projectedError,
+    errorDelta: evaluated.errorDelta,
+    impact: evaluated.impact,
+    optimizationStatus: evaluated.optimizationStatus,
+    optimizationStatusLabel: evaluated.optimizationStatusLabel,
+    statusReason: evaluated.statusReason,
+    solverStatus: evaluated.solverStatus,
+    certification: evaluated.certification,
+    terminationReason: evaluated.terminationReason,
+    isOptimal: evaluated.isOptimal,
+    isProvenOptimal: evaluated.isProvenOptimal,
+    baseline: evaluated.baseline,
+    proposed: evaluated.proposed,
+    deviations: evaluated.deviations,
+    totals: evaluated.totals,
+    errorDetails: evaluated.errorDetails,
+    perNutrientBreakdown: evaluated.perNutrientBreakdown,
+    contributors: evaluated.formattedContributors,
+    contributorDetails: evaluated.contributors,
+    unknownNutrients: evaluated.unknownNutrients,
+    usedProductionSolver: evaluated.usedProductionSolver,
+    baselineFromCache: evaluated.baselineFromCache,
+    proposedFromCache: evaluated.proposedFromCache,
+    status: evaluated.status,
+    message: evaluated.message
   };
 }
 
@@ -1842,12 +2974,11 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     const reqCheck = evaluateRequestedQuantityCheck(requestedQuantity, {
       baseState: s,
       ingredient,
-      macroCheck,
       meta,
       bounds,
       threshold,
-      verifiedLimit,
-      fallbackMealMode: fallbackFlag
+      fallbackMealMode: fallbackFlag,
+      options
     });
     return {
       ...baseOutcome,
@@ -1877,6 +3008,17 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
         measurementMode: meta.mode,
         unit: meta.unit,
         maxQuantity: 0,
+        theoreticalMaxQuantity: 0,
+        highestVerifiedPassingQuantity: null,
+        nearestVerifiedFailingQuantity: null,
+        gridStep: 0,
+        evaluatedPointCount: 0,
+        evaluatedPoints: [],
+        searchCoverage: null,
+        boundaryCertification: BOUNDARY_CERTIFICATION.INFEASIBLE,
+        boundaryCertificationLabel: BOUNDARY_CERTIFICATION_LABELS[BOUNDARY_CERTIFICATION.INFEASIBLE],
+        isExactBoundary: true,
+        boundaryVerification: null,
         rawMaxQuantity: 0,
         recommendedQuantity: null,
         equivalentServings: 0,
@@ -1929,6 +3071,17 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
       measurementMode: meta.mode,
       unit: meta.unit,
       maxQuantity: 0,
+      theoreticalMaxQuantity: 0,
+      highestVerifiedPassingQuantity: 0,
+      nearestVerifiedFailingQuantity: null,
+      gridStep: 0,
+      evaluatedPointCount: 1,
+      evaluatedPoints: [],
+      searchCoverage: { mode: meta.mode, rangeMin: 0, rangeMax: 0, gridPoints: 1, gridStep: 0, indeterminateCount: 0, indeterminateAboveMax: 0, refinedInterval: null, isExact: true },
+      boundaryCertification: BOUNDARY_CERTIFICATION.EXACT_UPPER_BOUND,
+      boundaryCertificationLabel: BOUNDARY_CERTIFICATION_LABELS[BOUNDARY_CERTIFICATION.EXACT_UPPER_BOUND],
+      isExactBoundary: true,
+      boundaryVerification: null,
       rawMaxQuantity: 0,
       recommendedQuantity: 0,
       equivalentServings: 0,
@@ -2006,12 +3159,23 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
 
   if (!exec.ok) {
     if (exec.status === 'unbounded' || exec.status === 'solver_error' || exec.status === 'solver_failure' || exec.status === 'invariant_violation') {
-      return {
+      const classifiedFailure = classifyPredictionStatus({
+        feasible: false,
+        solverStatus: exec.status,
+        rawSolverStatus: exec.solverStatus || exec.status,
+        terminationReason: exec.terminationReason,
+        errors: exec.error ? [exec.error] : []
+      });
+      return withRequestedCheck({
         success: true,
         status: 'SOLVER_FAILURE',
+        optimizationStatus: classifiedFailure.status,
+        optimizationStatusLabel: classifiedFailure.label,
+        statusReason: classifiedFailure.reason,
         feasible: false,
         compatible: false,
         solverStatus: exec.status,
+        rawSolverStatus: exec.solverStatus || exec.status,
         certification: exec.certification ?? null,
         terminationReason: exec.terminationReason ?? null,
         isOptimal: false,
@@ -2028,7 +3192,7 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
         missingTargetNutrients,
         error: exec.error,
         message: exec.error
-      };
+      });
     }
 
     // Distinguish error-threshold infeasibility vs structural hard-constraint infeasibility
@@ -2037,6 +3201,28 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
       const diagFb = runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds, { fallbackMealMode: true });
       if (diagFb.feasible) diagResult = diagFb;
     }
+
+    // Compute actual production optimized baseline (State A) so breakdown rows
+    // never emit misleading "Unknown" change tags when baseline data is valid.
+    const solveFnOpt = typeof options?.solve === 'function' ? options.solve : solveModel;
+    const solveOptsOpt = {};
+    if (typeof options?.timeout === 'number' && Number.isFinite(options.timeout) && options.timeout > 0) {
+      solveOptsOpt.timeout = options.timeout;
+    }
+    if (typeof options?.tolerance === 'number' && Number.isFinite(options.tolerance) && options.tolerance >= 0) {
+      solveOptsOpt.tolerance = options.tolerance;
+    }
+    if (options?.twoStage !== undefined) solveOptsOpt.twoStage = options.twoStage;
+    if (options?.nutrientBands !== undefined) solveOptsOpt.nutrientBands = options.nutrientBands;
+    else if (options?.microObjectives !== undefined) solveOptsOpt.microObjectives = options.microObjectives;
+
+    const baseStateClone = cloneStateForSolver(s);
+    const baseBaselineRun = runIsolatedProductionSolve(baseStateClone, {
+      solveFn: solveFnOpt,
+      solveOptions: solveOptsOpt,
+      cacheKey: computeMscStateSignature(baseStateClone, { kind: 'baseline', solveOptions: solveOptsOpt }),
+      useCache: options?.useCache !== false
+    });
 
     const msg = diagResult.feasible
       ? (Number.isFinite(diagResult.totalError)
@@ -2047,6 +3233,9 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     return withRequestedCheck({
       success: true,
       status: 'INFEASIBLE',
+      optimizationStatus: PREDICTION_STATUS.INFEASIBLE,
+      optimizationStatusLabel: PREDICTION_STATUS_LABELS[PREDICTION_STATUS.INFEASIBLE],
+      statusReason: msg,
       feasible: false,
       compatible: false,
       ingredientId: ingredient.id,
@@ -2054,6 +3243,17 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
       measurementMode: meta.mode,
       unit: meta.unit,
       maxQuantity: null,
+      theoreticalMaxQuantity: null,
+      highestVerifiedPassingQuantity: null,
+      nearestVerifiedFailingQuantity: null,
+      gridStep: 0,
+      evaluatedPointCount: 0,
+      evaluatedPoints: [],
+      searchCoverage: null,
+      boundaryCertification: BOUNDARY_CERTIFICATION.INFEASIBLE,
+      boundaryCertificationLabel: BOUNDARY_CERTIFICATION_LABELS[BOUNDARY_CERTIFICATION.INFEASIBLE],
+      isExactBoundary: true,
+      boundaryVerification: null,
       rawMaxQuantity: null,
       recommendedQuantity: null,
       equivalentServings: null,
@@ -2062,16 +3262,25 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
       physicalUnit: meta.servingUnit,
       servingSize: meta.servingSize,
       totalError: diagResult.feasible ? diagResult.totalError : Infinity,
-      errorBeforeConsumption: null,
+      errorBeforeConsumption: baseBaselineRun.feasible && Number.isFinite(baseBaselineRun.totalError) ? baseBaselineRun.totalError : null,
       errorAfterConsumption: diagResult.feasible ? diagResult.totalError : null,
       errorAtMaxBeforeMin: null,
       minErrorAtMax: diagResult.feasible ? diagResult.totalError : Infinity,
-      errorDelta: null,
+      errorDelta: (baseBaselineRun.feasible && Number.isFinite(baseBaselineRun.totalError) && diagResult.feasible && Number.isFinite(diagResult.totalError))
+        ? diagResult.totalError - baseBaselineRun.totalError
+        : null,
       threshold,
       thresholdScaleNote: MSC_THRESHOLD_SCALE_NOTE,
       deviations: diagResult.deviations || null,
       errorDetails: diagResult.errorDetails || null,
-      perNutrientBreakdown: diagResult.feasible ? buildSevenDimensionBreakdown(null, null, diagResult.totals, diagResult.deviations) : [],
+      perNutrientBreakdown: diagResult.feasible
+        ? buildSevenDimensionBreakdown(
+          baseBaselineRun.feasible ? baseBaselineRun.totals : null,
+          baseBaselineRun.feasible ? baseBaselineRun.deviations : null,
+          diagResult.totals,
+          diagResult.deviations
+        )
+        : [],
       contributors: diagResult.feasible ? getNutrientContributors(diagResult.deviations) : [],
       unknownNutrients: diagResult.errorDetails?.unknownNutrients || [],
       limitingReason: diagResult.feasible ? 'NUTRITIONAL_ERROR' : 'STRUCTURAL_INFEASIBILITY',
@@ -2260,28 +3469,169 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     };
   }
 
-  const verifiedServings = meta.mode === 'discrete' ? verifiedQty : (verifiedQty / meta.servingSize);
-  const effectiveRawQuantity = Math.max(rawQuantity, verifiedQty);
+  const theoreticalVerifiedQty = verifiedQty;
+  const theoreticalVerifiedServings = meta.mode === 'discrete' ? theoreticalVerifiedQty : (theoreticalVerifiedQty / meta.servingSize);
+  const theoreticalMinError = verifiedOutcome.totalError;
+  const effectiveRawQuantity = Math.max(rawQuantity, theoreticalVerifiedQty);
   const effectiveRawServings = meta.mode === 'discrete' ? effectiveRawQuantity : (effectiveRawQuantity / meta.servingSize);
-  const physicalQuantity = meta.mode === 'discrete' ? verifiedQty * meta.servingSize : verifiedQty;
+
+  // ── STAGE B2: Production-Solver-Consistent Boundary Search over [0, theoreticalVerifiedQty] ──
+  // Uses the ACTUAL production solveModel() pipeline without assuming monotonicity.
+  const prodSearch = searchProductionConsistentMax({
+    baseState: s,
+    ingredient,
+    meta,
+    bounds,
+    threshold,
+    theoreticalMaxQty: theoreticalVerifiedQty,
+    upperQuantity,
+    rawServings: theoreticalVerifiedServings,
+    options
+  });
+
+  if (!prodSearch.found || prodSearch.maxQuantity === null) {
+    const indCount = prodSearch.searchCoverage?.indeterminateCount || 0;
+    const isDiscreteExactMiss = prodSearch.boundaryCertification === BOUNDARY_CERTIFICATION.INFEASIBLE;
+    const baseStateClone = cloneStateForSolver(s);
+    const solveFnOpt = typeof options?.solve === 'function' ? options.solve : solveModel;
+    const solveOptsOpt = {};
+    if (typeof options?.timeout === 'number' && Number.isFinite(options.timeout) && options.timeout > 0) solveOptsOpt.timeout = options.timeout;
+    if (typeof options?.tolerance === 'number' && Number.isFinite(options.tolerance) && options.tolerance >= 0) solveOptsOpt.tolerance = options.tolerance;
+    if (options?.twoStage !== undefined) solveOptsOpt.twoStage = options.twoStage;
+    if (options?.nutrientBands !== undefined) solveOptsOpt.nutrientBands = options.nutrientBands;
+    else if (options?.microObjectives !== undefined) solveOptsOpt.microObjectives = options.microObjectives;
+    const baselineRun = runIsolatedProductionSolve(baseStateClone, {
+      solveFn: solveFnOpt,
+      solveOptions: solveOptsOpt,
+      cacheKey: computeMscStateSignature(baseStateClone, { kind: 'baseline', solveOptions: solveOptsOpt }),
+      useCache: options?.useCache !== false
+    });
+    const statusLabel = prodSearch.boundaryCertificationLabel;
+    const msg = indCount > 0
+      ? `Search incomplete: ${indCount} evaluated point(s) timed out or failed numerically while searching [0, ${formatQuantity(theoreticalVerifiedQty)} ${meta.unit}]. Theoretical min-error upper bound is ${formatQuantity(theoreticalVerifiedQty)} ${meta.unit}.`
+      : (isDiscreteExactMiss
+        ? `No discrete quantity in [0, ${formatQuantity(theoreticalVerifiedQty)} ${meta.unit}] satisfied the ${threshold.toFixed(2)}% error limit under the production solver objective (theoretical min-error upper bound: ${formatQuantity(theoreticalVerifiedQty)} ${meta.unit}).`
+        : `No qualifying production-solver solution was found on the ${prodSearch.searchCoverage?.gridPoints || 16}-point search grid over [0, ${formatQuantity(theoreticalVerifiedQty)} ${meta.unit}] (theoretical min-error upper bound: ${formatQuantity(theoreticalVerifiedQty)} ${meta.unit}). A narrow feasible island between sampled points cannot be ruled out.`);
+
+    return withRequestedCheck({
+      success: true,
+      status: isDiscreteExactMiss ? 'INFEASIBLE' : 'SEARCH_INCOMPLETE',
+      optimizationStatus: isDiscreteExactMiss ? PREDICTION_STATUS.INFEASIBLE : PREDICTION_STATUS.FEASIBLE,
+      optimizationStatusLabel: isDiscreteExactMiss ? PREDICTION_STATUS_LABELS[PREDICTION_STATUS.INFEASIBLE] : statusLabel,
+      statusReason: msg,
+      feasible: false,
+      compatible: false,
+      ingredientId: ingredient.id,
+      ingredientName: ingredient.name,
+      measurementMode: meta.mode,
+      unit: meta.unit,
+      maxQuantity: null,
+      theoreticalMaxQuantity: theoreticalVerifiedQty,
+      theoreticalMaxServings: theoreticalVerifiedServings,
+      theoreticalMinError,
+      highestVerifiedPassingQuantity: null,
+      nearestVerifiedFailingQuantity: prodSearch.nearestVerifiedFailingQuantity,
+      gridStep: prodSearch.gridStep,
+      evaluatedPointCount: prodSearch.evaluatedPointCount,
+      evaluatedPoints: prodSearch.evaluatedPoints,
+      searchCoverage: prodSearch.searchCoverage,
+      boundaryCertification: prodSearch.boundaryCertification,
+      boundaryCertificationLabel: statusLabel,
+      isExactBoundary: prodSearch.isExact,
+      boundaryVerification: prodSearch.boundaryVerification,
+      rawMaxQuantity: effectiveRawQuantity,
+      recommendedQuantity: null,
+      equivalentServings: null,
+      rawMaxServings: effectiveRawServings,
+      physicalQuantity: null,
+      physicalUnit: meta.servingUnit,
+      servingSize: meta.servingSize,
+      totalError: Infinity,
+      errorBeforeConsumption: baselineRun.feasible && Number.isFinite(baselineRun.totalError) ? baselineRun.totalError : null,
+      errorAfterConsumption: null,
+      errorAtMaxBeforeMin: null,
+      minErrorAtMax: theoreticalMinError,
+      errorDelta: null,
+      threshold,
+      thresholdScaleNote: MSC_THRESHOLD_SCALE_NOTE,
+      deviations: verifiedOutcome.result.combinedDeviations,
+      errorDetails: calculateTotalErrorDetails(verifiedOutcome.result.combinedDeviations),
+      perNutrientBreakdown: buildSevenDimensionBreakdown(
+        baselineRun.feasible ? baselineRun.totals : null,
+        baselineRun.feasible ? baselineRun.deviations : null,
+        verifiedOutcome.result.combinedTotals,
+        verifiedOutcome.result.combinedDeviations
+      ),
+      contributors: getNutrientContributors(verifiedOutcome.result.combinedDeviations),
+      unknownNutrients: calculateTotalErrorDetails(verifiedOutcome.result.combinedDeviations).unknownNutrients,
+      limitingReason: 'PRODUCTION_OBJECTIVE_DIVERGENCE',
+      limitingConstraints: [msg],
+      tradeoffPoints: [],
+      maxProducesMinError: false,
+      dataNotices: built.errorModelMeta?.notices || [],
+      hasEstimates: macroCheck.hasEstimates,
+      estimatedNutrients,
+      missingTargetNutrients,
+      isOptimal: false,
+      maxCertified: false,
+      errorCertified: false,
+      solverStatus: prodSearch.boundaryCertification,
+      certification: CERTIFICATION_STATUS.FEASIBLE_UNPROVEN,
+      terminationReason: isDiscreteExactMiss ? 'discrete_scan_exhausted' : 'search_incomplete',
+      message: msg
+    }, fallbackMealMode);
+  }
+
+  // Promote production-consistent max & result as headline output while preserving theoreticalMaxQuantity
+  const prodMaxQty = prodSearch.maxQuantity;
+  const prodMaxEv = prodSearch.maxProbe.ev;
+  const verifiedServings = meta.mode === 'discrete' ? prodMaxQty : (prodMaxQty / meta.servingSize);
+  const physicalQuantity = meta.mode === 'discrete' ? prodMaxQty * meta.servingSize : prodMaxQty;
+  const prodResult = prodMaxEv.result || verifiedOutcome.result;
+  const prodTotalError = prodMaxEv.totalError;
+  const prodBaseline = prodMaxEv.baseline;
 
   // Stage A error before Stage B minimization (only meaningful when q_raw ≈ q*)
-  const errorAtMaxBeforeMin = Math.abs(rawQuantity - verifiedQty) <= Math.max(0.15, meta.servingSize * 0.01)
+  const errorAtMaxBeforeMin = Math.abs(rawQuantity - prodMaxQty) <= Math.max(0.15, meta.servingSize * 0.01)
     ? stageAError
     : null;
 
   // ── STAGE C: Baseline (q = 0) & Tradeoff Diagnostics ──
-  const baselineDiag = verifiedQty === 0
+  const baselineDiag = prodMaxQty === 0
+    ? {
+      feasible: prodBaseline.feasible,
+      totalError: prodBaseline.totalError,
+      deviations: prodBaseline.deviations,
+      totals: prodBaseline.totals,
+      isOptimal: prodBaseline.isOptimal,
+      certification: prodBaseline.certification
+    }
+    : (prodBaseline.feasible
+      ? {
+        feasible: true,
+        totalError: prodBaseline.totalError,
+        deviations: prodBaseline.deviations,
+        totals: prodBaseline.totals,
+        isOptimal: prodBaseline.isOptimal,
+        certification: prodBaseline.certification
+      }
+      : runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds, {
+        fixedServings: 0,
+        fallbackMealMode
+      }));
+
+  // Keep q=0 min-error baseline for legacy tradeoffPoints while reporting actual baseline in comparison
+  const zeroMinErrDiag = prodMaxQty === 0
     ? verifiedOutcome.diag
     : runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds, {
       fixedServings: 0,
       fallbackMealMode
     });
 
-  const errorBeforeConsumption = baselineDiag.feasible && Number.isFinite(baselineDiag.totalError)
-    ? baselineDiag.totalError
-    : null;
-  const errorAfterConsumption = verifiedOutcome.totalError;
+  const errorBeforeConsumption = zeroMinErrDiag.feasible && Number.isFinite(zeroMinErrDiag.totalError)
+    ? zeroMinErrDiag.totalError
+    : (baselineDiag.feasible && Number.isFinite(baselineDiag.totalError) ? baselineDiag.totalError : null);
+  const errorAfterConsumption = prodTotalError;
   const errorDelta = (errorBeforeConsumption !== null && Number.isFinite(errorAfterConsumption))
     ? errorAfterConsumption - errorBeforeConsumption
     : null;
@@ -2292,11 +3642,11 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     macroCheck,
     meta,
     bounds,
-    verifiedQty,
+    verifiedQty: prodMaxQty,
     verifiedServings,
-    verifiedMinError: verifiedOutcome.totalError,
-    verifiedIsOptimal: verifiedOutcome.isOptimal !== false,
-    baselineDiag,
+    verifiedMinError: prodTotalError,
+    verifiedIsOptimal: prodMaxEv.isOptimal !== false,
+    baselineDiag: zeroMinErrDiag,
     fallbackMealMode
   });
 
@@ -2305,8 +3655,8 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     ...(verifiedOutcome.diag?.dataNotices || [])
   ]));
 
-  const maxCertified = exec.isOptimal !== false;
-  const errorCertified = verifiedOutcome.isOptimal !== false;
+  const maxCertified = exec.isOptimal !== false && prodSearch.isExact;
+  const errorCertified = prodMaxEv.isOptimal !== false;
   const isOptimalResult = maxCertified && errorCertified;
 
   const { limits: limitingConstraints, limitingReason } = identifyLimitingConstraints({
@@ -2315,27 +3665,38 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     macroCheck,
     meta,
     bounds,
-    verifiedQty,
+    verifiedQty: prodMaxQty,
     verifiedServings,
-    verifiedResult: verifiedOutcome.result,
+    verifiedResult: prodResult,
     threshold,
     fallbackMealMode,
     isOptimal: maxCertified,
     dataNotices
   });
+  if (prodMaxQty < theoreticalVerifiedQty - 0.15) {
+    limitingConstraints.unshift(
+      `Production solver objective diverges from theoretical min-error bound: theoretical max is ${formatQuantity(theoreticalVerifiedQty)} ${meta.unit} (${theoreticalMinError.toFixed(2)}%), while production-consistent max is ${formatQuantity(prodMaxQty)} ${meta.unit} (${prodTotalError.toFixed(2)}%).`
+    );
+  }
+  if (prodSearch.boundaryCertification === BOUNDARY_CERTIFICATION.SEARCH_INCOMPLETE) {
+    limitingConstraints.unshift(
+      `Search incomplete: ${prodSearch.searchCoverage.indeterminateAboveMax} higher candidate(s) timed out or failed numerically.`
+    );
+  }
 
   const optMetaSource = !maxCertified
     ? exec
-    : (!errorCertified ? verifiedOutcome : exec);
+    : (!errorCertified ? prodMaxEv : exec);
 
-  const errorDetails = calculateTotalErrorDetails(verifiedOutcome.result.combinedDeviations);
+  const errorDetails = calculateTotalErrorDetails(prodResult.combinedDeviations);
+  const breakdownBaseline = zeroMinErrDiag.feasible ? zeroMinErrDiag : baselineDiag;
   const perNutrientBreakdown = buildSevenDimensionBreakdown(
-    baselineDiag.feasible ? baselineDiag.totals : null,
-    baselineDiag.feasible ? baselineDiag.deviations : null,
-    verifiedOutcome.result.combinedTotals,
-    verifiedOutcome.result.combinedDeviations
+    breakdownBaseline.feasible ? breakdownBaseline.totals : null,
+    breakdownBaseline.feasible ? breakdownBaseline.deviations : null,
+    prodResult.combinedTotals,
+    prodResult.combinedDeviations
   );
-  const contributors = getNutrientContributors(verifiedOutcome.result.combinedDeviations);
+  const contributors = getNutrientContributors(prodResult.combinedDeviations);
 
   return withRequestedCheck({
     success: true,
@@ -2345,6 +3706,7 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     isOptimal: isOptimalResult,
     maxCertified,
     errorCertified,
+    usedProductionSolver: true,
     solverStatus: optMetaSource.solverStatus ?? null,
     certification: optMetaSource.certification ?? null,
     terminationReason: optMetaSource.terminationReason ?? null,
@@ -2353,20 +3715,34 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
         solverStatus: exec.solverStatus ?? null,
         certification: exec.certification ?? null,
         terminationReason: exec.terminationReason ?? null,
-        isOptimal: maxCertified
+        isOptimal: exec.isOptimal !== false
       },
       stageB: {
-        solverStatus: verifiedOutcome.solverStatus ?? null,
-        certification: verifiedOutcome.certification ?? null,
-        terminationReason: verifiedOutcome.terminationReason ?? null,
-        isOptimal: errorCertified
+        solverStatus: prodMaxEv.solverStatus ?? null,
+        certification: prodMaxEv.certification ?? null,
+        terminationReason: prodMaxEv.terminationReason ?? null,
+        isOptimal: errorCertified,
+        boundaryCertification: prodSearch.boundaryCertification
       }
     },
     ingredientId: ingredient.id,
     ingredientName: ingredient.name,
     measurementMode: meta.mode,
     unit: meta.unit,
-    maxQuantity: verifiedQty,
+    maxQuantity: prodMaxQty,
+    theoreticalMaxQuantity: theoreticalVerifiedQty,
+    theoreticalMaxServings: theoreticalVerifiedServings,
+    theoreticalMinError,
+    highestVerifiedPassingQuantity: prodSearch.highestVerifiedPassingQuantity,
+    nearestVerifiedFailingQuantity: prodSearch.nearestVerifiedFailingQuantity,
+    gridStep: prodSearch.gridStep,
+    evaluatedPointCount: prodSearch.evaluatedPointCount,
+    evaluatedPoints: prodSearch.evaluatedPoints,
+    searchCoverage: prodSearch.searchCoverage,
+    boundaryCertification: prodSearch.boundaryCertification,
+    boundaryCertificationLabel: prodSearch.boundaryCertificationLabel,
+    isExactBoundary: prodSearch.isExact,
+    boundaryVerification: prodSearch.boundaryVerification,
     rawMaxQuantity: effectiveRawQuantity,
     recommendedQuantity: tradeoff.recommendedQuantity,
     recommendedError: tradeoff.recommendedError,
@@ -2379,12 +3755,13 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     totalError: errorAfterConsumption,
     errorBeforeConsumption,
     errorAfterConsumption,
+    baselineOptimizedError: prodBaseline.feasible && Number.isFinite(prodBaseline.totalError) ? prodBaseline.totalError : null,
     errorAtMaxBeforeMin,
-    minErrorAtMax: errorAfterConsumption,
+    minErrorAtMax: theoreticalMinError,
     errorDelta,
     threshold,
     thresholdScaleNote: MSC_THRESHOLD_SCALE_NOTE,
-    deviations: verifiedOutcome.result.combinedDeviations,
+    deviations: prodResult.combinedDeviations,
     errorDetails,
     perNutrientBreakdown,
     contributors,
@@ -2396,6 +3773,6 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     hasEstimates: macroCheck.hasEstimates,
     estimatedNutrients,
     missingTargetNutrients,
-    optimizedResult: verifiedOutcome.result
+    optimizedResult: prodResult
   }, fallbackMealMode);
 }

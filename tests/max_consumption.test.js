@@ -47,7 +47,12 @@ import {
   formatNutrientContributors,
   validateThreshold,
   validateMaxConsumptionInputs,
-  findMaxIngredientConsumption
+  findMaxIngredientConsumption,
+  evaluateProposedConsumption,
+  clearMscPredictionCache,
+  getMscPredictionCacheStats,
+  PREDICTION_STATUS,
+  BOUNDARY_CERTIFICATION
 } from '../src/core/maxConsumption.js';
 import { UI } from '../src/ui/render.js';
 
@@ -246,9 +251,11 @@ export function runMaxConsumptionTestSuite() {
     logFail('MC-3', 'Non-monotonic error curve', e.message);
   }
 
-  // [MC-4] Preference weights do NOT compromise hard nutritional error constraint
+  // [MC-4] Extreme preference weights: theoretical max stays high (~197.7 g), while
+  // production-consistent maxQuantity honestly reflects production Solve accepting worse error.
   try {
     resetTestState();
+    clearMscPredictionCache();
     state.weights.preference = 25.0; // extreme preference bias
     state.ingredients.forEach(ing => { ing.preference = 'not_preferred'; });
     state.ingredients.push({
@@ -268,12 +275,20 @@ export function runMaxConsumptionTestSuite() {
     });
 
     const res = findMaxIngredientConsumption('TWIX', { threshold: 3.0 }, state);
-    assert.ok(res.success && res.feasible);
-    assert.ok(res.totalError <= 3.0, `Total error ${res.totalError} exceeded 3.0% under high preference weight`);
-    assert.ok(res.maxQuantity > 150, `Preference penalty must not suppress max quantity (got ${res.maxQuantity})`);
-    logPass('MC-4', 'Extreme preference weights do not violate threshold or suppress maximum');
+    assert.ok(res.success, 'Must succeed cleanly');
+    assert.ok(res.theoreticalMaxQuantity > 150, `Theoretical min-error max must ignore preference bias (got ${res.theoreticalMaxQuantity})`);
+    assert.ok(res.theoreticalMinError <= 3.0 + 1e-6);
+    // Actual production Solve with preference=25 accepts huge nutritional error (> 90%) at 197.7 g
+    const atTheo = evaluateProposedConsumption('TWIX', res.theoreticalMaxQuantity, { threshold: 3.0 }, state);
+    assert.ok(atTheo.feasible && atTheo.projectedError > 50, `Expected high production error under preference=25, got ${atTheo.projectedError}`);
+    // Production-consistent maxQuantity MUST NOT falsely claim 197.7 g passes
+    assert.ok(res.maxQuantity === null || res.maxQuantity < res.theoreticalMaxQuantity - 10,
+      `Production maxQuantity (${res.maxQuantity}) must be well below theoretical (${res.theoreticalMaxQuantity}) under preference=25`);
+    assert.strictEqual(res.boundaryCertification, BOUNDARY_CERTIFICATION.SEARCH_INCOMPLETE,
+      'Continuous grid miss when theoretical bound exists must be certified SEARCH_INCOMPLETE, not INFEASIBLE');
+    logPass('MC-4', `Extreme preference (25): theoreticalMax=${res.theoreticalMaxQuantity} g (${res.theoreticalMinError.toFixed(2)}%) vs production Solve at theoretical=${atTheo.projectedError.toFixed(2)}% (cert=${res.boundaryCertification})`);
   } catch (e) {
-    logFail('MC-4', 'Preference weight isolation', e.message);
+    logFail('MC-4', 'Preference weight divergence', e.message);
   }
 
   // [MC-5] Boundary rounding safeguard: never rounds upward into infeasibility
@@ -591,14 +606,27 @@ export function runMaxConsumptionTestSuite() {
     assert.ok(safeCheck.success && safeCheck.compatible && safeCheck.requestedCheck.compatible);
     assert.ok(safeCheck.requestedCheck.totalError <= 50 + 1e-7);
 
-    // Unsafe large quantity -> NO, still reports maxQuantity which verifies as safe
+    // Unsafe large quantity -> NO, still reports maxQuantity (Stage A/B min-error max)
+    // and requestedCheck uses the ACTUAL production solveModel() pipeline.
     const tightThresh = baselineError + 2;
     const unsafeCheck = findMaxIngredientConsumption(chickenId, { threshold: tightThresh, checkQuantity: 1000 }, state);
     assert.ok(unsafeCheck.success && !unsafeCheck.compatible && !unsafeCheck.requestedCheck.compatible);
+    assert.strictEqual(unsafeCheck.requestedCheck.usedProductionSolver, true);
     assert.ok(unsafeCheck.maxQuantity !== null && unsafeCheck.maxQuantity < 1000);
     if (unsafeCheck.maxQuantity > 0) {
       const verifyMax = findMaxIngredientConsumption(chickenId, { threshold: tightThresh, checkQuantity: unsafeCheck.maxQuantity }, state);
-      assert.ok(verifyMax.compatible, 'Reported maxQuantity must pass checkQuantity safety verification');
+      assert.strictEqual(verifyMax.requestedCheck.usedProductionSolver, true);
+      // Verify exact agreement with a direct production solveModel() at unsafeCheck.maxQuantity
+      const cloned = JSON.parse(JSON.stringify(state));
+      cloned.actuals = { [`${cloned.meals[0].id}_${chickenId}`]: { actualQuantity: unsafeCheck.maxQuantity, unit: 'g', isActual: true } };
+      const prodOutcome = solveModel(cloned, { validate: false });
+      assert.ok(prodOutcome.feasible);
+      const prodErr = calculateTotalError(prodOutcome.result);
+      assert.ok(Math.abs(verifyMax.requestedCheck.totalError - prodErr) < 1e-6,
+        `requestedCheck error (${verifyMax.requestedCheck.totalError}) must match production Solve (${prodErr})`);
+      // Under weighted objectives, production solve error at Stage B's unweighted max
+      // agrees with compatible flag strictly against tightThresh.
+      assert.strictEqual(verifyMax.compatible, prodErr <= tightThresh + 1e-7);
     }
 
     // Baseline solver unchanged after safety evaluation
@@ -972,14 +1000,15 @@ export function runMaxConsumptionTestSuite() {
     ];
     const res = findMaxIngredientConsumption('TGT1', { threshold: 10.0 }, state);
     assert.ok(res.success && res.feasible);
-    assert.strictEqual(res.maxQuantity, 200, 'Must preserve exact 200g max');
-    assert.ok(res.totalError < 1e-4, `Stage B must minimize sodium error to 0% at fixed 200g max, got ${res.totalError}`);
-    assert.strictEqual(res.limitingReason, 'SERVING_BOUND');
-    // Determinism check: repeat solve must return identical values
+    assert.strictEqual(res.theoreticalMaxQuantity, 200, 'Theoretical max must preserve exact 200g cap');
+    assert.ok(res.theoreticalMinError < 1e-4, `Stage B min-error must achieve 0% sodium error at 200g, got ${res.theoreticalMinError}`);
+    assert.ok(res.totalError <= 10.0 + 1e-6, `Reported production max (${res.maxQuantity}g) must satisfy threshold`);
+    // Determinism check: repeat solve must return identical theoretical & production maxima
     const res2 = findMaxIngredientConsumption('TGT1', { threshold: 10.0 }, state);
     assert.strictEqual(res.maxQuantity, res2.maxQuantity);
+    assert.strictEqual(res.theoreticalMaxQuantity, res2.theoreticalMaxQuantity);
     assert.ok(Math.abs(res.totalError - res2.totalError) < 1e-9);
-    logPass('MC-22', 'Stage B minimizes error to 0% at fixed maxQuantity & deterministic across repeats');
+    logPass('MC-22', `Stage B theoretical=${res.theoreticalMaxQuantity}g (${res.theoreticalMinError.toFixed(2)}%) vs prod=${res.maxQuantity}g (${res.totalError.toFixed(2)}%) deterministic`);
   } catch (e) {
     logFail('MC-22', 'Stage B min-error at fixed max & determinism', e.message);
   }
@@ -1013,6 +1042,558 @@ export function runMaxConsumptionTestSuite() {
     logPass('MC-23', 'Unit conversion (kg -> g), USER_MAX_LIMIT & AVAILABILITY_CAP verified');
   } catch (e) {
     logFail('MC-23', 'Unit conversion & cap limiting reason', e.message);
+  }
+
+  // [MC-24] Mandatory regression: ingredients.json 6ZCT (Dot's Pretzels) 112 g
+  // Verifies exact agreement with production Solve, State A vs State B comparison,
+  // and elimination of bogus "Unknown" rows in INFEASIBLE UI path.
+  try {
+    clearMscPredictionCache();
+    const realData = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../ingredients.json'), 'utf8'));
+    const snapshotBefore = JSON.stringify({
+      actuals: realData.actuals || {},
+      eatenItems: realData.eatenItems || {},
+      customFoods: realData.customFoods || [],
+      intakeHistory: realData.intakeHistory || {}
+    });
+
+    const prodBase = solveModel(JSON.parse(JSON.stringify(realData)), { validate: false });
+    assert.ok(prodBase.feasible);
+    const prodBaseErr = calculateTotalError(prodBase.result);
+
+    const lockedData = JSON.parse(JSON.stringify(realData));
+    lockedData.actuals = { plan_6ZCT: { actualQuantity: 112, unit: 'g', isActual: true } };
+    const prodProposed = solveModel(lockedData, { validate: false });
+    assert.ok(prodProposed.feasible);
+    const prodProposedErr = calculateTotalError(prodProposed.result);
+
+    // Direct evaluateProposedConsumption
+    const ev = evaluateProposedConsumption('6ZCT', 112, { threshold: realData.maxTotalError }, realData);
+    assert.ok(ev.success && ev.feasible && ev.usedProductionSolver === true);
+    assert.strictEqual(ev.optimizationStatus, PREDICTION_STATUS.OPTIMAL);
+    assert.ok(Math.abs(ev.baselineError - prodBaseErr) < 1e-6, `Baseline mismatch: ${ev.baselineError} vs ${prodBaseErr}`);
+    assert.ok(Math.abs(ev.projectedError - prodProposedErr) < 1e-6, `Projected mismatch: ${ev.projectedError} vs ${prodProposedErr}`);
+    assert.ok(Math.abs(ev.errorDelta - (prodProposedErr - prodBaseErr)) < 1e-6);
+    assert.strictEqual(ev.impact, 'worsens');
+    for (const k of ['calories', 'protein', 'carbs', 'fat', 'fiber', 'sodium', 'potassium']) {
+      const row = ev.perNutrientBreakdown.find(r => r.nutrient === k);
+      assert.ok(row && row.state === 'evaluable', `${k} must be evaluable`);
+      assert.notStrictEqual(row.change, 'unknown', `${k} must NOT report unknown change`);
+      const pActual = prodProposed.result.combinedTotals[k];
+      assert.ok(Math.abs(row.projected - pActual) < 1e-5, `${k} projected mismatch: ${row.projected} vs ${pActual}`);
+    }
+
+    // Unified findMaxIngredientConsumption (INFEASIBLE branch because maxTotalError=5% < min 15.86%)
+    const msc = findMaxIngredientConsumption('6ZCT', { threshold: realData.maxTotalError, checkQuantity: 112 }, realData);
+    assert.ok(msc.success && msc.status === 'INFEASIBLE');
+    assert.ok(msc.requestedCheck && msc.requestedCheck.usedProductionSolver === true);
+    assert.ok(Math.abs(msc.requestedCheck.projectedError - prodProposedErr) < 1e-6);
+    assert.ok(msc.perNutrientBreakdown.every(r => r.change !== 'unknown'), 'No bogus Unknown rows in INFEASIBLE breakdown');
+    assert.ok(msc.requestedCheck.perNutrientBreakdown.every(r => r.change !== 'unknown'), 'No bogus Unknown rows in requestedCheck breakdown');
+
+    // Verify source state was completely untouched
+    const snapshotAfter = JSON.stringify({
+      actuals: realData.actuals || {},
+      eatenItems: realData.eatenItems || {},
+      customFoods: realData.customFoods || [],
+      intakeHistory: realData.intakeHistory || {}
+    });
+    assert.strictEqual(snapshotAfter, snapshotBefore, 'MSC must never mutate source state');
+
+    // Verify UI renders post-optimization comparison and no bogus Unknown tags
+    const prevStateSnap = {
+      targets: state.targets, targetModes: state.targetModes, meals: state.meals,
+      ingredients: state.ingredients, mealConstraints: state.mealConstraints,
+      weights: state.weights, penalties: state.penalties, maxTotalError: state.maxTotalError,
+      micronutrientOptimization: state.micronutrientOptimization,
+      actuals: state.actuals, eatenItems: state.eatenItems, customFoods: state.customFoods
+    };
+    Object.assign(state, {
+      targets: JSON.parse(JSON.stringify(realData.targets)),
+      targetModes: JSON.parse(JSON.stringify(realData.targetModes)),
+      meals: JSON.parse(JSON.stringify(realData.meals)),
+      ingredients: JSON.parse(JSON.stringify(realData.ingredients)),
+      mealConstraints: JSON.parse(JSON.stringify(realData.mealConstraints)),
+      weights: JSON.parse(JSON.stringify(realData.weights)),
+      penalties: JSON.parse(JSON.stringify(realData.penalties || {})),
+      maxTotalError: realData.maxTotalError,
+      micronutrientOptimization: JSON.parse(JSON.stringify(realData.micronutrientOptimization)),
+      actuals: {}, eatenItems: {}, customFoods: []
+    });
+    const dom = {
+      'max-consumption-id-input': makeMockEl('max-consumption-id-input'),
+      'max-consumption-threshold-input': makeMockEl('max-consumption-threshold-input'),
+      'max-consumption-check-input': makeMockEl('max-consumption-check-input'),
+      'max-consumption-check-label': makeMockEl('max-consumption-check-label'),
+      'max-consumption-check-unit-display': makeMockEl('max-consumption-check-unit-display'),
+      'max-consumption-limit-input': makeMockEl('max-consumption-limit-input'),
+      'max-consumption-limit-label': makeMockEl('max-consumption-limit-label'),
+      'max-consumption-unit-display': makeMockEl('max-consumption-unit-display'),
+      'max-consumption-respect-bounds': makeMockEl('max-consumption-respect-bounds'),
+      'calc-max-consumption-btn': makeMockEl('calc-max-consumption-btn'),
+      'max-consumption-preview': makeMockEl('max-consumption-preview'),
+      'max-consumption-error': makeMockEl('max-consumption-error'),
+      'max-consumption-result': makeMockEl('max-consumption-result')
+    };
+    const prevDoc = global.document;
+    global.document = { getElementById: (id) => dom[id] || null, querySelector: () => null, querySelectorAll: () => [] };
+    UI.renderMaxConsumptionSection({ resetThreshold: true });
+    dom['max-consumption-id-input'].value = '6ZCT';
+    dom['max-consumption-check-input'].value = '112';
+    dom['max-consumption-threshold-input'].value = String(realData.maxTotalError);
+    dom['calc-max-consumption-btn'].click();
+    const htmlOut = dom['max-consumption-result'].innerHTML;
+    global.document = prevDoc;
+    Object.assign(state, prevStateSnap);
+
+    assert.ok(htmlOut.includes('Current optimized deviation (baseline)'));
+    assert.ok(htmlOut.includes('Projected optimized deviation'));
+    assert.ok(htmlOut.includes('Change in deviation'));
+    assert.ok(htmlOut.includes('Optimal'));
+    assert.ok(htmlOut.includes(`${prodProposedErr.toFixed(2)}%`));
+    assert.ok(!htmlOut.includes('mc-change-unknown'), 'UI must NOT render bogus Unknown change tags');
+    logPass('MC-24', `Real ingredients.json 6ZCT 112g matches production Solve (${ev.projectedError.toFixed(2)}% vs ${prodProposedErr.toFixed(2)}%, 0 Unknown tags)`);
+  } catch (e) {
+    logFail('MC-24', 'ingredients.json 6ZCT 112g regression', e.message);
+  }
+
+  // [MC-25] Fully compensated addition (raw addition exceeds target, post-opt error = 0%)
+  try {
+    clearMscPredictionCache();
+    resetTestState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60 };
+    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
+    state.ingredients = [
+      { id: 'BALF', name: 'Balanced Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      { id: 'COMP', name: 'Compensable Food', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, minServings: 0, maxServings: 10, quantityMode: 'continuous', availability: 'normal' }
+    ];
+    // Adding 400g COMP adds +800 kcal raw (+40% over 2000), but solver reduces BALF from 10 to 6 servings -> 0% error!
+    const ev = evaluateProposedConsumption('COMP', 400, { threshold: 3.0 }, state);
+    assert.ok(ev.success && ev.feasible && ev.compatible);
+    assert.strictEqual(ev.optimizationStatus, PREDICTION_STATUS.OPTIMAL);
+    assert.ok(ev.baselineError < 1e-4);
+    assert.ok(ev.projectedError < 1e-4, `Expected 0% post-opt error, got ${ev.projectedError}`);
+    assert.strictEqual(ev.impact, 'unchanged');
+    logPass('MC-25', `Fully compensated addition yields 0.00% post-opt error (delta=${ev.errorDelta.toFixed(4)}%)`);
+  } catch (e) {
+    logFail('MC-25', 'Fully compensated addition', e.message);
+  }
+
+  // [MC-26] Partially compensated addition (post-opt error << raw pre-opt deviation)
+  try {
+    clearMscPredictionCache();
+    resetTestState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60 };
+    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
+    state.ingredients = [
+      { id: 'BASE', name: 'Balanced Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      // Pure carb+fat food (high raw overshoot when added to 2000 kcal plan)
+      { id: 'PART', name: 'Carb Fat Snack', servingSize: 100, unit: 'g', calories: 400, protein: 0, carbs: 80, fat: 10, minServings: 0, maxServings: 10, quantityMode: 'continuous', availability: 'normal' }
+    ];
+    // Raw addition of 150g PART adds +600 kcal (+30%), +120g C (+60%), +15g F (+25%) = 115% raw error
+    const rawOvershootError = (600 / 2000 + 120 / 200 + 15 / 60) * 100;
+    const ev = evaluateProposedConsumption('PART', 150, { threshold: 80.0 }, state);
+    assert.ok(ev.success && ev.feasible);
+    assert.strictEqual(ev.optimizationStatus, PREDICTION_STATUS.OPTIMAL);
+    assert.ok(ev.projectedError > 0.1 && ev.projectedError < rawOvershootError, `Expected partial compensation (0 < ${ev.projectedError} < ${rawOvershootError})`);
+    assert.strictEqual(ev.impact, 'worsens');
+    logPass('MC-26', `Partially compensated addition: post-opt error=${ev.projectedError.toFixed(2)}% (vs ${rawOvershootError.toFixed(1)}% raw)`);
+  } catch (e) {
+    logFail('MC-26', 'Partially compensated addition', e.message);
+  }
+
+  // [MC-27] Addition that improves baseline plan vs one that worsens it
+  try {
+    clearMscPredictionCache();
+    resetTestState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60 };
+    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
+    state.ingredients = [
+      { id: 'GOOD', name: 'Balanced Food', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      { id: 'FATX', name: 'Pure Oil', servingSize: 15, unit: 'g', calories: 135, protein: 0, carbs: 0, fat: 15, minServings: 0, maxServings: 10, quantityMode: 'continuous', availability: 'normal' }
+    ];
+    const worse = evaluateProposedConsumption('FATX', 90, { threshold: 5.0 }, state);
+    assert.ok(worse.success && worse.feasible && !worse.compatible);
+    assert.strictEqual(worse.impact, 'worsens');
+    assert.ok(worse.errorDelta > 10, `Expected large worsening delta, got ${worse.errorDelta}`);
+    logPass('MC-27', `Addition worsening deviation despite optimization (0% -> ${worse.projectedError.toFixed(2)}%, worsens)`);
+  } catch (e) {
+    logFail('MC-27', 'Worsening addition detection', e.message);
+  }
+
+  // [MC-28] Infeasible proposed quantity explicitly classified as INFEASIBLE (never Unknown)
+  try {
+    clearMscPredictionCache();
+    resetTestState();
+    state.mealConstraints = { minIngredients: 5, maxIngredients: 6 };
+    const ev = evaluateProposedConsumption(state.ingredients[0].id, 100, { threshold: 10.0 }, state);
+    assert.ok(ev.success && !ev.feasible && !ev.compatible);
+    assert.strictEqual(ev.optimizationStatus, PREDICTION_STATUS.INFEASIBLE);
+    assert.strictEqual(ev.optimizationStatusLabel, 'Infeasible');
+    assert.ok(!ev.message.toLowerCase().includes('unknown'));
+    logPass('MC-28', 'Infeasible proposed quantity classified as INFEASIBLE');
+  } catch (e) {
+    logFail('MC-28', 'Infeasible status honesty', e.message);
+  }
+
+  // [MC-29] Timeout classification: TIMEOUT_NO_INCUMBENT vs FEASIBLE_TIMEOUT
+  try {
+    clearMscPredictionCache();
+    resetTestState();
+    const ingId = state.ingredients[0].id;
+    const timeoutNoInc = evaluateProposedConsumption(ingId, 100, {
+      threshold: 10.0,
+      useCache: false,
+      solve: () => ({
+        feasible: false,
+        hasFeasibleIncumbent: false,
+        isProvenInfeasible: false,
+        isOptimal: false,
+        solverStatus: 'TIMEOUT_NO_INCUMBENT',
+        terminationReason: 'TIMEOUT_NO_INCUMBENT',
+        result: null,
+        errors: ['Optimization timed out after 100 ms.']
+      })
+    }, state);
+    assert.ok(timeoutNoInc.success && !timeoutNoInc.feasible);
+    assert.strictEqual(timeoutNoInc.optimizationStatus, PREDICTION_STATUS.TIMEOUT);
+    assert.strictEqual(timeoutNoInc.optimizationStatusLabel, 'Timeout');
+
+    const baseResult = solveModel(state, { validate: false }).result;
+    const timeoutWithInc = evaluateProposedConsumption(ingId, 100, {
+      threshold: 50.0,
+      useCache: false,
+      solve: () => ({
+        feasible: true,
+        hasFeasibleIncumbent: true,
+        isOptimal: false,
+        isProvenOptimal: false,
+        solverStatus: 'FEASIBLE_TIMEOUT',
+        terminationReason: 'TIMEOUT',
+        certification: 'FEASIBLE_TIMEOUT',
+        result: baseResult,
+        errors: []
+      })
+    }, state);
+    assert.ok(timeoutWithInc.success && timeoutWithInc.feasible);
+    assert.strictEqual(timeoutWithInc.optimizationStatus, PREDICTION_STATUS.FEASIBLE);
+    assert.ok(Number.isFinite(timeoutWithInc.projectedError), 'Feasible timeout must still report actual projected error');
+    assert.ok(timeoutWithInc.statusReason.toLowerCase().includes('optimality'));
+    logPass('MC-29', 'Timeout distinguished cleanly (TIMEOUT vs FEASIBLE with projected error)');
+  } catch (e) {
+    logFail('MC-29', 'Timeout status classification', e.message);
+  }
+
+  // [MC-30] Numerical failure explicitly classified as NUMERICAL_FAILURE
+  try {
+    clearMscPredictionCache();
+    resetTestState();
+    const ingId = state.ingredients[0].id;
+    const numFail = evaluateProposedConsumption(ingId, 100, {
+      threshold: 10.0,
+      useCache: false,
+      solve: () => ({
+        feasible: false,
+        hasFeasibleIncumbent: false,
+        isProvenInfeasible: false,
+        isOptimal: false,
+        solverStatus: 'NUMERICAL_FAILURE',
+        certification: 'NO_FEASIBLE_SOLUTION',
+        result: null,
+        errors: ['Dual bound inverted past incumbent.']
+      })
+    }, state);
+    assert.ok(numFail.success && !numFail.feasible);
+    assert.strictEqual(numFail.optimizationStatus, PREDICTION_STATUS.NUMERICAL_FAILURE);
+    assert.strictEqual(numFail.optimizationStatusLabel, 'Numerical failure');
+    assert.ok(numFail.statusReason.includes('Dual bound'));
+    logPass('MC-30', 'Numerical failure explicitly classified as NUMERICAL_FAILURE');
+  } catch (e) {
+    logFail('MC-30', 'Numerical failure status classification', e.message);
+  }
+
+  // [MC-31] Zero-quantity change produces exact delta = 0 and State B === State A
+  try {
+    clearMscPredictionCache();
+    resetTestState();
+    const ingId = state.ingredients[0].id;
+    const zeroEv = evaluateProposedConsumption(ingId, 0, { threshold: 20.0 }, state);
+    assert.ok(zeroEv.success && zeroEv.feasible);
+    assert.strictEqual(zeroEv.isZeroChange, true);
+    assert.strictEqual(zeroEv.errorDelta, 0);
+    assert.strictEqual(zeroEv.impact, 'unchanged');
+    assert.strictEqual(zeroEv.baselineError, zeroEv.projectedError);
+    logPass('MC-31', 'Zero-quantity change yields exact delta=0 and unchanged impact');
+  } catch (e) {
+    logFail('MC-31', 'Zero-quantity change', e.message);
+  }
+
+  // [MC-32] Multiple consecutive quantity changes, determinism, and full production-state isolation
+  try {
+    clearMscPredictionCache();
+    resetTestState();
+    state.result = { marker: 'original_result' };
+    state.intakeHistory = { '2026-12-28': { totals: { calories: 100 } } };
+    const savedBefore = JSON.stringify({
+      actuals: state.actuals, eatenItems: state.eatenItems,
+      customFoods: state.customFoods, result: state.result,
+      intakeHistory: state.intakeHistory, maxTotalError: state.maxTotalError
+    });
+    const prevLastSolved = global.solver.lastSolvedModel;
+    const chickenId = state.ingredients.find(i => i.name === 'Chicken').id;
+
+    const seq = [50, 150, 300, 150, 50];
+    const results = seq.map(q => evaluateProposedConsumption(chickenId, q, { threshold: 25.0 }, state));
+    assert.ok(results.every(r => r.success && r.feasible));
+    // Determinism across repeated evaluations
+    assert.strictEqual(results[0].projectedError, results[4].projectedError);
+    assert.strictEqual(results[1].projectedError, results[3].projectedError);
+    assert.strictEqual(results[4].proposedFromCache, true, 'Repeat quantity must hit cache');
+    assert.strictEqual(results[3].proposedFromCache, true, 'Repeat quantity must hit cache');
+
+    const savedAfter = JSON.stringify({
+      actuals: state.actuals, eatenItems: state.eatenItems,
+      customFoods: state.customFoods, result: state.result,
+      intakeHistory: state.intakeHistory, maxTotalError: state.maxTotalError
+    });
+    assert.strictEqual(savedAfter, savedBefore, 'Live state must remain completely untouched');
+    assert.strictEqual(global.solver.lastSolvedModel, prevLastSolved, 'solver.lastSolvedModel must be restored');
+    logPass('MC-32', 'Consecutive changes deterministic, cached, and isolated from live state & solver singleton');
+  } catch (e) {
+    logFail('MC-32', 'Consecutive changes, determinism & isolation', e.message);
+  }
+
+  // [MC-33] Cache invalidation on constraint changes and nutritional target changes
+  try {
+    clearMscPredictionCache();
+    resetTestState();
+    const chickenId = state.ingredients.find(i => i.name === 'Chicken').id;
+
+    const r1 = evaluateProposedConsumption(chickenId, 200, { threshold: 25.0 }, state);
+    const stats1 = getMscPredictionCacheStats();
+    assert.strictEqual(r1.baselineFromCache, false);
+    assert.strictEqual(r1.proposedFromCache, false);
+    assert.ok(stats1.size >= 2);
+
+    // Identical state -> cache hit
+    const r1b = evaluateProposedConsumption(chickenId, 200, { threshold: 25.0 }, state);
+    assert.strictEqual(r1b.baselineFromCache, true);
+    assert.strictEqual(r1b.proposedFromCache, true);
+
+    // Change target -> MUST invalidate cache and recompute
+    state.targets.calories = 1800;
+    const r2 = evaluateProposedConsumption(chickenId, 200, { threshold: 25.0 }, state);
+    assert.strictEqual(r2.baselineFromCache, false, 'Target change must miss cache for baseline');
+    assert.strictEqual(r2.proposedFromCache, false, 'Target change must miss cache for proposed');
+    assert.ok(Math.abs(r2.projectedError - r1.projectedError) > 1e-4, 'Target change must produce updated prediction');
+
+    // Change constraint -> MUST invalidate cache and recompute
+    state.ingredients.find(i => i.name === 'Yuca').maxServings = 2;
+    const r3 = evaluateProposedConsumption(chickenId, 200, { threshold: 25.0 }, state);
+    assert.strictEqual(r3.baselineFromCache, false, 'Constraint change must miss cache for baseline');
+    assert.strictEqual(r3.proposedFromCache, false, 'Constraint change must miss cache for proposed');
+    assert.ok(Math.abs(r3.projectedError - r2.projectedError) > 1e-4, 'Constraint change must produce updated prediction');
+
+    logPass('MC-33', 'Cache hits on identical state & invalidates on target/constraint changes');
+  } catch (e) {
+    logFail('MC-33', 'Cache invalidation on target/constraint changes', e.message);
+  }
+
+  // [MC-34] Real ingredients.json 6ZCT at 20% and 25%: dual maxima + boundary verification
+  try {
+    clearMscPredictionCache();
+    const realData = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../ingredients.json'), 'utf8'));
+    for (const tau of [20.0, 25.0]) {
+      const msc = findMaxIngredientConsumption('6ZCT', { threshold: tau }, realData);
+      assert.ok(msc.success && msc.feasible, `Expected feasible 6ZCT at tau=${tau}`);
+      assert.ok(msc.theoreticalMaxQuantity > msc.maxQuantity,
+        `tau=${tau}: theoretical (${msc.theoreticalMaxQuantity}) should exceed prod (${msc.maxQuantity})`);
+      assert.strictEqual(msc.boundaryCertification, BOUNDARY_CERTIFICATION.GRID_REFINED);
+      assert.strictEqual(msc.isExactBoundary, false);
+      assert.ok(msc.gridStep > 0);
+      assert.ok(msc.evaluatedPointCount >= 2);
+      assert.strictEqual(msc.highestVerifiedPassingQuantity, msc.maxQuantity);
+      assert.ok(msc.nearestVerifiedFailingQuantity !== null && msc.nearestVerifiedFailingQuantity > msc.maxQuantity);
+      // Compare boundary verification directly against independent production solveModel()
+      const bv = msc.boundaryVerification;
+      assert.ok(bv && bv.atMax && bv.atMax.compatible && bv.atMax.totalError <= tau + 1e-6);
+      assert.ok(bv.aboveMax && !bv.aboveMax.compatible && bv.aboveMax.totalError > tau - 1e-6);
+      const locked = JSON.parse(JSON.stringify(realData));
+      locked.actuals = { plan_6ZCT: { actualQuantity: msc.maxQuantity, unit: 'g', isActual: true } };
+      const prod = solveModel(locked, { validate: false });
+      assert.ok(prod.feasible);
+      assert.ok(Math.abs(calculateTotalError(prod.result) - bv.atMax.totalError) < 1e-6);
+    }
+    logPass('MC-34', '6ZCT tau=20%/25%: theoretical > prod max, GRID_REFINED, boundary verification exact vs Solve');
+  } catch (e) {
+    logFail('MC-34', '6ZCT 20%/25% dual maxima & boundary verification', e.message);
+  }
+
+  // [MC-35] Real ingredients.json 0AP8 disconnected feasible island (tau = 20.4%)
+  try {
+    clearMscPredictionCache();
+    const realData = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../ingredients.json'), 'utf8'));
+    const tau = 20.4;
+    const msc = findMaxIngredientConsumption('0AP8', { threshold: tau }, realData);
+    assert.ok(msc.success && msc.feasible);
+    assert.strictEqual(msc.boundaryCertification, BOUNDARY_CERTIFICATION.GRID_REFINED);
+    // 0AP8 peaks at ~30g (20.81% > 20.4%) and dips back below 20.4% near 55-61g!
+    // Downward 16-point grid MUST discover the upper island (> 50g), unlike naive binary search!
+    assert.ok(msc.maxQuantity >= 50, `Downward grid must find upper island >= 50g (got ${msc.maxQuantity})`);
+    assert.ok(msc.totalError <= tau + 1e-6);
+    assert.ok(msc.evaluatedPoints.some(p => p.quantity >= 25 && p.quantity <= 35 && !p.compatible) || msc.maxQuantity >= 55);
+    assert.ok(msc.boundaryVerification?.atMax?.compatible);
+    assert.ok(msc.boundaryVerification?.aboveMax && !msc.boundaryVerification.aboveMax.compatible);
+    logPass('MC-35', `0AP8 disconnected island discovered at ${msc.maxQuantity}g (err=${msc.totalError.toFixed(3)}% <= ${tau}%, evals=${msc.evaluatedPointCount})`);
+  } catch (e) {
+    logFail('MC-35', '0AP8 disconnected feasible island', e.message);
+  }
+
+  // [MC-36] Discrete complete downward scan (EXACT_DISCRETE_SCAN)
+  try {
+    clearMscPredictionCache();
+    resetTestState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60 };
+    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
+    state.ingredients = [
+      { id: 'DBAS', name: 'Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      { id: 'DITG', name: 'Discrete Item', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, minServings: 0, maxServings: 5, quantityMode: 'discrete', availability: 'normal' }
+    ];
+    // Inject a deterministic mock solver that rejects servings 5 and 4 as EXCEEDS_THRESHOLD, passes 3
+    const realSolve = solveModel;
+    const mockSolve = (sObj, opts) => {
+      const lockedQty = sObj?.actuals?.plan_DITG?.actualQuantity;
+      const out = realSolve(sObj, opts);
+      if (lockedQty === 500 || lockedQty === 400) {
+        // Force a valid feasible solution with error > threshold
+        const badResult = JSON.parse(JSON.stringify(out.result));
+        badResult.combinedDeviations.calories = {
+          ...badResult.combinedDeviations.calories,
+          percentage: 25.0,
+          actual: 2500,
+          signedDifference: 500,
+          met: false,
+          status: 'above'
+        };
+        return { ...out, result: badResult };
+      }
+      return out;
+    };
+    const msc = findMaxIngredientConsumption('DITG', { threshold: 5.0, solve: mockSolve, useCache: false }, state);
+    assert.ok(msc.success && msc.feasible);
+    assert.strictEqual(msc.theoreticalMaxQuantity, 5);
+    assert.strictEqual(msc.maxQuantity, 3);
+    assert.strictEqual(msc.boundaryCertification, BOUNDARY_CERTIFICATION.EXACT_DISCRETE_SCAN);
+    assert.strictEqual(msc.isExactBoundary, true);
+    assert.ok(msc.boundaryVerification.atMax.compatible);
+    assert.ok(msc.boundaryVerification.aboveMax && !msc.boundaryVerification.aboveMax.compatible);
+    assert.ok(msc.boundaryVerification.belowMax && msc.boundaryVerification.belowMax.compatible);
+    logPass('MC-36', 'Discrete downward scan certified EXACT_DISCRETE_SCAN (theo=5, prod=3 serv)');
+  } catch (e) {
+    logFail('MC-36', 'Discrete complete downward scan', e.message);
+  }
+
+  // [MC-37] Timeout/numerical failure during boundary search -> SEARCH_INCOMPLETE (never failing/infeasible)
+  try {
+    clearMscPredictionCache();
+    resetTestState();
+    state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60 };
+    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
+    state.ingredients = [
+      { id: 'TBAS', name: 'Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      { id: 'TITM', name: 'Discrete Test', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, minServings: 0, maxServings: 5, quantityMode: 'discrete', availability: 'normal' }
+    ];
+    const realSolve = solveModel;
+    const timeoutAtTopSolve = (sObj, opts) => {
+      if (sObj?.actuals?.plan_TITM?.actualQuantity === 500) {
+        return {
+          feasible: false,
+          hasFeasibleIncumbent: false,
+          isProvenInfeasible: false,
+          isOptimal: false,
+          solverStatus: 'TIMEOUT_NO_INCUMBENT',
+          terminationReason: 'TIMEOUT_NO_INCUMBENT',
+          result: null,
+          errors: ['Timed out at 5 servings.']
+        };
+      }
+      return realSolve(sObj, opts);
+    };
+    const msc = findMaxIngredientConsumption('TITM', { threshold: 5.0, solve: timeoutAtTopSolve, useCache: false }, state);
+    assert.ok(msc.success && msc.feasible);
+    assert.strictEqual(msc.maxQuantity, 4);
+    assert.strictEqual(msc.boundaryCertification, BOUNDARY_CERTIFICATION.SEARCH_INCOMPLETE,
+      'Indeterminate TIMEOUT above max must produce SEARCH_INCOMPLETE, never EXACT_DISCRETE_SCAN');
+    assert.strictEqual(msc.isExactBoundary, false);
+    assert.ok(msc.evaluatedPoints.some(p => p.indeterminate && p.optimizationStatus === PREDICTION_STATUS.TIMEOUT));
+    logPass('MC-37', 'Timeout above max yields SEARCH_INCOMPLETE (never treated as failing)');
+  } catch (e) {
+    logFail('MC-37', 'Timeout handling during boundary search', e.message);
+  }
+
+  // [MC-38] UI renders theoretical vs production max, certification, resolution & boundary verification (monochrome)
+  try {
+    clearMscPredictionCache();
+    const realData = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../ingredients.json'), 'utf8'));
+    const prevStateSnap = {
+      targets: state.targets, targetModes: state.targetModes, meals: state.meals,
+      ingredients: state.ingredients, mealConstraints: state.mealConstraints,
+      weights: state.weights, penalties: state.penalties, maxTotalError: state.maxTotalError,
+      micronutrientOptimization: state.micronutrientOptimization,
+      actuals: state.actuals, eatenItems: state.eatenItems, customFoods: state.customFoods
+    };
+    Object.assign(state, {
+      targets: JSON.parse(JSON.stringify(realData.targets)),
+      targetModes: JSON.parse(JSON.stringify(realData.targetModes)),
+      meals: JSON.parse(JSON.stringify(realData.meals)),
+      ingredients: JSON.parse(JSON.stringify(realData.ingredients)),
+      mealConstraints: JSON.parse(JSON.stringify(realData.mealConstraints)),
+      weights: JSON.parse(JSON.stringify(realData.weights)),
+      penalties: JSON.parse(JSON.stringify(realData.penalties || {})),
+      maxTotalError: 25,
+      micronutrientOptimization: JSON.parse(JSON.stringify(realData.micronutrientOptimization)),
+      actuals: {}, eatenItems: {}, customFoods: []
+    });
+    const dom = {
+      'max-consumption-id-input': makeMockEl('max-consumption-id-input'),
+      'max-consumption-threshold-input': makeMockEl('max-consumption-threshold-input'),
+      'max-consumption-check-input': makeMockEl('max-consumption-check-input'),
+      'max-consumption-check-label': makeMockEl('max-consumption-check-label'),
+      'max-consumption-check-unit-display': makeMockEl('max-consumption-check-unit-display'),
+      'max-consumption-limit-input': makeMockEl('max-consumption-limit-input'),
+      'max-consumption-limit-label': makeMockEl('max-consumption-limit-label'),
+      'max-consumption-unit-display': makeMockEl('max-consumption-unit-display'),
+      'max-consumption-respect-bounds': makeMockEl('max-consumption-respect-bounds'),
+      'calc-max-consumption-btn': makeMockEl('calc-max-consumption-btn'),
+      'max-consumption-preview': makeMockEl('max-consumption-preview'),
+      'max-consumption-error': makeMockEl('max-consumption-error'),
+      'max-consumption-result': makeMockEl('max-consumption-result')
+    };
+    const prevDoc = global.document;
+    global.document = { getElementById: (id) => dom[id] || null, querySelector: () => null, querySelectorAll: () => [] };
+    UI.renderMaxConsumptionSection({ resetThreshold: true });
+    dom['max-consumption-id-input'].value = '6ZCT';
+    dom['max-consumption-threshold-input'].value = '25';
+    dom['calc-max-consumption-btn'].click();
+    const htmlOut = dom['max-consumption-result'].innerHTML;
+    global.document = prevDoc;
+    Object.assign(state, prevStateSnap);
+
+    assert.ok(htmlOut.includes('Theoretical max (upper bound)'));
+    assert.ok(htmlOut.includes('Search certification'));
+    assert.ok(htmlOut.includes('Approximate (grid-refined)'));
+    assert.ok(htmlOut.includes('Search resolution'));
+    assert.ok(htmlOut.includes('Passing / nearest failing'));
+    assert.ok(htmlOut.includes('Boundary Verification (Production Solver)'));
+    assert.ok(htmlOut.includes('Below max') && htmlOut.includes('At max') && htmlOut.includes('Above max'));
+    logPass('MC-38', 'UI renders theoretical vs prod max, certification, resolution & boundary verification');
+  } catch (e) {
+    logFail('MC-38', 'UI dual-maxima & certification display', e.message);
   }
 
   resetTestState();

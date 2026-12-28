@@ -7345,7 +7345,9 @@ export const UI = {
 
     if (!calcBtn.dataset.maxConsumptionBound) {
       calcBtn.dataset.maxConsumptionBound = 'true';
+      let mscRequestSeq = 0;
       calcBtn.addEventListener('click', () => {
+        const currentRequestId = ++mscRequestSeq;
         if (resultEl) {
           resultEl.classList.add('hidden');
           resultEl.innerHTML = '';
@@ -7394,6 +7396,9 @@ export const UI = {
           },
           state
         );
+
+        // Guard against stale / out-of-order responses
+        if (currentRequestId !== mscRequestSeq) return;
 
         if (!outcome.success) {
           if (errorEl) {
@@ -7576,12 +7581,83 @@ export const UI = {
           ? `<span class="mc-cert-status">Stage A (Max): ${esc(stageCert.stageA?.certification || stageCert.stageA?.solverStatus || '—')} · Stage B (Min Err): ${esc(stageCert.stageB?.certification || stageCert.stageB?.solverStatus || '—')}</span>`
           : '';
 
+        const formatDeltaLabel = (delta) => {
+          if (typeof delta !== 'number' || !Number.isFinite(delta)) return 'Unavailable';
+          if (delta < -0.005) return `−${Math.abs(delta).toFixed(2)}% (Improves plan)`;
+          if (delta > 0.005) return `+${delta.toFixed(2)}% (Worsens plan)`;
+          return '0.00% (Unchanged)';
+        };
+
+        const renderPostOptSummaryRows = (req) => {
+          if (!req) return '';
+          const optStatus = req.optimizationStatusLabel || req.optimizationStatus || 'Unavailable';
+          const baseStatus = req.baseline?.optimizationStatusLabel || req.baseline?.optimizationStatus || 'Unavailable';
+          const baseErrStr = formatErrVal(req.baselineError);
+          const projErrStr = req.feasible ? formatErrVal(req.projectedError) : (req.optimizationStatusLabel || 'Unavailable');
+          const deltaStr = req.feasible ? formatDeltaLabel(req.errorDelta) : 'Unavailable';
+          return `
+            <tr><td class="mc-metric">Optimization status (proposed)</td><td class="mc-val">${esc(optStatus)}</td></tr>
+            <tr><td class="mc-metric">Current optimized deviation (baseline)</td><td class="mc-val">${esc(baseErrStr)} (${esc(baseStatus)})</td></tr>
+            <tr><td class="mc-metric">Projected optimized deviation</td><td class="mc-val">${esc(projErrStr)}</td></tr>
+            <tr><td class="mc-metric">Change in deviation</td><td class="mc-val">${esc(deltaStr)}</td></tr>
+          `;
+        };
+
+        const renderRequestedNotice = (req) => {
+          if (!req) return '';
+          if (req.optimizationStatus === 'FEASIBLE') {
+            return `<div class="mc-notice-box">Feasible solution (optimality not proven): ${esc(req.statusReason || 'Solver returned a valid feasible plan without proving optimality.')}</div>`;
+          }
+          if (req.optimizationStatus === 'TIMEOUT' || req.optimizationStatus === 'NUMERICAL_FAILURE' || req.optimizationStatus === 'INFEASIBLE') {
+            return `<div class="mc-notice-box">${esc(req.optimizationStatusLabel || req.optimizationStatus)}: ${esc(req.statusReason || req.message || 'No reliable optimized prediction available.')}</div>`;
+          }
+          return '';
+        };
+
+        const rc = outcome.requestedCheck;
+        const activeBreakdown = (rc && Array.isArray(rc.perNutrientBreakdown) && rc.perNutrientBreakdown.length > 0)
+          ? rc.perNutrientBreakdown
+          : outcome.perNutrientBreakdown;
+        const activeContributors = (rc && Array.isArray(rc.contributorDetails))
+          ? rc.contributorDetails
+          : outcome.contributors;
+        const activeContribTotal = (rc && Number.isFinite(rc.projectedError))
+          ? rc.projectedError
+          : outcome.totalError;
+        const activeBreakdownTitle = (rc && rc.feasible)
+          ? 'Post-Optimization Seven-Dimension Breakdown (Checked Amount)'
+          : 'Seven-Dimension Nutritional Breakdown';
+
+        const renderBreakdownWithTitle = (rows, titleText) => {
+          const tableHtml = renderBreakdownTable(rows);
+          if (!tableHtml || !titleText) return tableHtml;
+          return tableHtml.replace('Seven-Dimension Nutritional Breakdown', esc(titleText));
+        };
+
         if (outcome.status === 'SOLVER_FAILURE') {
+          const failureLabel = outcome.optimizationStatusLabel || outcome.solverStatus || 'Solver failure';
+          const failureRows = rc
+            ? `
+              <div class="table-responsive">
+                <table class="max-consumption-table">
+                  <thead><tr><th>Metric</th><th>Result</th></tr></thead>
+                  <tbody>
+                    <tr><td class="mc-metric">Ingredient</td><td class="mc-val">${esc(outcome.ingredientName)} (${esc(outcome.ingredientId)})</td></tr>
+                    ${renderPostOptSummaryRows(rc)}
+                  </tbody>
+                </table>
+              </div>
+              ${renderRequestedNotice(rc)}
+              ${rc.feasible ? renderContributors(activeContributors, activeContribTotal) : ''}
+              ${rc.feasible ? renderBreakdownWithTitle(activeBreakdown, activeBreakdownTitle) : ''}
+            `
+            : '';
           resultEl.innerHTML = `
             <div class="mc-header-row">
-              <div class="mc-result-badge mc-badge-neutral">SOLVER FAILURE — RELIABILITY CHECK FAILED</div>
+              <div class="mc-result-badge mc-badge-neutral">${esc(failureLabel.toUpperCase())} — RELIABILITY CHECK FAILED</div>
             </div>
-            <div class="mc-result-details">${esc(outcome.error || outcome.message || 'Optimization did not converge reliably.')}</div>
+            <div class="mc-result-details">${esc(outcome.statusReason || outcome.error || outcome.message || 'Optimization did not converge reliably.')}</div>
+            ${failureRows}
           `;
           resultEl.className = 'max-consumption-result mc-outcome-failure';
           return;
@@ -7589,34 +7665,106 @@ export const UI = {
 
         const threshPct = outcome.threshold.toFixed(2);
         const evalCount = outcome.errorDetails?.evaluatedNutrients?.length ?? 0;
-        const unkList = Array.isArray(outcome.unknownNutrients) ? outcome.unknownNutrients : [];
+        const unkList = (rc && Array.isArray(rc.unknownNutrients) && rc.unknownNutrients.length > 0)
+          ? rc.unknownNutrients
+          : (Array.isArray(outcome.unknownNutrients) ? outcome.unknownNutrients : []);
         const unkHtml = unkList.length > 0
           ? `<div class="mc-notice-box">Unknown / unevaluable configured nutrient(s): ${esc(unkList.map(u => `${u.label || u.nutrient} (${u.reason || 'missing_intake'})`).join(', '))}. Missing data is never treated as 0.</div>`
           : '';
 
-        const rc = outcome.requestedCheck;
         let requestedRows = '';
         if (rc) {
           const reqQtyStr = outcome.measurementMode === 'discrete'
             ? formatServingLabel(rc.quantity, 2)
             : `${formatQuantity(rc.quantity)} ${esc(rc.unit)}`;
-          const reqErrStr = formatErrVal(rc.totalError);
           const reqBoundNote = !rc.withinBounds && rc.boundViolations.length > 0
             ? ` · ${esc(rc.boundViolations[0])}`
             : '';
           requestedRows = `
             <tr><td class="mc-metric">Checked amount</td><td class="mc-val">${reqQtyStr} — ${rc.compatible ? 'WITHIN LIMITS' : 'EXCEEDS LIMITS'}${reqBoundNote}</td></tr>
-            <tr><td class="mc-metric">Error at checked amount</td><td class="mc-val">${esc(reqErrStr)}</td></tr>
+            ${renderPostOptSummaryRows(rc)}
           `;
         }
 
-        if (!outcome.feasible || outcome.status === 'INFEASIBLE') {
-          const minErrStr = outcome.feasible ? formatErrVal(outcome.totalError) : (Number.isFinite(outcome.totalError) ? `${outcome.totalError.toFixed(2)}%` : 'Infeasible');
+        const fmtQtyUnit = (q) => (q === null || q === undefined || !Number.isFinite(q))
+          ? '—'
+          : (outcome.measurementMode === 'discrete'
+            ? formatServingLabel(q, 2)
+            : `${formatQuantity(q)} ${outcome.unit}`);
+
+        const renderSearchMetaRows = () => {
+          const rows = [];
+          if (typeof outcome.theoreticalMaxQuantity === 'number' && Number.isFinite(outcome.theoreticalMaxQuantity)) {
+            const theoErr = (typeof outcome.theoreticalMinError === 'number' && Number.isFinite(outcome.theoreticalMinError))
+              ? ` (${outcome.theoreticalMinError.toFixed(2)}% min err; upper bound, not guaranteed under production objective)`
+              : ' (upper bound, not guaranteed under production objective)';
+            rows.push(`<tr><td class="mc-metric">Theoretical max (upper bound)</td><td class="mc-val mc-val-muted">${esc(fmtQtyUnit(outcome.theoreticalMaxQuantity))}${esc(theoErr)}</td></tr>`);
+          }
+          if (outcome.boundaryCertification) {
+            const exactLabel = outcome.isExactBoundary ? 'Exact' : 'Approximate';
+            const certText = outcome.boundaryCertificationLabel || outcome.boundaryCertification;
+            rows.push(`<tr><td class="mc-metric">Search certification</td><td class="mc-val">${esc(certText)} · ${esc(exactLabel)}</td></tr>`);
+          }
+          if (outcome.searchCoverage) {
+            const sc = outcome.searchCoverage;
+            const resText = sc.mode === 'discrete'
+              ? `1 serving step · ${outcome.evaluatedPointCount ?? sc.gridPoints} point(s) evaluated`
+              : (sc.gridStep > 0
+                ? `${formatQuantity(sc.gridStep)} ${outcome.unit} coarse step (${sc.gridPoints}-pt grid) · ${outcome.evaluatedPointCount ?? sc.gridPoints} point(s) evaluated`
+                : `${outcome.evaluatedPointCount ?? 1} point(s) evaluated (upper bound verified)`);
+            rows.push(`<tr><td class="mc-metric">Search resolution</td><td class="mc-val mc-val-muted">${esc(resText)}</td></tr>`);
+            if (sc.mode === 'continuous' && outcome.highestVerifiedPassingQuantity !== null && outcome.highestVerifiedPassingQuantity !== undefined) {
+              const failStr = (outcome.nearestVerifiedFailingQuantity !== null && outcome.nearestVerifiedFailingQuantity !== undefined)
+                ? fmtQtyUnit(outcome.nearestVerifiedFailingQuantity)
+                : 'None in range';
+              rows.push(`<tr><td class="mc-metric">Passing / nearest failing</td><td class="mc-val mc-val-muted">${esc(fmtQtyUnit(outcome.highestVerifiedPassingQuantity))} / ${esc(failStr)}</td></tr>`);
+            }
+          }
+          return rows.join('');
+        };
+
+        const renderBoundaryVerificationBlock = () => {
+          const bv = outcome.boundaryVerification;
+          if (!bv || !bv.atMax) return '';
+          const fmtPt = (label, pt) => {
+            if (!pt) return `<tr><td>${esc(label)}</td><td class="mc-num">—</td><td class="mc-num">—</td><td>Outside valid bounds</td></tr>`;
+            const errStr = pt.feasible ? formatErrVal(pt.totalError) : (pt.optimizationStatusLabel || 'Unavailable');
+            const st = pt.indeterminate
+              ? `${pt.optimizationStatusLabel || 'Indeterminate'} (not failing)`
+              : (pt.compatible ? 'Within limits' : (pt.feasible ? 'Exceeds threshold' : 'Infeasible'));
+            return `<tr><td>${esc(label)}</td><td class="mc-num">${esc(fmtQtyUnit(pt.quantity))}</td><td class="mc-num">${esc(errStr)}</td><td>${esc(st)}</td></tr>`;
+          };
+          return `
+            <div class="mc-block">
+              <div class="mc-section-title">Boundary Verification (Production Solver)</div>
+              <div class="table-responsive">
+                <table class="max-consumption-table">
+                  <thead><tr><th>Point</th><th class="mc-num">Quantity</th><th class="mc-num">7D Error</th><th>Status</th></tr></thead>
+                  <tbody>
+                    ${fmtPt('Below max', bv.belowMax)}
+                    ${fmtPt('At max', bv.atMax)}
+                    ${fmtPt('Above max', bv.aboveMax)}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          `;
+        };
+
+        if (!outcome.feasible || outcome.status === 'INFEASIBLE' || outcome.status === 'SEARCH_INCOMPLETE') {
+          const isIncomplete = outcome.status === 'SEARCH_INCOMPLETE' || outcome.boundaryCertification === 'SEARCH_INCOMPLETE';
+          const minErrStr = Number.isFinite(outcome.minErrorAtMax)
+            ? `${outcome.minErrorAtMax.toFixed(2)}%`
+            : (Number.isFinite(outcome.totalError) ? `${outcome.totalError.toFixed(2)}%` : 'Infeasible');
+          const badgeTitle = isIncomplete
+            ? 'SEARCH INCOMPLETE — BOUNDARY NOT ESTABLISHED'
+            : (rc ? 'INFEASIBLE — EXCEEDS CONSTRAINTS' : 'INFEASIBLE UNDER CONSTRAINTS');
           resultEl.innerHTML = `
             <div class="mc-header-row">
-              <div class="mc-result-badge mc-badge-infeasible">${rc ? 'INFEASIBLE — EXCEEDS CONSTRAINTS' : 'INFEASIBLE UNDER CONSTRAINTS'}</div>
+              <div class="mc-result-badge ${isIncomplete ? 'mc-badge-neutral' : 'mc-badge-infeasible'}">${badgeTitle}</div>
               ${certLineHtml}
             </div>
+            ${renderRequestedNotice(rc)}
             ${unkHtml}
             <div class="table-responsive">
               <table class="max-consumption-table">
@@ -7624,19 +7772,20 @@ export const UI = {
                 <tbody>
                   <tr><td class="mc-metric">Ingredient</td><td class="mc-val">${esc(outcome.ingredientName)} (${esc(outcome.ingredientId)})</td></tr>
                   ${requestedRows}
-                  <tr><td class="mc-metric">Maximum feasible quantity</td><td class="mc-val mc-val-muted">—</td></tr>
+                  <tr><td class="mc-metric">Production-consistent max</td><td class="mc-val mc-val-muted">—</td></tr>
+                  ${renderSearchMetaRows()}
                   <tr><td class="mc-metric">Minimum achievable error</td><td class="mc-val">${esc(minErrStr)}</td></tr>
                   <tr><td class="mc-metric">Maximum allowed error</td><td class="mc-val">${threshPct}% (${evalCount}/7 active)</td></tr>
-                  <tr><td class="mc-metric">Status</td><td class="mc-val">Infeasible (${esc(outcome.limitingReason || 'CONSTRAINTS')})</td></tr>
+                  <tr><td class="mc-metric">Status</td><td class="mc-val">${esc(outcome.boundaryCertificationLabel || outcome.optimizationStatusLabel || 'Infeasible')} (${esc(outcome.limitingReason || 'CONSTRAINTS')})</td></tr>
                   <tr><td class="mc-metric">Limiting constraints</td><td class="mc-val">${limitsListHtml}</td></tr>
                 </tbody>
               </table>
             </div>
-            ${renderContributors(outcome.contributors, outcome.totalError)}
-            ${renderBreakdownTable(outcome.perNutrientBreakdown)}
+            ${renderContributors(activeContributors, activeContribTotal)}
+            ${renderBreakdownWithTitle(activeBreakdown, activeBreakdownTitle)}
             <div class="max-consumption-note">${esc(rc?.message || outcome.message || '')}</div>
           `;
-          resultEl.className = 'max-consumption-result mc-outcome-infeasible';
+          resultEl.className = `max-consumption-result ${isIncomplete ? 'mc-outcome-failure' : 'mc-outcome-infeasible'}`;
           return;
         }
 
@@ -7670,9 +7819,11 @@ export const UI = {
         const isOverallPass = rc ? rc.compatible : true;
         const badgeText = rc
           ? (rc.compatible ? 'FEASIBLE — CHECKED AMOUNT WITHIN LIMITS' : 'EXCEEDS LIMIT — CHECKED AMOUNT UNSAFE')
-          : 'FEASIBLE — MAXIMUM QUANTITY';
+          : (outcome.boundaryCertification === 'SEARCH_INCOMPLETE'
+            ? 'FEASIBLE — SEARCH INCOMPLETE'
+            : (outcome.isExactBoundary === false ? 'FEASIBLE — APPROXIMATE MAXIMUM' : 'FEASIBLE — MAXIMUM QUANTITY'));
         const nonOptimalWarningHtml = outcome.isOptimal === false
-          ? `<div class="mc-notice-box">Optimality note: Solver did not prove optimality (${esc(outcome.solverStatus || outcome.certification || 'NON_OPTIMAL')}). The reported maximum is a verified feasible incumbent and may be below the true feasible limit.</div>`
+          ? `<div class="mc-notice-box">Boundary note: ${esc(outcome.boundaryCertificationLabel || outcome.solverStatus || outcome.certification || 'NON_OPTIMAL')}.${outcome.isExactBoundary === false ? ' Continuous grid search cannot rule out a narrow feasible island smaller than the grid step.' : ''}</div>`
           : '';
 
         resultEl.innerHTML = `
@@ -7680,6 +7831,7 @@ export const UI = {
             <div class="mc-result-badge ${isOverallPass ? 'mc-badge-feasible' : 'mc-badge-infeasible'}">${badgeText}</div>
             ${certLineHtml}
           </div>
+          ${renderRequestedNotice(rc)}
           ${nonOptimalWarningHtml}
           ${unkHtml}
           <div class="table-responsive">
@@ -7690,6 +7842,7 @@ export const UI = {
                 ${requestedRows}
                 <tr><td class="mc-metric">Maximum feasible quantity</td><td class="mc-val mc-val-primary">${maxQtyStr}</td></tr>
                 ${eqServRow}
+                ${renderSearchMetaRows()}
                 <tr><td class="mc-metric">Recommended quantity</td><td class="mc-val">${recQtyStr}${esc(recNote)}</td></tr>
                 <tr><td class="mc-metric">Aggregate error (before → after)</td><td class="mc-val">${esc(errBeforeStr)} → ${esc(errAfterStr)} · ${esc(errDeltaStr)}</td></tr>
                 ${stageARow}
@@ -7700,8 +7853,9 @@ export const UI = {
               </tbody>
             </table>
           </div>
-          ${renderContributors(outcome.contributors, outcome.totalError)}
-          ${renderBreakdownTable(outcome.perNutrientBreakdown)}
+          ${renderBoundaryVerificationBlock()}
+          ${renderContributors(activeContributors, activeContribTotal)}
+          ${renderBreakdownWithTitle(activeBreakdown, activeBreakdownTitle)}
           ${renderTradeoffTable(outcome.tradeoffPoints, outcome.maxQuantity, outcome.recommendedQuantity)}
           ${rc && !rc.compatible ? `<div class="max-consumption-note">${esc(rc.message)}</div>` : ''}
           ${noteHtml}
