@@ -32,7 +32,6 @@ import {
   classifyNutrientDeviationForColor
 } from './nutrients.js';
 import {
-  getUnassignedCustomFoods,
   resolveMealTotals,
   summarizeCustomFoodTotals,
   combineNutrientTotals
@@ -631,33 +630,6 @@ export function formatDailySummary(result, targets = null, customFoods = [], tar
       }
     }
   });
-
-  // Include unassigned custom foods (not linked to any meal)
-  const unassigned = getUnassignedCustomFoods(cfFoods, mealResults);
-  if (unassigned.length > 0) {
-    lines.push('');
-    lines.push('CUSTOM FOODS (UNASSIGNED)');
-    unassigned.forEach(cf => {
-      const cal = typeof cf.calories === 'number' ? Math.round(cf.calories) : '—';
-      const p = typeof cf.protein === 'number' ? formatItemMacro(cf.protein) : '—';
-      const c = typeof cf.carbs === 'number' ? formatItemMacro(cf.carbs) : '—';
-      const f = typeof cf.fat === 'number' ? formatItemMacro(cf.fat) : '—';
-      const mode = resolveFoodQuantityMode(cf);
-      let qtyText;
-      if (mode === QUANTITY_MODES.DISCRETE) {
-        const servSize = resolveServingSize(cf);
-        const effServings = typeof cf.servings === 'number'
-          ? cf.servings
-          : (servSize && typeof cf.amount === 'number' ? cf.amount / servSize : (typeof cf.amount === 'number' ? cf.amount : 1));
-        qtyText = formatServingLabel(effServings, 2);
-      } else {
-        const amt = typeof cf.amount === 'number' ? formatQuantity(cf.amount) : '1';
-        const unit = cf.unit || 'g';
-        qtyText = `${amt} ${unit}`;
-      }
-      lines.push(`Custom · ${cf.name} — ${qtyText} — ${cal} kcal — ${p}P / ${c}C / ${f}F${formatSecondarySuffix(cf)}`);
-    });
-  }
 
   return lines.join('\n');
 }

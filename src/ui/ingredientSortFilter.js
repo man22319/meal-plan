@@ -1,3 +1,4 @@
+// UI: ingredient list sorting and recency (pure sort logic: core/ingredientSort.js)
 import { state } from '../core/state.js';
 import { StateStorage } from '../io/saveState.js';
 import {

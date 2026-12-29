@@ -612,7 +612,7 @@ export function runSodiumFiberPotassiumTestSuite() {
       domMap.set(id, el);
       return el;
     };
-    ['results-section', 'meal-result-cards', 'unassigned-custom-cards', 'consumption-container', 'daily-summary', 'nutrition-hero-container', 'history-table-container', 'history-count-badge'].forEach(makeEl);
+    ['results-section', 'meal-result-cards', 'consumption-container', 'daily-summary', 'nutrition-hero-container', 'history-table-container', 'history-count-badge'].forEach(makeEl);
 
     global.document = {
       getElementById: (id) => domMap.get(id) || null,

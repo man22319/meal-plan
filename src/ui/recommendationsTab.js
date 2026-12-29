@@ -1,3 +1,4 @@
+// UI: recommendations tab (logic: recommendation/)
 import { state, generateStateFingerprint } from '../core/state.js';
 import { getRecommendationsAsync, applyRecommendation } from '../recommendation/recommendation.js';
 import { computeGapChanges, foodAmount, formatPayoff } from '../recommendation/payoff.js';

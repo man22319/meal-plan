@@ -93,3 +93,13 @@ test('an impossible hard limit is infeasible, not a timeout', () => {
 });
 
 if (failed) process.exitCode = 1;
+
+{
+  const { getCustomFoodsForMeal } = await import('../src/core/customFoods.js');
+  const assert = (await import('node:assert')).default;
+  const plan = [{ id: 'plan', name: 'Plan', pct: 100 }];
+  const foods = [null, '', 'unassigned', 'Lunch', 'plan'].map((meal, i) => ({ id: `cf${i}`, meal }));
+  assert.strictEqual(getCustomFoodsForMeal(plan[0], foods, plan).length, foods.length,
+    'every custom food belongs to the single plan');
+  console.log('[PASS] single plan claims every custom food');
+}

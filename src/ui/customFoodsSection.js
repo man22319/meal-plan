@@ -1,3 +1,4 @@
+// UI: custom and measured food entry
 import { state, findIngredientById } from '../core/state.js';
 import { StateStorage } from '../io/saveState.js';
 import {
@@ -7,7 +8,6 @@ import {
   createCustomFoodFromIngredient,
   aggregateCustomFoods,
   recordPartialConsumption,
-  resolveMeal,
   UNIT_OPTIONS,
   buildCustomFoodPayloadFromForm,
   resolveIngredientMeasurement,
@@ -82,10 +82,6 @@ export function renderCustomFoods() {
   }
 
   listEl.innerHTML = state.customFoods.map(cf => {
-    // Find assigned meal name
-    const resolved = resolveMeal(cf.meal, state.meals);
-    const mealName = resolved ? resolved.name : 'Unassigned';
-
     // Format macros
     const isEstCal = cf.confidence?.calories === 'estimated';
     const isEstPro = cf.confidence?.protein === 'estimated';
@@ -160,9 +156,8 @@ export function renderCustomFoods() {
         <div class="custom-food-entry-top">
           <div class="custom-food-title-wrap">
             <span class="custom-food-name">${esc(cf.name)}</span>
-            <span class="custom-food-sub">${esc(qtyLabel)} · ${esc(mealName)}</span>
+            <span class="custom-food-sub">${esc(qtyLabel)}</span>
           </div>
-          <span class="custom-food-meal-tag">${esc(mealName)}</span>
         </div>
         <div class="custom-food-macros">
           <span class="cf-stat-item">${calStr}</span>

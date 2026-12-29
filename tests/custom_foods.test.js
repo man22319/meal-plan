@@ -20,7 +20,6 @@ import {
   getRecordedValue,
   recordPartialConsumption,
   getCustomFoodsForMeal,
-  getUnassignedCustomFoods,
   resolveMealTotals,
   resolveCustomFoodRangeInput,
   buildCustomFoodPayloadFromForm
@@ -719,7 +718,7 @@ export function runCustomFoodsTestSuite() {
   assert.strictEqual(snap.items[0].ingredientName, 'Avocado Toast');
   assert.strictEqual(snap.items[0].isCustomFood, true);
   assert.strictEqual(snap.items[0].customFoodId, state.customFoods[0].id);
-  assert.strictEqual(snap.items[0].mealName, 'Unassigned');
+  assert.strictEqual(snap.items[0].mealName, 'Plan');
   assert.strictEqual(snap.items[0].mealId, null);
   assert.strictEqual(snap.totals.calories, 350);
   assert.strictEqual(snap.totals.protein, 10);
@@ -833,7 +832,7 @@ export function runCustomFoodsTestSuite() {
 
   const appleEntries = snap.items.filter(i => i.ingredientName === 'Apple');
   assert.strictEqual(appleEntries.length, 1);
-  assert.strictEqual(appleEntries[0].mealName, 'Unassigned');
+  assert.strictEqual(appleEntries[0].mealName, 'Plan');
   assert.strictEqual(appleEntries[0].mealId, null);
 
   console.log('[CF-24] Multiple Custom Foods & Duplicate Counting Invariant: PASSED');
@@ -1156,7 +1155,7 @@ export function runCustomFoodsTestSuite() {
   const bfCf = getCustomFoodsForMeal(state.meals[0], state.customFoods, state.meals);
   const luCf = getCustomFoodsForMeal(state.meals[1], state.customFoods, state.meals);
   const dnCf = getCustomFoodsForMeal(state.meals[2], state.customFoods, state.meals);
-  const unCf = getUnassignedCustomFoods(state.customFoods, state.meals);
+  const unCf = state.customFoods.filter(cf => !state.meals.some(m => getCustomFoodsForMeal(m, [cf], state.meals).length));
   assert.strictEqual(bfCf.length, 1);
   assert.strictEqual(bfCf[0].name, 'Oat Shake');
   assert.strictEqual(luCf.length, 1);
@@ -1197,7 +1196,7 @@ export function runCustomFoodsTestSuite() {
     domMap.set(id, el);
     return el;
   };
-  ['results-section', 'meal-result-cards', 'unassigned-custom-cards', 'consumption-container', 'daily-summary', 'approx-notice', 'custom-food-infeasible-notice', 'solver-debug-container', 'uneaten-all-btn'].forEach(makeEl);
+  ['results-section', 'meal-result-cards', 'consumption-container', 'daily-summary', 'approx-notice', 'custom-food-infeasible-notice', 'solver-debug-container', 'uneaten-all-btn'].forEach(makeEl);
   global.document = {
     getElementById: (id) => domMap.get(id) || null,
     querySelector: () => null,
@@ -1212,7 +1211,7 @@ export function runCustomFoodsTestSuite() {
   try {
     UI.renderResults({ scroll: false });
     const cardsHtml = domMap.get('meal-result-cards').innerHTML;
-    const unassignedHtml = domMap.get('unassigned-custom-cards').innerHTML;
+    const planHtml = domMap.get('meal-result-cards').innerHTML;
     const summaryHtml = domMap.get('daily-summary').innerHTML;
 
     const bfMeal = state.result.mealResults[0];
@@ -1239,8 +1238,8 @@ export function runCustomFoodsTestSuite() {
         'Mixed optimizer + unknown custom protein must display ≥ prefix');
     }
 
-    // Stale/unrecognized meal custom food appears in Unassigned card
-    assert.ok(unassignedHtml.includes('Orphan Snack'), 'Stale-meal custom food rendered in unassigned card');
+    // Stale/unrecognized meal custom food appears in Plan card
+    assert.ok(planHtml.includes('Orphan Snack'), 'Stale-meal custom food rendered in plan card');
     assert.ok(
       summaryHtml.includes('daily-summary-table') &&
       summaryHtml.includes('Custom') &&

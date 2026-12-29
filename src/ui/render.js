@@ -1,3 +1,4 @@
+// UI: shared UI object and top-level rendering
 import { resolveAvailability, resolvePreference, DEFAULT_PREFERENCE_WEIGHT, DEFAULT_MICRONUTRIENT_OPTIMIZATION, state, generateIngredientId, generateStateFingerprint, ensureIngredientId, COLLAPSE_KEY, COLLAPSE_KEY_PREFIX } from '../core/state.js';
 
 import { StateStorage } from '../io/saveState.js';
@@ -1058,8 +1059,6 @@ export const UI = {
     if (uneatenAllBtn) uneatenAllBtn.disabled = true;
     const cardsEl = document.getElementById('meal-result-cards');
     if (cardsEl) cardsEl.innerHTML = '';
-    const unassignedEl = document.getElementById('unassigned-custom-cards');
-    if (unassignedEl) unassignedEl.innerHTML = '';
     const dailySummaryEl = document.getElementById('daily-summary');
     if (dailySummaryEl) dailySummaryEl.innerHTML = '';
     const approxNotice = document.getElementById('approx-notice');

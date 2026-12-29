@@ -1,3 +1,4 @@
+// UI: ingredient appraisal key, pills and detail view
 import { state } from '../core/state.js';
 import { APPRAISAL_METRICS, appraiseIngredient } from '../core/appraiser.js';
 import { formatMathHtml } from '../core/mathRender.js';

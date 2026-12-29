@@ -244,7 +244,6 @@ export function runSection12AuditSuite() {
       'uneaten-all-btn': [],
       'custom-food-infeasible-notice': ['hidden'],
       'meal-result-cards': [],
-      'unassigned-custom-cards': [],
       'consumption-container': [],
       'daily-summary': [],
       'approx-notice': ['hidden'],
@@ -254,7 +253,7 @@ export function runSection12AuditSuite() {
 
       const consHtml = domMap.get('consumption-container').innerHTML;
       const summaryHtml = domMap.get('daily-summary').innerHTML;
-      const unassignedHtml = domMap.get('unassigned-custom-cards').innerHTML;
+      const planHtml = domMap.get('meal-result-cards').innerHTML;
       const approxEl = domMap.get('approx-notice');
 
       // 12.2 Left in plan
@@ -278,9 +277,9 @@ export function runSection12AuditSuite() {
       assert.ok(summaryHtml.includes('>Total</th>') && summaryHtml.includes('>Target</th>'), 'Totals shown against targets');
       assert.strictEqual(approxEl.classList.contains('hidden'), true, 'No macro deviation notice shown when all macros match targets');
 
-      // Bug fix: no 16-digit float leakage in unassigned custom card
-      assert.ok(!unassignedHtml.includes('10.142857142857142'), 'Float tail eliminated in unassigned custom card');
-      assert.ok(unassignedHtml.includes('10.1P') && unassignedHtml.includes('2.5C') && unassignedHtml.includes('3.2F'));
+      // Bug fix: no 16-digit float leakage in plan card
+      assert.ok(!planHtml.includes('10.142857142857142'), 'Float tail eliminated in plan card');
+      assert.ok(planHtml.includes('10.1P') && planHtml.includes('2.5C') && planHtml.includes('3.2F'));
     });
 
     console.log('[S12-2] Left in plan, Daily Summary merge, zero-dev footer & float rounding: PASSED');

@@ -1,3 +1,4 @@
+// UI: consumption card and its drafts
 import { state } from '../core/state.js';
 import { StateStorage } from '../io/saveState.js';
 import { applyConsolidatedToIngredients } from '../core/consumptionActions.js';

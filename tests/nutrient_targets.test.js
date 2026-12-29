@@ -490,7 +490,7 @@ export function runNutrientTargetsTestSuite() {
     };
 
     withDom([
-      'results-section', 'meal-result-cards', 'unassigned-custom-cards',
+      'results-section', 'meal-result-cards',
       'consumption-container', 'daily-summary', 'approx-notice',
       'custom-food-infeasible-notice', 'solver-debug-container', 'uneaten-all-btn'
     ], (domMap) => {
@@ -574,7 +574,7 @@ export function runNutrientTargetsTestSuite() {
     };
 
     withDom([
-      'results-section', 'meal-result-cards', 'unassigned-custom-cards',
+      'results-section', 'meal-result-cards',
       'consumption-container', 'daily-summary', 'approx-notice',
       'custom-food-infeasible-notice', 'solver-debug-container', 'uneaten-all-btn'
     ], (domMap) => {
@@ -802,7 +802,7 @@ export function runNutrientTargetsTestSuite() {
 
   test('RR-6: Micronutrient rows display only signed percentage deviation beneath intake and target', () => {
     const domIds = [
-      'results-section', 'meal-result-cards', 'unassigned-custom-cards',
+      'results-section', 'meal-result-cards',
       'consumption-container', 'daily-summary', 'approx-notice',
       'custom-food-infeasible-notice', 'solver-debug-container', 'uneaten-all-btn'
     ];

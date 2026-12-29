@@ -1,3 +1,4 @@
+// UI: HTML and attribute escaping
 export function esc(str) {
   if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
     const d = document.createElement('div');

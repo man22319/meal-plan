@@ -652,6 +652,7 @@ function assertSnapshotInternalConsistency(snap, label = 'snapshot') {
 
 function setupThreeCustomFoodFixture() {
   resetFixture();
+  state.meals = [{ id: 'plan', name: 'Daily Plan', pct: 100 }];
   state.result = {
     mealResults: [
       {
@@ -914,7 +915,7 @@ test('14. Stale snapshot detection: add, edit, reset, re-mark, update, and no fa
   assert.strictEqual(blocked.duplicate, true);
 });
 
-test('15. UI renders visible stale banner, 0 / 2 servings eaten on unassigned card, and custom food consumption controls', () => {
+test('15. UI renders visible stale banner, 0 / 2 servings eaten on plan card, and custom food consumption controls', () => {
   const { toffee } = setupThreeCustomFoodFixture();
   const today = getLocalDateString();
   const savedSnap = createIntakeSnapshot(state, today, '2026-12-28T19:47:00.000Z', { todayDate: today });
@@ -939,7 +940,7 @@ test('15. UI renders visible stale banner, 0 / 2 servings eaten on unassigned ca
     dom.set(id, el);
     return el;
   };
-  ['results-section', 'result-summary', 'meal-result-cards', 'unassigned-custom-cards', 'daily-summary', 'custom-foods-list', 'custom-foods-count', 'custom-foods-totals-container'].forEach(makeEl);
+  ['results-section', 'result-summary', 'meal-result-cards', 'daily-summary', 'custom-foods-list', 'custom-foods-count', 'custom-foods-totals-container'].forEach(makeEl);
   global.document = {
     getElementById: (id) => dom.get(id) || null,
     querySelector: () => null,
@@ -957,10 +958,9 @@ test('15. UI renders visible stale banner, 0 / 2 servings eaten on unassigned ca
     assert.ok(cfHtml.includes('Log Eaten'), 'Custom food must expose partial consumption control');
     assert.ok(dom.get('custom-foods-totals-container').innerHTML.includes('430 kcal'), 'Custom food eaten total excludes 0-eaten food');
 
-    const unassignedHtml = dom.get('unassigned-custom-cards').innerHTML;
-    assert.ok(unassignedHtml.includes('0 / 2 servings eaten'), 'Unassigned card must show 0 / 2 servings eaten');
-    assert.ok(unassignedHtml.includes('NOT EATEN'), 'Unassigned card must badge zero-consumption entry');
-    assert.ok(unassignedHtml.includes('<span class="result-cal-actual">430</span>'), 'Unassigned card total must equal actual consumed calories (430)');
+    const planHtml = dom.get('meal-result-cards').innerHTML;
+    assert.ok(planHtml.includes('0 / 2 servings eaten'), 'Plan card must show 0 / 2 servings eaten');
+    assert.ok(planHtml.includes('NOT EATEN'), 'Plan card must badge zero-consumption entry');
 
     const summaryHtml = dom.get('daily-summary').innerHTML;
     assert.ok(summaryHtml.includes('snapshot-stale-banner'), 'Daily Summary must render visible stale-state banner');

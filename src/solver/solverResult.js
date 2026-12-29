@@ -1,3 +1,4 @@
+// SOLVER RESULT: turn raw solver output into plan results
 import {
   state,
   ensureId,

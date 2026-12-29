@@ -1,3 +1,4 @@
+// UI: formatting for plan adjustments
 import { recalculateSolverResultMicros } from '../solver/solverResult.js';
 import { formatNutrientTarget } from '../core/formatters.js';
 import {

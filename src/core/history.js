@@ -136,8 +136,9 @@ export function aggregateSnapshotMealTotals(items = []) {
   items.forEach(item => {
     if (!item || typeof item !== 'object') return;
     const mealId = item.mealId ?? null;
-    const mealName = item.mealName || 'Unassigned';
-    const mealKey = mealId || mealName || 'unassigned';
+    // 'Unassigned' survives only in snapshots saved before the single plan.
+    const mealName = item.mealName && item.mealName !== 'Unassigned' ? item.mealName : 'Plan';
+    const mealKey = mealId || mealName;
 
     let group = groups.get(mealKey);
     if (!group) {
@@ -277,9 +278,10 @@ function collectCustomFoods(stateObj, claimedKeys = new Set()) {
     // Exclude zero-consumption custom foods from snapshots and eaten-item counts
     if (!(eatenQuantity > 0)) return;
 
-    const resolvedMeal = resolveMeal(cf.meal, stateObj.meals);
+    const planRef = stateObj.meals?.length === 1 ? stateObj.meals[0].id : cf.meal;
+    const resolvedMeal = resolveMeal(planRef, stateObj.meals);
     const mealId = resolvedMeal ? resolvedMeal.id : null;
-    const mealName = resolvedMeal ? resolvedMeal.name : 'Unassigned';
+    const mealName = resolvedMeal ? resolvedMeal.name : 'Plan';
     const foodDefId = cf.foodDefinitionId || cf.foodDefId || null;
 
     const baseServings = (typeof cf.servings === 'number' && Number.isFinite(cf.servings) && cf.servings > 0)

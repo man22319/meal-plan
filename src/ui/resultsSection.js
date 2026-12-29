@@ -1,3 +1,4 @@
+// UI: solve results
 import { state, findIngredientById } from '../core/state.js';
 import { hasAnyConsumptionState } from '../core/consumptionLock.js';
 import { StateStorage } from '../io/saveState.js';
@@ -10,7 +11,6 @@ import { createIntakeSnapshot, recordIntakeSnapshot, compareSnapshotToLiveConsum
 import {
   countConsumedCustomFoods,
   detectInfeasibleDimensions,
-  getUnassignedCustomFoods,
   summarizeCustomFoodTotals,
   combineNutrientTotals,
   resolveMealTotals
@@ -178,7 +178,7 @@ export function renderResults({ scroll = true } = {}) {
     }
   }
 
-  // Shared canonical row renderer for assigned and unassigned custom foods
+  // Shared canonical row renderer for custom foods
   const renderCustomFoodResultRow = (cf, { includeMicros = false } = {}) => {
     const isEstCal = cf.confidence?.calories === 'estimated';
     const isEstPro = cf.confidence?.protein === 'estimated';
@@ -530,87 +530,6 @@ export function renderResults({ scroll = true } = {}) {
     });
 
     _bindTagInspectEvents(cardsEl);
-  }
-
-  // ── Unassigned Custom Foods Result Card ──
-  const unassignedEl = document.getElementById('unassigned-custom-cards');
-  if (unassignedEl) {
-    const unassigned = getUnassignedCustomFoods(state.customFoods, state.meals);
-    if (unassigned.length > 0) {
-      const unassignedTotals = summarizeCustomFoodTotals(unassigned, { meals: state.meals, eatenItems: state.eatenItems });
-      const unassignedRows = unassigned.map(cf => renderCustomFoodResultRow(cf, { includeMicros: false })).join('');
-
-      const fmtUnassignedCal = (val, isUnknown, hasKnown) => {
-        if (!hasKnown || val === null || typeof val !== 'number' || !Number.isFinite(val)) {
-          return '<span class="dim-dash">—</span>';
-        }
-        return `${isUnknown ? '≥' : ''}${Math.round(val)}`;
-      };
-      const fmtUnassignedMacro = (val, isUnknown, hasKnown) => {
-        if (!hasKnown || val === null || typeof val !== 'number' || !Number.isFinite(val)) {
-          return '<span class="dim-dash">—</span>';
-        }
-        return `${isUnknown ? '≥' : ''}${val.toFixed(1)}<span class="unit">g</span>`;
-      };
-      const fmtUnassignedMicro = (val, unit, isUnknown) => {
-        if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
-          return '<span class="dim-dash">—</span>';
-        }
-        const prefix = isUnknown ? '≥' : '';
-        return `${prefix}${formatCleanNutrient(val, { decimals: 1 })}<span class="unit">${unit}</span>`;
-      };
-
-      unassignedEl.innerHTML = `
-        <div class="result-card">
-          <div class="result-card-header">
-            <span class="result-meal-name">CUSTOM FOODS (UNASSIGNED)</span>
-            <span class="result-meal-pct">${unassigned.length} item${unassigned.length > 1 ? 's' : ''}</span>
-          </div>
-          <div class="result-meal-calories">
-            <span class="result-cal-actual">${fmtUnassignedCal(unassignedTotals.calories, unassignedTotals.caloriesUnknown, unassignedTotals.caloriesHasKnown)}</span>
-            <span class="result-cal-target">kcal</span>
-          </div>
-          <div class="result-ingredients-list">
-            <div class="result-group-header">CONSUMED</div>
-            ${unassignedRows}
-          </div>
-          <div class="result-meal-macros">
-            <span class="result-macro-item">
-              <span class="lbl">P</span>
-              <span class="val">${fmtUnassignedMacro(unassignedTotals.protein, unassignedTotals.proteinUnknown, unassignedTotals.proteinHasKnown)}</span>
-            </span>
-            <span class="result-macro-divider"></span>
-            <span class="result-macro-item">
-              <span class="lbl">C</span>
-              <span class="val">${fmtUnassignedMacro(unassignedTotals.carbs, unassignedTotals.carbsUnknown, unassignedTotals.carbsHasKnown)}</span>
-            </span>
-            <span class="result-macro-divider"></span>
-            <span class="result-macro-item">
-              <span class="lbl">F</span>
-              <span class="val">${fmtUnassignedMacro(unassignedTotals.fat, unassignedTotals.fatUnknown, unassignedTotals.fatHasKnown)}</span>
-            </span>
-          </div>
-          <div class="result-meal-micros">
-            <span class="result-micro-item">
-              <span class="lbl">Fib</span>
-              <span class="val">${fmtUnassignedMicro(unassignedTotals.fiber, 'g', unassignedTotals.fiberUnknown)}</span>
-            </span>
-            <span class="result-macro-divider"></span>
-            <span class="result-micro-item">
-              <span class="lbl">Na</span>
-              <span class="val">${fmtUnassignedMicro(unassignedTotals.sodium, 'mg', unassignedTotals.sodiumUnknown)}</span>
-            </span>
-            <span class="result-macro-divider"></span>
-            <span class="result-micro-item">
-              <span class="lbl">K</span>
-              <span class="val">${fmtUnassignedMicro(unassignedTotals.potassium, 'mg', unassignedTotals.potassiumUnknown)}</span>
-            </span>
-          </div>
-        </div>
-      `;
-    } else {
-      unassignedEl.innerHTML = '';
-    }
   }
 
   // Consolidated Consumption Card ("Ate So Far")

@@ -1,3 +1,4 @@
+// UI: solver telemetry view (data: solver/solverStats.js)
 import { state } from '../core/state.js';
 import { getStatsForNerdsSnapshot } from '../solver/solverStats.js';
 import { QUANTITY_MODES, describeFoodQuantity } from '../core/units.js';

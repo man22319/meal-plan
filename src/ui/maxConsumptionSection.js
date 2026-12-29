@@ -1,3 +1,4 @@
+// UI: maximum single-ingredient consumption (math: core/maxConsumption.js)
 import { resolveAvailability, state, findIngredientById, DEFAULT_MAX_TOTAL_ERROR } from '../core/state.js';
 import { findMaxIngredientConsumption } from '../core/maxConsumption.js';
 import { resolveIngredientMeasurement, validateIngredientMacros } from '../core/customFoods.js';

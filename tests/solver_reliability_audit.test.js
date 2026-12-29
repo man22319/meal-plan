@@ -561,7 +561,6 @@ export function runSolverReliabilityAuditTestSuite() {
       'results-placeholder': makeEl(),
       'meal-result-cards': makeEl(),
       'consumption-container': makeEl(),
-      'unassigned-custom-cards': makeEl(),
       'infeasible-notice': makeEl()
     };
     const prevDocument = global.document;

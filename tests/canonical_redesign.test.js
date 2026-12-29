@@ -267,7 +267,7 @@ export function runCanonicalRedesignTestSuite() {
 
     const elements = {};
     const ids = [
-      'results-section', 'uneaten-all-btn', 'meal-result-cards', 'unassigned-custom-cards',
+      'results-section', 'uneaten-all-btn', 'meal-result-cards',
       'consumption-container', 'daily-summary-container', 'approx-notice', 'solver-debug-container',
       'custom-food-infeasible-notice', 'results-meta', 'actual-modal-backdrop'
     ];
@@ -411,8 +411,8 @@ export function runCanonicalRedesignTestSuite() {
     assert.ok(!cardsHtml.includes('(3.00 serv)'), 'No stale (3.00 serv) left on partially consumed discrete shake');
     assert.ok(!cardsHtml.includes('975 mL'), 'Discrete Mocha Shake omits redundant physical mL');
 
-    const unassignedHtml = elements['unassigned-custom-cards'].innerHTML;
-    assert.ok(unassignedHtml.includes('3 servings'), 'Discrete custom food renders servings cleanly');
+    const planHtml = elements['meal-result-cards'].innerHTML;
+    assert.ok(planHtml.includes('3 servings'), 'Discrete custom food renders servings cleanly');
 
     const consHtml = elements['consumption-container'].innerHTML;
     assert.ok(consHtml.includes('3 servings'), 'Consolidated consumption shows planned servings for discrete item');

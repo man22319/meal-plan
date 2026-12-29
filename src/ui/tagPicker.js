@@ -1,3 +1,4 @@
+// UI: tag picker and tag inspector (tag data: core/tags.js)
 import { state, findIngredientById } from '../core/state.js';
 import { StateStorage } from '../io/saveState.js';
 import {

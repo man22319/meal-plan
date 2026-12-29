@@ -1,3 +1,4 @@
+// SOLVER OBJECTIVES: micronutrient objective presets and band parameters
 import { DEFAULT_MICRONUTRIENT_OPTIMIZATION } from '../core/state.js';
 import { PRECISION } from '../core/precision.js';
 import { getPlanningValue } from '../core/customFoods.js';

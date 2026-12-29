@@ -1220,7 +1220,10 @@ export function createCustomFoodFromIngredient(foodDefId, actualQuantity, unit, 
  * Returns true if a custom food entry is assigned to the given meal reference.
  */
 export function isCustomFoodInMeal(cf, mealRef, meals = state.meals) {
-  if (!cf || typeof cf !== 'object' || !cf.meal || !mealRef) return false;
+  if (!cf || typeof cf !== 'object' || !mealRef) return false;
+  // Single plan: every custom food belongs to it, whatever older data recorded.
+  if (Array.isArray(meals) && meals.length === 1) return true;
+  if (!cf.meal) return false;
   if (typeof cf.meal === 'string' && cf.meal.trim().toLowerCase() === 'unassigned') return false;
 
   const mealsList = Array.isArray(meals) ? meals : [];
@@ -1254,18 +1257,6 @@ export function getCustomFoodsForMeal(mealRef, customFoods = null, meals = null)
   if (!mealRef) return [];
   const mealsList = Array.isArray(meals) ? meals : state.meals;
   return foods.filter(cf => isCustomFoodInMeal(cf, mealRef, mealsList));
-}
-
-/**
- * Returns custom food entries not assigned to any meal in the meals list.
- */
-export function getUnassignedCustomFoods(customFoods = null, meals = null) {
-  const foods = Array.isArray(customFoods) ? customFoods : (state.customFoods || []);
-  const mealsList = Array.isArray(meals) ? meals : (state.meals || []);
-  return foods.filter(cf => {
-    if (!cf || !cf.meal) return true;
-    return !mealsList.some(m => isCustomFoodInMeal(cf, m, mealsList));
-  });
 }
 
 /**

@@ -1,3 +1,4 @@
+// UI: weight tab (math: core/weightRegression.js, core/stats.js)
 import { state } from '../core/state.js';
 import {
   getLocalDateString,
