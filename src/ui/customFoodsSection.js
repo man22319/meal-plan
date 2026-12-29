@@ -294,7 +294,7 @@ export function renderCustomFoods() {
 
   // Render actual consumed totals (matches Daily Summary and snapshots)
   if (totalsContainer) {
-    const agg = aggregateCustomFoods(null, state.customFoods, { eatenItems: state.eatenItems });
+    const agg = aggregateCustomFoods(state.customFoods, { eatenItems: state.eatenItems });
     const fmtCfMacroTotal = (bucket, round, suffix) => {
       if (bucket.hasUnknown && !bucket.hasKnown) return `—${suffix === ' kcal' ? '' : suffix}`;
       const prefix = bucket.hasUnknown ? '≥' : '';
@@ -356,7 +356,6 @@ export function openCustomFoodForm(editId = null) {
   const unitVal = isEdit
     ? (isDiscreteInit ? 'serving' : (food.unit || ''))
     : '';
-  const mealVal = isEdit ? (food.meal || '') : '';
 
   const cfFieldDefs = [
     { key: 'calories', short: 'cal', label: 'Calories', step: '1', inputMode: 'numeric', group: 'macro' },

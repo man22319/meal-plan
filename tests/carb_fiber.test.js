@@ -17,12 +17,12 @@ const food = (id, calories, protein, carbs, fat, fiber, extra = {}) => ({
 });
 const state = (ingredients, targets, extra = {}) => ({
   ingredients, targets, targetModes: { calories: 'exact', protein: 'exact', carbs: 'exact', fat: 'exact', fiber: 'min' },
-  meals: [{ id: 'plan', name: 'Plan', pct: 100 }], mealConstraints: { minIngredients: 0, maxIngredients: 12 },
+  mealConstraints: { minIngredients: 0, maxIngredients: 12 },
   weights: { calories: 1, protein: 1, carbs: 0.5, fat: 0.5, macroReconciliation: 0.5, preference: 0 },
   penalties: { simplicity: 0, quantity: 0, boundaryExcess: 0 }, customFoods: [], actuals: {}, eatenItems: {}, ...extra
 });
 const solve = s => { const r = solveModel(s, { validate: false }); assert.ok(r.feasible, String(r.errors)); return r; };
-const items = r => r.result.mealResults[0].items;
+const items = r => r.result.items;
 const close = (a, b, label) => assert.ok(Math.abs(a - b) < 1e-4, `${label}: ${a} != ${b}`);
 const KEYS = ['calories', 'protein', 'carbs', 'fat', 'fiber'];
 
@@ -99,7 +99,7 @@ test('a blank macro is not planned as zero and validation names it', () => {
   assert.ok(Validation.validateIngredients(s).some(e => /blank.*carbs is blank/.test(e)));
   s.ingredients[0].availability = 'out';
   assert.deepStrictEqual(Validation.validateIngredients(s), []);
-  s.actuals = { plan_blank: { actualQuantity: 100 } };
+  s.actuals = { blank: { actualQuantity: 100 } };
   assert.ok(Validation.validateIngredients(s).some(e => /carbs is blank/.test(e)));
 });
 
@@ -113,7 +113,7 @@ test('custom food with unknown carbs stays unknown in combined totals and is not
 
 test('partial consumption is scaled for carbs and fiber', () => {
   const s = state([food('beans', 127, 8.7, 22.8, 0.5, 7.4)], { calories: 300, protein: 20, carbs: 50, fat: 2 }, {
-    eatenItems: { plan_beans: { plannedQuantity: 200, eatenQuantity: 37.5, lockQuantity: 37.5, isLocked: true } }
+    eatenItems: { beans: { plannedQuantity: 200, eatenQuantity: 37.5, lockQuantity: 37.5, isLocked: true } }
   });
   const r = solve(s);
   close(r.result.totals.carbs, 0.375 * 22.8, 'carbs');

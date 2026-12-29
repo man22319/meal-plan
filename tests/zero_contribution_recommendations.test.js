@@ -45,14 +45,14 @@ function realState(ingredients) {
     ingredients: structuredClone(ingredients),
     targets: { calories: 1750, protein: 150, carbs: 170, fat: 50, fiber: 25, sodium: 2300, potassium: 3400 },
     mealConstraints: { minIngredients: 0, maxIngredients: 12 },
-    weights: { calories: 5.1, protein: 5.2, carbs: 4.2, fat: 4.8, mealAllocation: 0, macroReconciliation: 0.5, preference: 3.8 },
+    weights: { calories: 5.1, protein: 5.2, carbs: 4.2, fat: 4.8, macroReconciliation: 0.5, preference: 3.8 },
     maxTotalError: 5,
     micronutrientOptimization: { enabled: true, weight: 1 }
   };
 }
 
 const quantities = result => Object.fromEntries(
-  result.mealResults.flatMap(m => m.items || []).map(i => [i.id, i.quantity])
+  (result.items || []).map(i => [i.id, i.quantity])
 );
 
 function analyze(foods, candidateId) {
@@ -116,7 +116,7 @@ function solve({ stage1, stage2 = 0.1, width = 1e-4, proven = false, protein = 5
     },
     twoStage: twoStage ? { enabled: true, stage1: meta(stage1), stage2: meta(stage2) } : undefined,
     result: {
-      mealResults: [{ items: Object.entries(grams).map(([id, quantity]) => ({ id, quantity, servings: quantity / 100 })) }],
+      items: Object.entries(grams).map(([id, quantity]) => ({ id, quantity, servings: quantity / 100 })),
       combinedDeviations: devs
     }
   };

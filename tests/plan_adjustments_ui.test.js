@@ -26,7 +26,6 @@ function withMockEnv(fn) {
     targetModes: state.targetModes,
     ingredients: state.ingredients,
     customFoods: state.customFoods,
-    meals: state.meals,
     result: state.result
   };
   const elements = {
@@ -144,13 +143,10 @@ test('buildPlanAdjustmentNutritionRows computes full-day Now/After/Change/Target
 
 test('resolveCompletePlanTotals calculates missing micros via existing nutrition functions without mutating input', () => {
   const resultObj = {
-    mealResults: [{
-      id: 'plan',
-      items: [
-        { id: 'A', name: 'Oats', servings: 2, quantity: 80, unit: 'g', calories: 300, protein: 10, carbs: 54, fat: 6 },
-        { id: 'B', name: 'Milk', servings: 1, quantity: 240, unit: 'mL', calories: 120, protein: 8, carbs: 12, fat: 5 }
-      ]
-    }],
+    items: [
+      { id: 'A', name: 'Oats', servings: 2, quantity: 80, unit: 'g', calories: 300, protein: 10, carbs: 54, fat: 6 },
+      { id: 'B', name: 'Milk', servings: 1, quantity: 240, unit: 'mL', calories: 120, protein: 8, carbs: 12, fat: 5 }
+    ],
     totals: { calories: 420, protein: 18, carbs: 66, fat: 11 },
     combinedTotals: { calories: 420, protein: 18, carbs: 66, fat: 11 }
   };
@@ -160,7 +156,7 @@ test('resolveCompletePlanTotals calculates missing micros via existing nutrition
   ];
   const snapshot = JSON.stringify(resultObj);
 
-  const totals = resolveCompletePlanTotals(resultObj, null, ingredients, [], [{ id: 'plan', name: 'Plan', pct: 100 }]);
+  const totals = resolveCompletePlanTotals(resultObj, null, ingredients, []);
   assert.equal(JSON.stringify(resultObj), snapshot, 'must not mutate input result');
   assert.equal(totals.fiber, 8);
   assert.equal(totals.sodium, 110);
@@ -170,24 +166,18 @@ test('resolveCompletePlanTotals calculates missing micros via existing nutrition
 
 test('computePlanFoodChanges reports all other changed foods excluding primary adjustment ingredient', () => {
   const base = {
-    mealResults: [{
-      id: 'plan',
-      items: [
-        { id: 'LATTE', name: 'Premier Protein Latte Shake', servings: 1, quantity: 325, unit: 'mL', quantityMode: 'discrete' },
-        { id: 'OATS', name: 'Oats', servings: 2, quantity: 80, unit: 'g', quantityMode: 'continuous' },
-        { id: 'OLD', name: 'Honey', servings: 1, quantity: 21, unit: 'g', quantityMode: 'continuous' }
-      ]
-    }]
+    items: [
+      { id: 'LATTE', name: 'Premier Protein Latte Shake', servings: 1, quantity: 325, unit: 'mL', quantityMode: 'discrete' },
+      { id: 'OATS', name: 'Oats', servings: 2, quantity: 80, unit: 'g', quantityMode: 'continuous' },
+      { id: 'OLD', name: 'Honey', servings: 1, quantity: 21, unit: 'g', quantityMode: 'continuous' }
+    ]
   };
   const after = {
-    mealResults: [{
-      id: 'plan',
-      items: [
-        { id: 'LATTE', name: 'Premier Protein Latte Shake', servings: 2, quantity: 650, unit: 'mL', quantityMode: 'discrete' },
-        { id: 'OATS', name: 'Oats', servings: 1.5, quantity: 60, unit: 'g', quantityMode: 'continuous' },
-        { id: 'NEW', name: 'Almonds', servings: 1, quantity: 28, unit: 'g', quantityMode: 'continuous' }
-      ]
-    }]
+    items: [
+      { id: 'LATTE', name: 'Premier Protein Latte Shake', servings: 2, quantity: 650, unit: 'mL', quantityMode: 'discrete' },
+      { id: 'OATS', name: 'Oats', servings: 1.5, quantity: 60, unit: 'g', quantityMode: 'continuous' },
+      { id: 'NEW', name: 'Almonds', servings: 1, quantity: 28, unit: 'g', quantityMode: 'continuous' }
+    ]
   };
 
   const changes = computePlanFoodChanges(base, after, { excludeIngredientId: 'LATTE' });
@@ -212,31 +202,24 @@ test('renderRecommendationsTab renders compact monochrome 5-column Plan Adjustme
   withMockEnv((elements) => {
     state.targets = { calories: 2335, protein: 151, carbs: 291, fat: 62, fiber: 25, sodium: 2300, potassium: 3400 };
     state.targetModes = { calories: 'exact', protein: 'exact', carbs: 'exact', fat: 'exact', fiber: 'min', sodium: 'max', potassium: 'min' };
-    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
     state.customFoods = [];
     state.ingredients = [
       { id: 'LATTE', name: 'Premier Protein Latte Shake', servingSize: 325, unit: 'mL', calories: 160, protein: 30, carbs: 5, fat: 3, fiber: 1, sodium: 290, potassium: 420 },
       { id: 'OATS', name: 'Rolled Oats', servingSize: 40, unit: 'g', calories: 150, protein: 5, carbs: 27, fat: 3, fiber: 4, sodium: 0, potassium: 150 }
     ];
     state.result = {
-      mealResults: [{
-        id: 'plan',
-        items: [
-          { id: 'LATTE', name: 'Premier Protein Latte Shake', servings: 1, quantity: 325, unit: 'mL', quantityMode: 'discrete', calories: 160, protein: 30, carbs: 5, fat: 3 },
-          { id: 'OATS', name: 'Rolled Oats', servings: 2, quantity: 80, unit: 'g', quantityMode: 'continuous', calories: 300, protein: 10, carbs: 54, fat: 6 }
-        ]
-      }],
+      items: [
+        { id: 'LATTE', name: 'Premier Protein Latte Shake', servings: 1, quantity: 325, unit: 'mL', quantityMode: 'discrete', calories: 160, protein: 30, carbs: 5, fat: 3 },
+        { id: 'OATS', name: 'Rolled Oats', servings: 2, quantity: 80, unit: 'g', quantityMode: 'continuous', calories: 300, protein: 10, carbs: 54, fat: 6 }
+      ],
       totals: { calories: 460, protein: 40, carbs: 59, fat: 9, fiber: 9, sodium: 290, potassium: 720 }
     };
 
     const candAfterResult = {
-      mealResults: [{
-        id: 'plan',
-        items: [
-          { id: 'LATTE', name: 'Premier Protein Latte Shake', servings: 2, quantity: 650, unit: 'mL', quantityMode: 'discrete', calories: 320, protein: 60, carbs: 10, fat: 6 },
-          { id: 'OATS', name: 'Rolled Oats', servings: 1, quantity: 40, unit: 'g', quantityMode: 'continuous', calories: 150, protein: 5, carbs: 27, fat: 3 }
-        ]
-      }],
+      items: [
+        { id: 'LATTE', name: 'Premier Protein Latte Shake', servings: 2, quantity: 650, unit: 'mL', quantityMode: 'discrete', calories: 320, protein: 60, carbs: 10, fat: 6 },
+        { id: 'OATS', name: 'Rolled Oats', servings: 1, quantity: 40, unit: 'g', quantityMode: 'continuous', calories: 150, protein: 5, carbs: 27, fat: 3 }
+      ],
       // Intentionally omit fiber, sodium, potassium so UI must derive them via existing nutrition functions
       totals: { calories: 470, protein: 65, carbs: 37, fat: 9 },
       combinedTotals: { calories: 470, protein: 65, carbs: 37, fat: 9 }

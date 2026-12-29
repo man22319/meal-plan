@@ -1336,7 +1336,6 @@ export function renderWeightTab() {
               case 'custom_food_without_source_data': return 'custom food without source data';
               case 'missing_custom_food_data': return 'custom food missing nutrient values';
               case 'missing_ingredient_data': return 'ingredient missing nutrient values';
-              case 'no_item_breakdown': return 'legacy totals-only snapshot';
               default: return 'nutritional data unavailable';
             }
           };

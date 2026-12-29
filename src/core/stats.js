@@ -307,27 +307,6 @@ export function calculateIntakeStats(intakeHistory, days = 7, referenceDate = nu
 }
 
 /**
- * Calculates average daily intake metrics over the last `days` window.
- * Preserved for backward compatibility.
- */
-export function calculateAverageIntake(intakeHistory, days = 7, referenceDate = null) {
-  const obs = getIntakeObservations(intakeHistory, days, referenceDate);
-  if (obs.length === 0) return null;
-
-  const stats = calculateIntakeStats(intakeHistory, days, referenceDate);
-  return {
-    count: obs.length,
-    calories: stats.calories.mean,
-    protein: stats.protein.mean,
-    carbs: stats.carbs.mean,
-    fat: stats.fat.mean,
-    fiber: stats.fiber.mean,
-    sodium: stats.sodium.mean,
-    potassium: stats.potassium.mean
-  };
-}
-
-/**
  * Combines weightHistory and intakeHistory via an outer join on calendar dates,
  * returning a unified list sorted descending by date.
  */

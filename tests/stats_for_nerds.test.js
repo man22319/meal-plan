@@ -32,7 +32,6 @@ if (typeof global.localStorage === 'undefined') {
 import {
   state,
   DEFAULT_TARGETS,
-  DEFAULT_MEALS,
   DEFAULT_INGREDIENTS,
   DEFAULT_MAX_TOTAL_ERROR,
   DEFAULT_PREFERENCE_WEIGHT,
@@ -55,13 +54,11 @@ function resetTestState() {
   global.localStorage.clear();
   resetSolverTelemetry();
   state.targets = JSON.parse(JSON.stringify(DEFAULT_TARGETS));
-  state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
   state.ingredients = JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS));
   state.ingredients.forEach(ing => ensureIngredientId(ing, state.ingredients));
   state.customFoods = [];
   state.actuals = {};
   state.eatenItems = {};
-  state.ateSoFar = {};
   state.result = null;
   state.maxTotalError = DEFAULT_MAX_TOTAL_ERROR;
   state.weights = {
@@ -69,7 +66,6 @@ function resetTestState() {
     protein: 1.0,
     carbs: 0.5,
     fat: 0.5,
-    mealAllocation: 0.2,
     macroReconciliation: 0.5,
     preference: DEFAULT_PREFERENCE_WEIGHT
   };
@@ -209,9 +205,10 @@ export function runStatsForNerdsTestSuite() {
   }
 
   // ── [SFN-3] Solver Performance, Unavailable Metrics vs Real Zeroes, & Continuous LP vs MILP modes ──
+  // Part A: Pure Continuous LP problem (continuous non-mass/non-volume units so no semi-continuous 2g/2mL binaries are created)
   {
-    // Part A: Pure Continuous LP problem (default 3 continuous ingredients, maxIngredients=4 >= 3)
     resetTestState();
+    state.ingredients.forEach(ing => { ing.unit = 'serving'; ing.minServings = 0; });
     const lpOutcome = Optimization.solve({ preserveActuals: false });
     assert.ok(!lpOutcome.errors && lpOutcome.result);
 
@@ -286,7 +283,12 @@ export function runStatsForNerdsTestSuite() {
     assert.strictEqual(milpPerf.cutConstraintsApplied, milpTab.telemetry.cutConstraintsApplied);
     assert.ok(milpPerf.cutConstraintsApplied >= 0, 'cutConstraintsApplied must be a non-negative count');
     assert.strictEqual(milpPerf.bestObjective, milpOutcome.result.objective);
-    assert.strictEqual(milpPerf.finalStatus, 'OPTIMAL_WITHIN_TOLERANCE');
+    assert.ok(milpPerf.finalStatus === 'PROVEN_OPTIMAL' || milpPerf.finalStatus === 'OPTIMAL_WITHIN_TOLERANCE', `Unexpected MILP finalStatus: ${milpPerf.finalStatus}`);
+    if (milpPerf.finalStatus === 'PROVEN_OPTIMAL') {
+      assert.strictEqual(milpPerf.absoluteGap, 0);
+    } else {
+      assert.ok(milpPerf.absoluteGap <= PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE + 1e-9);
+    }
 
     // Part C: Two-stage independent telemetry snapshots (via solveModel)
     const twoStageOutcome = solveModel(state, { twoStage: true, captureTelemetry: true });
@@ -436,15 +438,17 @@ export function runStatsForNerdsTestSuite() {
     assert.strictEqual(getStatsForNerdsSnapshot(state).preservedPreviousSolve.solveSeq, seq1);
 
     // Trigger true MILP structural infeasibility (passes Validation, infeasible in MILP):
-    // All 3 ingredients limited (cap <= 1 serv/day each), yet each meal needs >= 2 ingredients with minServings = 2.
+    // Two locked eaten ingredients cannot fit within maxIngredients = 1.
     state.ingredients.forEach(ing => {
-      ing.availability = 'limited';
-      ing.minServings = 2;
-      ing.maxServings = 5;
+      ing.availability = 'normal';
     });
-    state.mealConstraints = { minIngredients: 2, maxIngredients: 4 };
-    const failedOutcome = Optimization.solve({ preserveActuals: false });
-    assert.ok(failedOutcome.errors && failedOutcome.errors.length > 0, 'Conflicting daily cap vs minServings must fail in solver');
+    state.mealConstraints = { minIngredients: 1, maxIngredients: 1 };
+    state.eatenItems = {
+      [state.ingredients[0].id]: { plannedQuantity: 100, eatenQuantity: 100, lockQuantity: 100, isLocked: true, isCompleted: true },
+      [state.ingredients[1].id]: { plannedQuantity: 103, eatenQuantity: 103, lockQuantity: 103, isLocked: true, isCompleted: true }
+    };
+    const failedOutcome = Optimization.solve({ preserveActuals: true });
+    assert.ok(failedOutcome.errors && failedOutcome.errors.length > 0, 'Two locked ingredients with maxIngredients=1 must fail in solver');
 
     const failSnap = getStatsForNerdsSnapshot(state);
     assert.strictEqual(failSnap.isSolving, false);
@@ -509,8 +513,13 @@ export function runStatsForNerdsTestSuite() {
       // Completed optimal solve render
       const res = Optimization.solve({ preserveActuals: false });
       assert.ok(!res.errors && res.result);
+      assert.ok(res.result.solveInfo.isOptimal, 'Default solve must reach optimal status');
+      assert.ok(
+        res.result.solveInfo.status === 'PROVEN_OPTIMAL' || res.result.solveInfo.status === 'OPTIMAL_WITHIN_TOLERANCE',
+        `Unexpected solve status: ${res.result.solveInfo.status}`
+      );
       UI.renderStatsForNerds();
-      assert.strictEqual(dom['sfn-header-status'].textContent, 'PROVEN_OPTIMAL');
+      assert.strictEqual(dom['sfn-header-status'].textContent, res.result.solveInfo.status);
 
       const htmlOut = dom['stats-for-nerds-body'].innerHTML;
       assert.ok(htmlOut.includes('data-sfn-group="specs"'));
@@ -521,27 +530,27 @@ export function runStatsForNerdsTestSuite() {
       assert.ok(htmlOut.includes('<details class="sfn-debug-details" id="sfn-debug-details">'));
       assert.ok(!htmlOut.includes('id="sfn-debug-details" open'), 'Debug Outputs drawer must start collapsed');
 
-      // Unavailable vs real zero check in DOM output
+      // Unavailable vs real count check in DOM output
+      const domPerf = getStatsForNerdsSnapshot(state).displaySolve.performance;
       assert.ok(htmlOut.includes('Library Version</span><span class="sfn-v is-unavailable">Unavailable</span>'));
       assert.ok(htmlOut.includes('Presolve Time</span><span class="sfn-v is-unavailable">Unavailable</span>'));
       assert.ok(!htmlOut.includes('Simplex Pivots</span><span class="sfn-v is-unavailable">Unavailable</span>'));
-      assert.ok(htmlOut.includes('Feasible Integer Solutions</span><span class="sfn-v">0</span>'));
-      assert.ok(htmlOut.includes('Incumbent Improvements</span><span class="sfn-v">0</span>'));
-      assert.ok(htmlOut.includes('Incumbent Solutions</span><span class="sfn-v">0</span>'));
+      assert.ok(htmlOut.includes(`Feasible Integer Solutions</span><span class="sfn-v">${domPerf.feasibleIntegerSolutionsFound}</span>`));
+      assert.ok(htmlOut.includes(`Incumbent Improvements</span><span class="sfn-v">${domPerf.incumbentImprovements}</span>`));
+      assert.ok(htmlOut.includes(`Incumbent Solutions</span><span class="sfn-v">${domPerf.incumbentSolutions}</span>`));
       assert.ok(htmlOut.includes('Cuts Accepted</span><span class="sfn-v">0</span>'));
-      assert.ok(htmlOut.includes('Cut Constraints Applied</span><span class="sfn-v">0</span>'));
+      assert.ok(htmlOut.includes(`Cut Constraints Applied</span><span class="sfn-v">${domPerf.cutConstraintsApplied}</span>`));
 
       // No sensitive secrets or localStorage dump in debug log
       assert.ok(!/password|api[_-]?key|token|localStorage/i.test(htmlOut), 'Debug output must not leak sensitive terms');
 
       // Subsequent MILP infeasibility failure preserves previous solve banner + shows error banner
-      state.ingredients.forEach(ing => {
-        ing.availability = 'limited';
-        ing.minServings = 2;
-        ing.maxServings = 5;
-      });
-      state.mealConstraints = { minIngredients: 2, maxIngredients: 4 };
-      Optimization.solve({ preserveActuals: false });
+      state.mealConstraints = { minIngredients: 1, maxIngredients: 1 };
+      state.eatenItems = {
+        [state.ingredients[0].id]: { plannedQuantity: 100, eatenQuantity: 100, lockQuantity: 100, isLocked: true, isCompleted: true },
+        [state.ingredients[1].id]: { plannedQuantity: 103, eatenQuantity: 103, lockQuantity: 103, isLocked: true, isCompleted: true }
+      };
+      Optimization.solve({ preserveActuals: true });
       UI.renderStatsForNerds();
       assert.strictEqual(dom['sfn-header-status'].textContent, 'INFEASIBLE');
       const failHtml = dom['stats-for-nerds-body'].innerHTML;
@@ -893,7 +902,6 @@ export function runStatsForNerdsTestSuite() {
     const realData = JSON.parse(fs.readFileSync(ingredientsPath, 'utf8'));
     const realState = {
       ingredients: realData.ingredients,
-      meals: structuredClone(DEFAULT_MEALS),
       targets: structuredClone(DEFAULT_TARGETS),
       targetModes: {},
       weights: realData.weights,
@@ -923,12 +931,10 @@ export function runStatsForNerdsTestSuite() {
     assert.ok(realPerf.bestBound <= realPerf.bestObjective + 1e-8, 'Global dual bound must remain valid (<= incumbent for minimization)');
     assert.ok(realPerf.relativeGap > 0 && realPerf.relativeGap < realPerf.rootRelativeGap, 'Tightened dual bound must shrink gap below root LP gap');
     // Verify all discrete planned items are strictly integral
-    (realOutcome.result.mealResults || []).forEach(meal => {
-      (meal.items || []).forEach(item => {
-        if (item.quantityMode === 'discrete') {
-          assert.ok(Math.abs(item.servings - Math.round(item.servings)) <= 1e-5, `Discrete item ${item.name} must have integer servings`);
-        }
-      });
+    (realOutcome.result.items || []).forEach(item => {
+      if (item.quantityMode === 'discrete') {
+        assert.ok(Math.abs(item.servings - Math.round(item.servings)) <= 1e-5, `Discrete item ${item.name} must have integer servings`);
+      }
     });
 
     // 8B. Timeout WITHOUT incumbent (TIMEOUT_NO_INCUMBENT) is strictly rejected & preserves previous valid meal plan

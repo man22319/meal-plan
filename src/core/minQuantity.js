@@ -245,7 +245,6 @@ export function validateRawMinQuantityInvariant(raw, built, {
 
   const ingredients = built?.ingredients || [];
   const constraints = built?.model?.constraints || {};
-  const mealId = built?.meals?.[0]?.id || 'plan';
 
   ingredients.forEach((ing, i) => {
     const vName = `x_${i}`;
@@ -260,7 +259,6 @@ export function validateRawMinQuantityInvariant(raw, built, {
       violations.push({
         id: ing.id,
         name: ing.name,
-        mealId,
         variable: vName,
         rawServings: rawS,
         rawQuantity: null,
@@ -282,7 +280,6 @@ export function validateRawMinQuantityInvariant(raw, built, {
         violations.push({
           id: ing.id,
           name: ing.name,
-          mealId,
           variable: vName,
           rawServings: rawS,
           rawQuantity: null,
@@ -302,7 +299,6 @@ export function validateRawMinQuantityInvariant(raw, built, {
         violations.push({
           id: ing.id,
           name: ing.name,
-          mealId,
           variable: vName,
           rawServings: rawS,
           rawQuantity: rawQty,
@@ -321,7 +317,6 @@ export function validateRawMinQuantityInvariant(raw, built, {
       violations.push({
         id: ing.id,
         name: ing.name,
-        mealId,
         variable: vName,
         rawServings: rawS,
         rawQuantity: rawQty,
@@ -423,11 +418,11 @@ export function validateSolutionMinQuantity(result, {
   zeroTol = PRECISION.MIN_QTY_ZERO_TOL,
   floorTol = PRECISION.MIN_QTY_FEASIBILITY_TOL
 } = {}) {
-  if (!result || typeof result !== 'object' || !Array.isArray(result.mealResults)) {
+  if (!result || typeof result !== 'object' || !Array.isArray(result.items)) {
     return {
       ok: false,
-      violations: [{ id: null, name: null, mealId: null, rawQuantity: null, unit: null, reason: 'invalid_result_structure', message: 'Solution has no valid mealResults array.' }],
-      error: 'Minimum quantity invariant failed: solution has no valid mealResults array.'
+      violations: [{ id: null, name: null, rawQuantity: null, unit: null, reason: 'invalid_result_structure', message: 'Solution has no valid items array.' }],
+      error: 'Minimum quantity invariant failed: solution has no valid items array.'
     };
   }
 
@@ -441,90 +436,83 @@ export function validateSolutionMinQuantity(result, {
 
   const violations = [];
 
-  for (const meal of result.mealResults) {
-    const mealId = meal?.id || meal?.name || 'plan';
-    const items = Array.isArray(meal?.items) ? meal.items : [];
-    for (const item of items) {
-      if (!item || typeof item !== 'object') continue;
-      const isActual = Boolean(item.isActual);
-      const isLocked = Boolean(item.isLocked);
-      const refIng = ingById.get(item.id) || ingById.get(item.foodDefinitionId) || null;
-      const unit = item.unit || refIng?.unit || 'g';
-      const quantityMode = item.quantityMode || refIng?.quantityMode || 'continuous';
+  for (const item of result.items) {
+    if (!item || typeof item !== 'object') continue;
+    const isActual = Boolean(item.isActual);
+    const isLocked = Boolean(item.isLocked);
+    const refIng = ingById.get(item.id) || ingById.get(item.foodDefinitionId) || null;
+    const unit = item.unit || refIng?.unit || 'g';
+    const quantityMode = item.quantityMode || refIng?.quantityMode || 'continuous';
 
-      if (isLocked && !isActual) {
-        const lockQty = Number(item.lockQuantity);
-        if (!Number.isFinite(lockQty) || lockQty <= zeroTol) {
+    if (isLocked && !isActual) {
+      const lockQty = Number(item.lockQuantity);
+      if (!Number.isFinite(lockQty) || lockQty <= zeroTol) {
+        violations.push({
+          id: item.id || item.foodDefinitionId || null,
+          name: item.name || item.id || 'unknown',
+          rawQuantity: item.lockQuantity,
+          unit,
+          quantityMode,
+          minRequired: PRECISION.MIN_INGREDIENT_QTY_G,
+          reason: 'excluded_zero_lock_displayed',
+          message: `${item.name || item.id}: non-actual zero-quantity locked item (${item.lockQuantity} ${unit}) must be excluded`
+        });
+      }
+      continue;
+    }
+
+    if (isActual) {
+      // Explicit user-recorded actual observations are immutable historical logs
+      continue;
+    }
+
+    // Solver-generated active plan item: must be strictly >= 2 g (NEVER 0 g or sub-2 g)
+    const candidates = [
+      { field: 'quantity', value: item.quantity },
+      ...(typeof item.displayQuantity === 'number' ? [{ field: 'displayQuantity', value: item.displayQuantity }] : []),
+      ...(typeof item.plannedQuantity === 'number' ? [{ field: 'plannedQuantity', value: item.plannedQuantity }] : [])
+    ];
+
+    let itemFailed = false;
+    for (const c of candidates) {
+      const check = evaluateIngredientMinQuantity(c.value, unit, quantityMode, { zeroTol, floorTol });
+      if (!check.valid || check.excluded) {
+        violations.push({
+          id: item.id || item.foodDefinitionId || null,
+          name: item.name || item.id || 'unknown',
+          field: c.field,
+          rawQuantity: c.value,
+          baseQuantity: check.baseQuantity,
+          unit,
+          baseUnit: check.baseUnit,
+          quantityMode,
+          minRequired: check.minRequiredBase,
+          reason: check.excluded ? 'zero_quantity_active_item' : check.reason,
+          message: check.excluded
+            ? `${item.name || item.id}: excluded 0 ${unit} item (${c.field}=${c.value}) must not appear in active meal plan`
+            : `${item.name || item.id}: invalid ${c.field}=${c.value} ${unit} violates hard minimum (0 or >= ${check.minRequiredBase} ${check.baseUnit || unit})`
+        });
+        itemFailed = true;
+        break;
+      }
+    }
+
+    if (!itemFailed && quantityMode === 'discrete') {
+      const unitInfo = normalizePhysicalUnit(typeof unit === 'string' ? unit.trim() : '');
+      if (!unitInfo) {
+        const serv = Number(item.servings);
+        if (!Number.isFinite(serv) || serv < 1 - floorTol) {
           violations.push({
             id: item.id || item.foodDefinitionId || null,
             name: item.name || item.id || 'unknown',
-            mealId,
-            rawQuantity: item.lockQuantity,
+            field: 'servings',
+            rawQuantity: item.servings,
             unit,
             quantityMode,
-            minRequired: PRECISION.MIN_INGREDIENT_QTY_G,
-            reason: 'excluded_zero_lock_displayed',
-            message: `${item.name || item.id}: non-actual zero-quantity locked item (${item.lockQuantity} ${unit}) must be excluded`
+            minRequired: 1,
+            reason: 'below_discrete_unit',
+            message: `${item.name || item.id}: invalid discrete servings ${item.servings} (must be >= 1)`
           });
-        }
-        continue;
-      }
-
-      if (isActual) {
-        // Explicit user-recorded actual observations are immutable historical logs
-        continue;
-      }
-
-      // Solver-generated active meal-plan item: must be strictly >= 2 g (NEVER 0 g or sub-2 g)
-      const candidates = [
-        { field: 'quantity', value: item.quantity },
-        ...(typeof item.displayQuantity === 'number' ? [{ field: 'displayQuantity', value: item.displayQuantity }] : []),
-        ...(typeof item.plannedQuantity === 'number' ? [{ field: 'plannedQuantity', value: item.plannedQuantity }] : [])
-      ];
-
-      let itemFailed = false;
-      for (const c of candidates) {
-        const check = evaluateIngredientMinQuantity(c.value, unit, quantityMode, { zeroTol, floorTol });
-        if (!check.valid || check.excluded) {
-          violations.push({
-            id: item.id || item.foodDefinitionId || null,
-            name: item.name || item.id || 'unknown',
-            mealId,
-            field: c.field,
-            rawQuantity: c.value,
-            baseQuantity: check.baseQuantity,
-            unit,
-            baseUnit: check.baseUnit,
-            quantityMode,
-            minRequired: check.minRequiredBase,
-            reason: check.excluded ? 'zero_quantity_active_item' : check.reason,
-            message: check.excluded
-              ? `${item.name || item.id}: excluded 0 ${unit} item (${c.field}=${c.value}) must not appear in active meal plan`
-              : `${item.name || item.id}: invalid ${c.field}=${c.value} ${unit} violates hard minimum (0 or >= ${check.minRequiredBase} ${check.baseUnit || unit})`
-          });
-          itemFailed = true;
-          break;
-        }
-      }
-
-      if (!itemFailed && quantityMode === 'discrete') {
-        const unitInfo = normalizePhysicalUnit(typeof unit === 'string' ? unit.trim() : '');
-        if (!unitInfo) {
-          const serv = Number(item.servings);
-          if (!Number.isFinite(serv) || serv < 1 - floorTol) {
-            violations.push({
-              id: item.id || item.foodDefinitionId || null,
-              name: item.name || item.id || 'unknown',
-              mealId,
-              field: 'servings',
-              rawQuantity: item.servings,
-              unit,
-              quantityMode,
-              minRequired: 1,
-              reason: 'below_discrete_unit',
-              message: `${item.name || item.id}: invalid discrete servings ${item.servings} (must be >= 1)`
-            });
-          }
         }
       }
     }

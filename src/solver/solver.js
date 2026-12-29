@@ -7,7 +7,7 @@
 // deviation linearization with d+/d- auxiliary variables,
 // and immutable actual portion observation locking.
 
-import { state, ensureId, ensureIngredientId } from '../core/state.js';
+import { state, ensureIngredientId } from '../core/state.js';
 import { Validation } from '../core/validation.js';
 import { PRECISION } from '../core/precision.js';
 import {
@@ -19,7 +19,7 @@ import {
 import { buildDietMilpModel } from './solverModel.js';
 import { resolveMicroObjectiveTimeout } from './solverObjectives.js';
 import {
-  resolveMealAndIngIds,
+  resolveIngId,
   findResultItem,
   hasAnyEatenItems,
   extractResults,
@@ -61,9 +61,6 @@ export function calculateMacroCalorieDelta(dPOrObj, dCarbs, dFat) {
   const df = Number(dFat) || 0;
   return 4 * dp + 4 * dc + 9 * df;
 }
-
-export const calcMacroCalories = calculateMacroCalories;
-export const calcMacroCalorieDelta = calculateMacroCalorieDelta;
 
 function isStage1NutritionVar(vName) {
   return (
@@ -188,7 +185,7 @@ export function solveModel(customState = state, {
     return { feasible: false, objective: Infinity, raw: null, result: null, errors: [errMsg] };
   }
   const modelBuildMs = captureTelemetry ? (nowMs() - buildT0) : 0;
-  const { model, targets, meals, ingredients, actuals, eatenItems, customFoods } = built;
+  const { model, targets, ingredients, actuals, eatenItems, customFoods } = built;
   const useTwoStage = twoStage !== undefined ? Boolean(twoStage) : Boolean(built.nutrientBands?.enabled);
 
   // Invoke solver
@@ -536,7 +533,7 @@ export function solveModel(customState = state, {
   try {
     result = extractResults(
       raw,
-      { targets, targetModes, meals, ingredients, actuals, eatenItems, customFoods },
+      { targets, targetModes, ingredients, actuals, eatenItems, customFoods },
       { relaxIntegrality }
     );
   } catch (e) {
@@ -699,7 +696,6 @@ export const Optimization = {
       }
     }
 
-    state.meals.forEach((m, idx) => ensureId(m, `meal_${idx}`));
     state.ingredients.forEach((ing) => ensureIngredientId(ing, state.ingredients));
 
     // Keep any historical food-log entries consistent with newly populated ingredient micronutrients
@@ -793,7 +789,6 @@ export const Optimization = {
         state.result,
         state.ingredients,
         state.customFoods,
-        state.meals,
         options
       );
       if (resultRes.changed) {
@@ -813,32 +808,31 @@ export const Optimization = {
     };
   },
 
-  recordActual(mealRef, ingRef, actualQuantity, plannedQuantityAtRecord) {
-    const { mealId, ingId } = resolveMealAndIngIds(mealRef, ingRef);
+  recordActual(ingRef, actualQuantity, plannedQuantityAtRecord) {
+    const ingId = resolveIngId(ingRef);
     const actQty = Number(actualQuantity);
 
-    const existingItem = findResultItem(mealId, ingId);
+    const existingItem = findResultItem(ingId);
     const planQty = typeof plannedQuantityAtRecord === 'number'
       ? plannedQuantityAtRecord
       : (typeof existingItem?.plannedQuantity === 'number' ? existingItem.plannedQuantity : null);
 
     if (planQty !== null && Math.abs(actQty - planQty) < 0.001) {
-      return Optimization.clearActual(mealRef, ingRef);
+      return Optimization.clearActual(ingRef);
     }
 
     if (!state.actuals) state.actuals = {};
-    const key = `${mealId}_${ingId}`;
-    state.actuals[key] = {
+    state.actuals[ingId] = {
       actualQuantity: actQty,
       plannedQuantityAtRecord: planQty !== null ? planQty : actQty
     };
     return Optimization.solve({ preserveActuals: true });
   },
 
-  clearActual(mealRef, ingRef) {
-    const { mealId, ingId } = resolveMealAndIngIds(mealRef, ingRef);
+  clearActual(ingRef) {
+    const ingId = resolveIngId(ingRef);
     if (!state.actuals) return Optimization.solve({ preserveActuals: true });
-    delete state.actuals[`${mealId}_${ingId}`];
+    delete state.actuals[ingId];
     return Optimization.solve({ preserveActuals: true });
   },
 

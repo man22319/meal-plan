@@ -114,7 +114,6 @@ export function runCanonicalRedesignTestSuite() {
     const mochaMealItem = {
       id: 'ing_mocha',
       foodDefinitionId: 'ing_mocha',
-      mealId: 'm1',
       name: 'Slate Protein Mocha Shake',
       quantityMode: 'discrete',
       unit: 'mL',
@@ -131,11 +130,11 @@ export function runCanonicalRedesignTestSuite() {
       carbsPerServing: 5,
       fatPerServing: 4
     };
-    const mealResults = [{ id: 'm1', name: 'All Food', pct: 100, items: [mochaMealItem] }];
+    const items = [mochaMealItem];
     const eatenItems = {};
 
     // Apply 1 serving consumed (= 325 mL physical)
-    distributeConsolidatedEaten('ing_mocha', 325, mealResults, eatenItems);
+    distributeConsolidatedEaten('ing_mocha', 325, items, eatenItems);
     assert.strictEqual(mochaMealItem.eatenQuantity, 325);
     assert.strictEqual(mochaMealItem.eatenServings, 1);
     assert.strictEqual(mochaMealItem.remainingServings, 2);
@@ -143,7 +142,7 @@ export function runCanonicalRedesignTestSuite() {
     assert.strictEqual(mochaMealItem.isLocked, true);
     assert.strictEqual(mochaMealItem.lockQuantity, 325);
 
-    const agg = aggregateIngredients({ mealResults }, [], eatenItems, []);
+    const agg = aggregateIngredients({ items }, [], eatenItems, []);
     const cons = calculateConsumption(agg, {});
     const item = cons.items[0];
 
@@ -172,16 +171,12 @@ export function runCanonicalRedesignTestSuite() {
   // ── 3. Custom Food Explicit Quantity Mode & Synchronized Partial Consumption ──
   {
     const prevCustomFoods = state.customFoods;
-    const prevMeals = state.meals;
     const prevResult = state.result;
     const prevEaten = state.eatenItems;
-    const prevAte = state.ateSoFar;
 
     state.customFoods = [];
-    state.meals = [{ id: 'm1', name: 'All Food', pct: 100 }];
     state.result = null;
     state.eatenItems = {};
-    state.ateSoFar = {};
 
     const discretePayloadRes = buildCustomFoodPayloadFromForm({
       name: 'Built Puff Bar',
@@ -221,23 +216,18 @@ export function runCanonicalRedesignTestSuite() {
     // Daily summary formats discrete custom food in servings without physical mL/g
     const summaryText = formatDailySummary({
       totals: { calories: 480, protein: 60, carbs: 15, fat: 12 },
-      mealResults: [{
-        id: 'm1',
-        name: 'All Food',
-        pct: 100,
-        items: [{
-          id: 'ing_mocha',
-          name: 'Slate Protein Mocha Shake',
-          quantityMode: 'discrete',
-          unit: 'mL',
-          servingSize: 325,
-          servings: 3,
-          quantity: 975,
-          calories: 480,
-          protein: 60,
-          carbs: 15,
-          fat: 12
-        }]
+      items: [{
+        id: 'ing_mocha',
+        name: 'Slate Protein Mocha Shake',
+        quantityMode: 'discrete',
+        unit: 'mL',
+        servingSize: 325,
+        servings: 3,
+        quantity: 975,
+        calories: 480,
+        protein: 60,
+        carbs: 15,
+        fat: 12
       }]
     }, { calories: 2000, protein: 150, carbs: 200, fat: 60 }, state.customFoods);
 
@@ -246,10 +236,8 @@ export function runCanonicalRedesignTestSuite() {
     assert.ok(summaryText.includes('Custom · Built Puff Bar — 3 servings — 420 kcal'), summaryText);
 
     state.customFoods = prevCustomFoods;
-    state.meals = prevMeals;
     state.result = prevResult;
     state.eatenItems = prevEaten;
-    state.ateSoFar = prevAte;
 
     console.log('[CR-3] Custom Food Explicit Mode, Partial Sync & Summary Formatting: PASSED');
   }
@@ -260,10 +248,8 @@ export function runCanonicalRedesignTestSuite() {
     const prevLS = global.localStorage;
     const prevResult = state.result;
     const prevCustom = state.customFoods;
-    const prevMeals = state.meals;
     const prevTargets = state.targets;
     const prevEaten = state.eatenItems;
-    const prevAte = state.ateSoFar;
 
     const elements = {};
     const ids = [
@@ -297,7 +283,6 @@ export function runCanonicalRedesignTestSuite() {
     };
 
     state.targets = { calories: 1750, protein: 150, carbs: 100, fat: 50 };
-    state.meals = [{ id: 'all', name: 'ALL FOOD', pct: 100 }];
     state.customFoods = [{
       id: 'cf_bar',
       name: 'KitKat',
@@ -320,10 +305,10 @@ export function runCanonicalRedesignTestSuite() {
       eatenQuantity: 3
     }];
     state.eatenItems = {};
-    state.ateSoFar = {};
     state.result = {
       feasible: true,
       approximate: false,
+      targetCalories: 1750,
       totals: { calories: 648, protein: 132, carbs: 28.8, fat: 4.5 },
       deviations: {
         calories: { absolute: -1102, percentage: -63.0 },
@@ -331,69 +316,56 @@ export function runCanonicalRedesignTestSuite() {
         carbs: { absolute: -71.2, percentage: -71.2 },
         fat: { absolute: -45.5, percentage: -91.0 }
       },
-      mealResults: [{
-        id: 'all',
-        name: 'ALL FOOD',
-        pct: 100,
-        targetCalories: 1750,
-        totalCalories: 648,
-        totalProtein: 132,
-        totalCarbs: 28.8,
-        totalFat: 4.5,
-        items: [
-          {
-            id: 'milk',
-            foodDefinitionId: 'milk',
-            mealId: 'all',
-            name: 'Fat Free Milk',
-            quantityMode: 'continuous',
-            unit: 'mL',
-            servingSize: 240,
-            servings: 0.75,
-            quantity: 180,
-            plannedQuantity: 180,
-            eatenQuantity: 0,
-            calories: 68,
-            protein: 6.8,
-            carbs: 9.8,
-            fat: 0.2
-          },
-          {
-            id: 'latte',
-            foodDefinitionId: 'latte',
-            mealId: 'all',
-            name: 'Premier Protein Latte Shake',
-            quantityMode: 'discrete',
-            unit: 'mL',
-            servingSize: 325,
-            servings: 1,
-            quantity: 325,
-            plannedQuantity: 325,
-            eatenQuantity: 0,
-            calories: 160,
-            protein: 30,
-            carbs: 4,
-            fat: 3
-          },
-          {
-            id: 'mocha',
-            foodDefinitionId: 'mocha',
-            mealId: 'all',
-            name: 'Slate Protein Mocha Shake',
-            quantityMode: 'discrete',
-            unit: 'mL',
-            servingSize: 325,
-            servings: 3,
-            quantity: 975,
-            plannedQuantity: 975,
-            eatenQuantity: 0,
-            calories: 420,
-            protein: 95.2,
-            carbs: 15,
-            fat: 1.3
-          }
-        ]
-      }]
+      items: [
+        {
+          id: 'milk',
+          foodDefinitionId: 'milk',
+          name: 'Fat Free Milk',
+          quantityMode: 'continuous',
+          unit: 'mL',
+          servingSize: 240,
+          servings: 0.75,
+          quantity: 180,
+          plannedQuantity: 180,
+          eatenQuantity: 0,
+          calories: 68,
+          protein: 6.8,
+          carbs: 9.8,
+          fat: 0.2
+        },
+        {
+          id: 'latte',
+          foodDefinitionId: 'latte',
+          name: 'Premier Protein Latte Shake',
+          quantityMode: 'discrete',
+          unit: 'mL',
+          servingSize: 325,
+          servings: 1,
+          quantity: 325,
+          plannedQuantity: 325,
+          eatenQuantity: 0,
+          calories: 160,
+          protein: 30,
+          carbs: 4,
+          fat: 3
+        },
+        {
+          id: 'mocha',
+          foodDefinitionId: 'mocha',
+          name: 'Slate Protein Mocha Shake',
+          quantityMode: 'discrete',
+          unit: 'mL',
+          servingSize: 325,
+          servings: 3,
+          quantity: 975,
+          plannedQuantity: 975,
+          eatenQuantity: 0,
+          calories: 420,
+          protein: 95.2,
+          carbs: 15,
+          fat: 1.3
+        }
+      ]
     };
 
     // Apply partial consumption of 1 serving (= 325 mL) on Mocha Shake
@@ -423,10 +395,8 @@ export function runCanonicalRedesignTestSuite() {
     global.localStorage = prevLS;
     state.result = prevResult;
     state.customFoods = prevCustom;
-    state.meals = prevMeals;
     state.targets = prevTargets;
     state.eatenItems = prevEaten;
-    state.ateSoFar = prevAte;
 
     console.log('[CR-4] Results Card, Unassigned Custom & Consumption UI Rendering Sync: PASSED');
   }

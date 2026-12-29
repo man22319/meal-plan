@@ -107,8 +107,7 @@ export function hasActiveMicroObjectives(rawConfig) {
       (entry.lower !== undefined && entry.lower !== null && entry.lower !== '') ||
       (entry.min !== undefined && entry.min !== null && entry.min !== '') ||
       (entry.upper !== undefined && entry.upper !== null && entry.upper !== '') ||
-      (entry.max !== undefined && entry.max !== null && entry.max !== '') ||
-      (entry.target !== undefined && entry.target !== null && entry.target !== '')
+      (entry.max !== undefined && entry.max !== null && entry.max !== '')
     );
     if (!hasExplicitBound) return false;
     const wL = entry.wL ?? entry.weight ?? 0;
@@ -327,7 +326,7 @@ export function resolveNutrientBands({
         return;
       }
 
-      // Accept explicit band fields (`lower`/`min`, `upper`/`max`) OR legacy `target`
+      // Accept explicit band fields (`lower`/`min`, `upper`/`max`)
       let lower = null;
       let upper = null;
       const hasBandLower = entry.lower !== undefined || entry.min !== undefined;
@@ -341,20 +340,6 @@ export function resolveNutrientBands({
         }
         lower = parsedL;
         upper = parsedU;
-      } else if (entry.target !== undefined) {
-        const cfg = normalizeTargetConfig(key, entry.target, targetModes);
-        if (!cfg.configured || !cfg.valid) return;
-        if (cfg.mode === TARGET_MODES.RANGE) {
-          lower = cfg.min;
-          upper = cfg.max;
-        } else if (cfg.mode === TARGET_MODES.MIN) {
-          lower = cfg.value;
-        } else if (cfg.mode === TARGET_MODES.MAX) {
-          upper = cfg.value;
-        } else if (cfg.mode === TARGET_MODES.EXACT) {
-          lower = cfg.value;
-          upper = cfg.value;
-        }
       } else if (targets?.[key] !== undefined && entry.enabled === true) {
         const cfg = normalizeTargetConfig(key, targets[key], targetModes);
         if (!cfg.configured || !cfg.valid) return;

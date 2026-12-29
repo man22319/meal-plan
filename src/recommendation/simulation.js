@@ -569,32 +569,23 @@ export function simulateCandidate(baseState, candidate, baselineSolve = null, op
     totalNormImprovement += normImp;
   });
 
-  // Calculate meal allocation improvements
+  // Calculate plan calorie deviation improvement
   let mealsImproved = 0;
-  const baseMeals = baseSolve.result?.mealResults || [];
-  const candMeals = candSolve.result?.mealResults || [];
+  const baseDev = Math.abs(baseSolve.result?.calDeviation || 0);
+  const candDev = Math.abs(candSolve.result?.calDeviation || 0);
+  if (candDev < baseDev - 0.5) {
+    mealsImproved = 1;
+  }
 
-  baseMeals.forEach((bm, idx) => {
-    const cm = candMeals[idx];
-    if (!cm) return;
-    const baseMealDev = Math.abs(bm.calDeviation || 0);
-    const candMealDev = Math.abs(cm.calDeviation || 0);
-    if (candMealDev < baseMealDev - 0.5) {
-      mealsImproved++;
-    }
-  });
-
-  // Check if candidate ingredient was actively utilized in the solved candidate meal plan
+  // Check if candidate ingredient was actively utilized in the solved candidate plan
   let ingredientUsed = false;
-  candMeals.forEach(m => {
-    (m.items || []).forEach(it => {
-      if ((candidate.ingredientId && it.id === candidate.ingredientId) ||
-          (candidate.ingredientName && it.name === candidate.ingredientName)) {
-        if (it.servings > PRECISION.SERVING_MIN_EPS || it.quantity > PRECISION.MACRO_MATERIALITY_EPS) {
-          ingredientUsed = true;
-        }
+  (candSolve.result?.items || []).forEach(it => {
+    if ((candidate.ingredientId && it.id === candidate.ingredientId) ||
+        (candidate.ingredientName && it.name === candidate.ingredientName)) {
+      if (it.servings > PRECISION.SERVING_MIN_EPS || it.quantity > PRECISION.MACRO_MATERIALITY_EPS) {
+        ingredientUsed = true;
       }
-    });
+    }
   });
 
   const isMeaningful = (

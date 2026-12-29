@@ -9,7 +9,6 @@ import {
   STORAGE_KEY,
   SETTINGS_KEY,
   TARGETS_KEY,
-  MEALS_KEY,
   RESULT_KEY,
   WEIGHT_KEY,
   INTAKE_KEY,
@@ -23,7 +22,7 @@ import { validateSolutionMinQuantity } from '../core/minQuantity.js';
 import { mergeTagDictionary, normalizeIngredientFilters } from '../core/tags.js';
 
 const SAVED_KEYS = [
-  STORAGE_KEY, SETTINGS_KEY, TARGETS_KEY, MEALS_KEY,
+  STORAGE_KEY, SETTINGS_KEY, TARGETS_KEY,
   WEIGHT_KEY, INTAKE_KEY, CUSTOM_FOODS_KEY, TAGS_KEY, RESULT_KEY
 ];
 
@@ -68,7 +67,6 @@ export const StateStorage = {
         ingredientFilters: normalizeIngredientFilters(state.ingredientFilters, state.tags)
       }));
       localStorage.setItem(TARGETS_KEY, JSON.stringify(state.targets));
-      localStorage.setItem(MEALS_KEY, JSON.stringify(state.meals));
       localStorage.setItem(WEIGHT_KEY, JSON.stringify(state.weightHistory || {}));
       localStorage.setItem(INTAKE_KEY, JSON.stringify(state.intakeHistory || {}));
       localStorage.setItem(CUSTOM_FOODS_KEY, JSON.stringify(state.customFoods || []));

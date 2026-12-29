@@ -31,7 +31,7 @@ export function closesMaterialGap(changes) {
 
 /** Total servings and quantity of one food in a solved plan. */
 export function foodAmount(result, ingredientId) {
-  const items = (result?.mealResults || []).flatMap(m => m.items || [])
+  const items = (result?.items || [])
     .filter(i => (i.foodDefinitionId || i.id) === ingredientId);
   return {
     servings: items.reduce((sum, i) => sum + (Number(i.servings) || 0), 0),

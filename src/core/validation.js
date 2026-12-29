@@ -3,8 +3,6 @@
 // ══════════════════════════════════════════
 
 import { AVAILABILITY_STATES, PREFERENCE_STATES, state } from './state.js';
-import { PRECISION } from './precision.js';
-import { formatPercent } from './formatters.js';
 import { getPlanningValue } from './customFoods.js';
 import {
   PRIMARY_MACROS,
@@ -18,7 +16,6 @@ export const Validation = {
   validateAll(customState = state) {
     return [
       ...Validation.validateTargets(customState),
-      ...Validation.validateMeals(customState),
       ...Validation.validateIngredients(customState),
       ...Validation.validateMealConstraints(customState)
     ];
@@ -73,34 +70,6 @@ export const Validation = {
     return errors;
   },
 
-  validateMeals(customState = state) {
-    const errors = [];
-    const meals = customState?.meals || state.meals;
-    if (!meals || meals.length === 0) {
-      errors.push('At least one meal is required.');
-      return errors;
-    }
-    let totalPct = 0;
-    meals.forEach((m, i) => {
-      if (!m.name || m.name.trim() === '') {
-        errors.push(`Meal ${i + 1}: name is empty.`);
-      }
-      if (typeof m.pct !== 'number' || isNaN(m.pct)) {
-        errors.push(`Meal ${i + 1}: percentage must be a number.`);
-      } else if (m.pct < 0) {
-        errors.push(`Meal ${i + 1}: percentage cannot be negative.`);
-      } else if (m.pct > 100) {
-        errors.push(`Meal ${i + 1}: percentage cannot exceed 100.`);
-      } else {
-        totalPct += m.pct;
-      }
-    });
-    if (Math.abs(totalPct - 100) > PRECISION.MEAL_PCT_SUM_TOLERANCE) {
-      errors.push(`Meal percentages total ${formatPercent(totalPct, 1, false)}. Must equal 100%.`);
-    }
-    return errors;
-  },
-
   validateIngredients(customState = state) {
     const errors = [];
     const ingredients = customState?.ingredients || state.ingredients;
@@ -112,7 +81,7 @@ export const Validation = {
       ...Object.keys((customState?.actuals ?? state.actuals) || {}),
       ...Object.keys((customState?.eatenItems ?? state.eatenItems) || {})
     ];
-    const isRecorded = ing => recordKeys.some(key => key.endsWith(`_${ing.id}`) || key.endsWith(`_${ing.name}`));
+    const isRecorded = ing => recordKeys.includes(ing.id) || recordKeys.includes(ing.name);
     ingredients.forEach((ing, i) => {
       const label = ing.name || `#${i + 1}`;
       if (!ing.name || ing.name.trim() === '') {

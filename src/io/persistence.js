@@ -3,10 +3,8 @@
 // ══════════════════════════════════════════
 
 
-import { toSinglePlan } from '../core/singlePlan.js';
 import {
   state,
-  ensureId,
   ensureIngredientId,
   resolveAvailability,
   resolvePreference,
@@ -14,7 +12,6 @@ import {
   STORAGE_KEY,
   SETTINGS_KEY,
   TARGETS_KEY,
-  MEALS_KEY,
   RESULT_KEY,
   WEIGHT_KEY,
   INTAKE_KEY,
@@ -23,7 +20,6 @@ import {
   DEFAULT_INGREDIENTS,
   DEFAULT_TARGETS,
   DEFAULT_TARGET_MODES,
-  DEFAULT_MEALS,
   DEFAULT_MAX_TOTAL_ERROR,
   DEFAULT_MICRONUTRIENT_OPTIMIZATION
 } from '../core/state.js';
@@ -33,8 +29,7 @@ import {
   SUPPORTED_TARGET_MODES,
   normalizeTargetConfig
 } from '../core/nutrients.js';
-import { isValidCustomFoodEntry, normalizeCustomFood, recordPartialConsumption } from '../core/customFoods.js';
-import { distributeConsolidatedEaten } from '../core/consumption.js';
+import { isValidCustomFoodEntry, normalizeCustomFood } from '../core/customFoods.js';
 import { normalizeEatenItemRecord } from '../core/consumptionLock.js';
 import { resolveServingSize } from '../core/units.js';
 import { recalculateIntakeHistory } from '../core/history.js';
@@ -47,28 +42,6 @@ import {
   normalizeIngredientFilters,
   sanitizeAllIngredientTags
 } from '../core/tags.js';
-
-const LEGACY_CONSUMPTION_KEY = 'macroSolver_' + 'ateSoFar';
-
-/**
- * Data saved by older versions may hold several meals. Fold it into the single plan once.
- * Ingredient-count limits were per meal, so they are multiplied by the old meal count.
- */
-export function adoptSinglePlan() {
-  if (state.meals.length === 1) {
-    state.meals[0].pct = 100;
-    delete state.weights?.mealAllocation;
-    return;
-  }
-  const count = Math.max(1, state.meals.length);
-  Object.assign(state, toSinglePlan(state));
-  state.mealConstraints = {
-    minIngredients: (state.mealConstraints?.minIngredients ?? 0) * count,
-    maxIngredients: (state.mealConstraints?.maxIngredients ?? 0) * count
-  };
-  delete state.weights?.mealAllocation;
-  state.result = null; // keyed to the old meals; the next solve rebuilds it
-}
 
 export const Persistence = {
   load() {
@@ -211,23 +184,6 @@ export const Persistence = {
         }
       }
 
-      const rawMeals = localStorage.getItem(MEALS_KEY);
-      if (rawMeals) {
-        const parsedMeals = JSON.parse(rawMeals);
-        if (Array.isArray(parsedMeals) && parsedMeals.length >= 1 && parsedMeals.length <= 6) {
-          const validatedMeals = parsedMeals.map((m, i) => {
-            if (!m || typeof m !== 'object') return null;
-            const id = (typeof m.id === 'string' && m.id.trim() !== '') ? m.id.trim() : ensureId(m, `meal_${i}`);
-            const name = typeof m.name === 'string' ? m.name : `Meal ${i + 1}`;
-            const pct = typeof m.pct === 'number' && !isNaN(m.pct) && m.pct >= 0 ? m.pct : 0;
-            return { id, name, pct };
-          }).filter(Boolean);
-          if (validatedMeals.length === parsedMeals.length) {
-            state.meals = validatedMeals;
-          }
-        }
-      }
-
       const rawWeight = localStorage.getItem(WEIGHT_KEY);
       if (rawWeight) {
         const parsedWeight = JSON.parse(rawWeight);
@@ -274,7 +230,7 @@ export const Persistence = {
       const rawResult = localStorage.getItem(RESULT_KEY);
       if (rawResult) {
         const parsedResult = JSON.parse(rawResult);
-        if (parsedResult && typeof parsedResult === 'object' && Array.isArray(parsedResult.mealResults) && parsedResult.totals && parsedResult.deviations) {
+        if (parsedResult && typeof parsedResult === 'object' && Array.isArray(parsedResult.items) && parsedResult.totals && parsedResult.deviations) {
           const minCheck = validateSolutionMinQuantity(parsedResult, { ingredients: state.ingredients });
           if (!minCheck.ok) {
             // Reject invalid persisted solution — do not load, round, or silently repair it.
@@ -294,72 +250,28 @@ export const Persistence = {
                 if (norm) normalizedEatenItems[k] = norm;
               });
               state.eatenItems = normalizedEatenItems;
-              state.result.mealResults.forEach((meal, mealIdx) => {
-                if (Array.isArray(meal.items)) {
-                  meal.items.forEach(item => {
-                    const mealId = item.mealId || meal.id;
-                    const ingId = item.id || item.foodDefinitionId;
-                    const key = `${mealId}_${ingId}`;
-                    const rawRec = parsedResult.eatenItems[key] || getEatenItemRecord(meal, item, mealIdx, 0, parsedResult.eatenItems);
-                    if (rawRec !== null && rawRec !== undefined) {
-                      const plannedQty = item.plannedQuantity ?? item.quantity ?? 0;
-                      const canonical = normalizeEatenItemRecord(rawRec, {
-                        plannedQuantity: plannedQty,
-                        servingSize: resolveServingSize(item, state.ingredients),
-                        plannedServings: item.servings ?? null,
-                      });
-                      if (!canonical) return;
-                      state.eatenItems[key] = canonical;
-                      item.eatenQuantity = canonical.eatenQuantity;
-                      item.eatenServings = canonical.eatenServings;
-                      item.remainingServings = canonical.remainingServings;
-                      item.lockQuantity = canonical.lockQuantity;
-                      item.isLocked = canonical.isLocked;
-                      item.isCompleted = canonical.isCompleted;
-                    }
+              state.result.items.forEach(item => {
+                const ingId = item.id || item.foodDefinitionId;
+                const rawRec = parsedResult.eatenItems[ingId] || getEatenItemRecord(item, parsedResult.eatenItems);
+                if (rawRec !== null && rawRec !== undefined) {
+                  const plannedQty = item.plannedQuantity ?? item.quantity ?? 0;
+                  const canonical = normalizeEatenItemRecord(rawRec, {
+                    plannedQuantity: plannedQty,
+                    servingSize: resolveServingSize(item, state.ingredients),
+                    plannedServings: item.servings ?? null,
                   });
+                  if (!canonical) return;
+                  state.eatenItems[ingId] = canonical;
+                  item.eatenQuantity = canonical.eatenQuantity;
+                  item.eatenServings = canonical.eatenServings;
+                  item.remainingServings = canonical.remainingServings;
+                  item.lockQuantity = canonical.lockQuantity;
+                  item.isLocked = canonical.isLocked;
+                  item.isCompleted = canonical.isCompleted;
                 }
               });
             }
           }
-        }
-      }
-
-      // One-time migration for legacy persisted consolidated consumption map.
-      const rawLegacyConsumption = localStorage.getItem(LEGACY_CONSUMPTION_KEY);
-      if (rawLegacyConsumption) {
-        try {
-          const parsedLegacy = JSON.parse(rawLegacyConsumption);
-          if (parsedLegacy && typeof parsedLegacy === 'object' && !Array.isArray(parsedLegacy)) {
-            Object.entries(parsedLegacy).forEach(([foodDefId, val]) => {
-              if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) return;
-              let remaining = val;
-              if (state.result?.mealResults) {
-                const alreadyTracked = Object.keys(state.eatenItems || {}).some(k => k.endsWith(`_${foodDefId}`));
-                if (!alreadyTracked) {
-                  distributeConsolidatedEaten(foodDefId, remaining, state.result.mealResults, state.eatenItems);
-                }
-              }
-              if (Array.isArray(state.customFoods)) {
-                state.customFoods.forEach(cf => {
-                  const cfDefId = cf.foodDefinitionId || cf.foodDefId || cf.id;
-                  if (cfDefId !== foodDefId) return;
-                  if ((cf.amountEaten || 0) > 0) return;
-                  const logged = typeof cf.amountLogged === 'number' ? cf.amountLogged : (cf.amount || 0);
-                  const alloc = Math.min(remaining, logged);
-                  recordPartialConsumption(cf.id, alloc, state);
-                  remaining -= alloc;
-                });
-              }
-            });
-          }
-        } catch {
-          // Ignore malformed legacy entry
-        }
-        try {
-          localStorage.removeItem(LEGACY_CONSUMPTION_KEY);
-        } catch {
-          // private mode
         }
       }
 
@@ -389,8 +301,7 @@ export const Persistence = {
         const resultRes = recalculateSolverResultMicros(
           state.result,
           state.ingredients,
-          state.customFoods,
-          state.meals
+          state.customFoods
         );
         if (resultRes.changed) {
           state.result = resultRes.result;
@@ -406,7 +317,6 @@ export const Persistence = {
         }
       }
 
-      adoptSinglePlan();
       return true;
     } catch {
       return false;
@@ -418,17 +328,14 @@ export const Persistence = {
       localStorage.removeItem(STORAGE_KEY);
       localStorage.removeItem(SETTINGS_KEY);
       localStorage.removeItem(TARGETS_KEY);
-      localStorage.removeItem(MEALS_KEY);
       localStorage.removeItem(WEIGHT_KEY);
       localStorage.removeItem(INTAKE_KEY);
       localStorage.removeItem(CUSTOM_FOODS_KEY);
       localStorage.removeItem(TAGS_KEY);
-      localStorage.removeItem(LEGACY_CONSUMPTION_KEY);
       localStorage.removeItem(RESULT_KEY);
     } catch { }
     state.targets = JSON.parse(JSON.stringify(DEFAULT_TARGETS));
     state.targetModes = { ...DEFAULT_TARGET_MODES };
-    state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
     state.ingredients = JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS));
     state.mealConstraints = { minIngredients: 1, maxIngredients: 12 };
     state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, macroReconciliation: 0.5, preference: DEFAULT_PREFERENCE_WEIGHT };

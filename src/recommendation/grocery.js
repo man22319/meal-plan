@@ -336,46 +336,6 @@ function getHeuristicMarginalUtility(ingredient, context = {}) {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// LEGACY METRICS COMPATIBILITY HELPER
-// ══════════════════════════════════════════════════════════════════════
-
-function computeLegacyMetrics(ingredient, role, targets, weights, macros, calories) {
-  let macroDensity = 0.5;
-  if (role === NUTRITIONAL_ROLES.LEAN_PROTEIN) {
-    macroDensity = Math.min(1.0, (macros.protein / calories) * 4.5);
-  } else if (role === NUTRITIONAL_ROLES.CLEAN_CARB) {
-    const cRatio = (macros.carbs * 4) / Math.max(1, calories);
-    const lowFatBonus = Math.max(0, 1 - (macros.fat * 9) / Math.max(1, calories));
-    macroDensity = Math.min(1.0, (cRatio * 0.7) + (lowFatBonus * 0.3));
-  } else if (role === NUTRITIONAL_ROLES.HEALTHY_FAT) {
-    const fRatio = (macros.fat * 9) / Math.max(1, calories);
-    const portionManageable = macros.fat <= 18 ? 1.0 : Math.max(0.3, 1.0 - (macros.fat - 18) / 25);
-    macroDensity = Math.min(0.85, fRatio * 0.8 * portionManageable);
-  } else {
-    macroDensity = 0.65;
-  }
-
-  const pYield = (macros.protein / targets.protein) * (targets.calories / Math.max(1, calories));
-  const cYield = (macros.carbs / targets.carbs) * (targets.calories / Math.max(1, calories));
-  const fYield = (macros.fat / targets.fat) * (targets.calories / Math.max(1, calories));
-  const weightedYield = (pYield * 0.5 * weights.protein) + (cYield * 0.3 * weights.carbs) + (fYield * 0.2 * weights.fat);
-  const targetCompatibility = Math.max(0.1, Math.min(1.0, weightedYield / 1.4));
-
-  const calP = macros.protein * 4;
-  const calC = macros.carbs * 4;
-  const calF = macros.fat * 9;
-  const totalCal = Math.max(1, calP + calC + calF);
-  const maxShare = Math.max(calP / totalCal, calC / totalCal, calF / totalCal);
-  const macroFlexibility = Math.min(1.0, Math.max(0.3, maxShare * 1.05));
-
-  return {
-    macroDensity: Math.round(macroDensity * 100) / 100,
-    macroFlexibility: Math.round(macroFlexibility * 100) / 100,
-    targetCompatibility: Math.round(targetCompatibility * 100) / 100
-  };
-}
-
-// ══════════════════════════════════════════════════════════════════════
 // PUBLIC SCORER
 // ══════════════════════════════════════════════════════════════════════
 
@@ -485,8 +445,6 @@ export function scoreIngredientGroceryUtility(
     reasons.push('Low inventory cap');
   }
 
-  const legacyMetrics = computeLegacyMetrics(ingredient, role, tgts, w, macros, calories);
-
   return {
     score: Math.round(finalScore * 10) / 10,
     baseUtility: Math.round(clamp(baseUtility) * 1000) / 10,
@@ -506,9 +464,7 @@ export function scoreIngredientGroceryUtility(
       calories: Math.round(calories),
       protein: Math.round(macros.protein),
       carbs: Math.round(macros.carbs),
-      fat: Math.round(macros.fat),
-      // Backward-compatible deprecated aliases
-      ...legacyMetrics
+      fat: Math.round(macros.fat)
     }
   };
 }

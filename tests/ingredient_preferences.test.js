@@ -90,10 +90,8 @@ function makeMockEl(id, extra = {}) {
 }
 
 function totalServingsFor(result, ingId) {
-  return (result?.mealResults || []).reduce((sum, m) => {
-    const it = (m.items || []).find(x => x.id === ingId || x.foodDefinitionId === ingId);
-    return sum + (it ? (it.servings || 0) : 0);
-  }, 0);
+  const it = (result?.items || []).find(x => x.id === ingId || x.foodDefinitionId === ingId);
+  return it ? (it.servings || 0) : 0;
 }
 
 export function runIngredientPreferenceTestSuite() {
@@ -183,8 +181,7 @@ export function runIngredientPreferenceTestSuite() {
     resetAll();
     const baseState = {
       targets: { calories: 1650, protein: 120, carbs: 165, fat: 45 },
-      meals: [{ id: 'm1', name: 'All Day', pct: 100 }],
-      weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5, preference: 0.2 },
+      weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, macroReconciliation: 0.5, preference: 0.2 },
       mealConstraints: { minIngredients: 1, maxIngredients: 4 },
       ingredients: [
         { id: 'chk', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 6, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' },
@@ -215,8 +212,7 @@ export function runIngredientPreferenceTestSuite() {
   {
     const makeCompetingState = (prefChk, prefTrk, prefWeight = DEFAULT_PREFERENCE_WEIGHT) => ({
       targets: { calories: 900, protein: 93, carbs: 100, fat: 14 },
-      meals: [{ id: 'm1', name: 'Meal 1', pct: 100 }],
-      weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5, preference: prefWeight },
+      weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, macroReconciliation: 0.5, preference: prefWeight },
       mealConstraints: { minIngredients: 1, maxIngredients: 4 },
       ingredients: [
         { id: 'chk', name: 'Chicken Breast', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 6, quantityMode: 'continuous', availability: 'normal', preference: prefChk },
@@ -250,8 +246,7 @@ export function runIngredientPreferenceTestSuite() {
     // A: Only Not Preferred protein source exists -> must still be used to satisfy protein target!
     const mustUseAvoided = solveModel({
       targets: { calories: 800, protein: 90, carbs: 80, fat: 12 },
-      meals: [{ id: 'm1', name: 'Meal 1', pct: 100 }],
-      weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5, preference: 2.0 },
+      weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, macroReconciliation: 0.5, preference: 2.0 },
       mealConstraints: { minIngredients: 1, maxIngredients: 4 },
       ingredients: [
         { id: 'only_pro', name: 'Cod', servingSize: 100, unit: 'g', calories: 130, protein: 30, carbs: 0, fat: 1, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal', preference: 'not_preferred' },
@@ -268,8 +263,7 @@ export function runIngredientPreferenceTestSuite() {
     // B: Nutritionally superior Neutral solution beats nutritionally inferior Preferred food even at extreme Preference Weight
     const nutSuperiority = solveModel({
       targets: { calories: 1000, protein: 100, carbs: 100, fat: 22 },
-      meals: [{ id: 'm1', name: 'Meal 1', pct: 100 }],
-      weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5, preference: 50.0 },
+      weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, macroReconciliation: 0.5, preference: 50.0 },
       mealConstraints: { minIngredients: 1, maxIngredients: 4 },
       ingredients: [
         { id: 'good_pro', name: 'Lean Chicken', servingSize: 100, unit: 'g', calories: 200, protein: 40, carbs: 0, fat: 4, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' },
@@ -291,8 +285,8 @@ export function runIngredientPreferenceTestSuite() {
     const origPrefs = state.ingredients.map(i => i.preference);
     const solve1 = Optimization.solve({ preserveActuals: false });
     assert.ok(solve1.result, 'Initial solve succeeds');
-    markIngredientEaten(state.meals[0].id, state.ingredients[0].id);
-    Optimization.recordActual(state.meals[0].id, state.ingredients[0].id, 150, 100);
+    markIngredientEaten(state.ingredients[0].id);
+    Optimization.recordActual(state.ingredients[0].id, 150, 100);
     const snap = createIntakeSnapshot(state, '2026-12-10');
     if (snap) recordIntakeSnapshot(state.intakeHistory, snap, { allowOverwrite: true });
     Optimization.solve({ preserveActuals: false });

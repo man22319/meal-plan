@@ -37,107 +37,54 @@ if (typeof global.localStorage === 'undefined') {
 
 function setupFixture() {
   global.localStorage.clear();
-  state.meals = [
-    { id: 'meal_b', name: 'Breakfast', pct: 50 },
-    { id: 'meal_l', name: 'Lunch', pct: 50 }
-  ];
   state.ingredients = [
     { id: 'ing_chk', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' },
     { id: 'ing_milk', name: '1% Milk', servingSize: 240, unit: 'mL', calories: 110, protein: 8, carbs: 13, fat: 2.5, minServings: 0, maxServings: 4, quantityMode: 'continuous', availability: 'normal', preference: 'neutral' }
   ];
   state.actuals = {};
   state.eatenItems = {};
-  state.ateSoFar = {};
   state.customFoods = [];
   state.intakeHistory = {};
   state.result = {
-    mealResults: [
+    items: [
       {
-        id: 'meal_b',
-        name: 'Breakfast',
-        pct: 50,
-        targetCalories: 500,
-        calories: 275,
-        protein: 39,
-        carbs: 13,
-        fat: 6.1,
-        items: [
-          {
-            id: 'ing_chk',
-            foodDefinitionId: 'ing_chk',
-            mealId: 'meal_b',
-            mealIdx: 0,
-            name: 'Chicken',
-            quantity: 100,
-            displayQuantity: 100,
-            plannedQuantity: 100,
-            actualQuantity: null,
-            isActual: false,
-            isCompleted: false,
-            unit: 'g',
-            servings: 1,
-            servingSize: 100,
-            calories: 165,
-            protein: 31,
-            carbs: 0,
-            fat: 3.6
-          },
-          {
-            id: 'ing_milk',
-            foodDefinitionId: 'ing_milk',
-            mealId: 'meal_b',
-            mealIdx: 0,
-            name: '1% Milk',
-            quantity: 240,
-            displayQuantity: 240,
-            plannedQuantity: 240,
-            actualQuantity: null,
-            isActual: false,
-            isCompleted: false,
-            unit: 'mL',
-            servings: 1,
-            servingSize: 240,
-            calories: 110,
-            protein: 8,
-            carbs: 13,
-            fat: 2.5
-          }
-        ]
-      },
-      {
-        id: 'meal_l',
-        name: 'Lunch',
-        pct: 50,
-        targetCalories: 500,
+        id: 'ing_chk',
+        foodDefinitionId: 'ing_chk',
+        name: 'Chicken',
+        quantity: 100,
+        displayQuantity: 100,
+        plannedQuantity: 100,
+        actualQuantity: null,
+        isActual: false,
+        isCompleted: false,
+        unit: 'g',
+        servings: 1,
+        servingSize: 100,
         calories: 165,
         protein: 31,
         carbs: 0,
-        fat: 3.6,
-        items: [
-          {
-            id: 'ing_chk',
-            foodDefinitionId: 'ing_chk',
-            mealId: 'meal_l',
-            mealIdx: 1,
-            name: 'Chicken',
-            quantity: 100,
-            displayQuantity: 100,
-            plannedQuantity: 100,
-            actualQuantity: null,
-            isActual: false,
-            isCompleted: false,
-            unit: 'g',
-            servings: 1,
-            servingSize: 100,
-            calories: 165,
-            protein: 31,
-            carbs: 0,
-            fat: 3.6
-          }
-        ]
+        fat: 3.6
+      },
+      {
+        id: 'ing_milk',
+        foodDefinitionId: 'ing_milk',
+        name: '1% Milk',
+        quantity: 240,
+        displayQuantity: 240,
+        plannedQuantity: 240,
+        actualQuantity: null,
+        isActual: false,
+        isCompleted: false,
+        unit: 'mL',
+        servings: 1,
+        servingSize: 240,
+        calories: 110,
+        protein: 8,
+        carbs: 13,
+        fat: 2.5
       }
     ],
-    totals: { calories: 440, protein: 70, carbs: 13, fat: 9.7 },
+    totals: { calories: 275, protein: 39, carbs: 13, fat: 6.1 },
     deviations: {
       calories: { absolute: 0, percentage: 0 },
       protein: { absolute: 0, percentage: 0 },
@@ -176,47 +123,46 @@ export function runPartialEatenPersistenceTestSuite() {
 
   test('Fully consumed EATEN (g) and DRANK (mL) survive reload', () => {
     setupFixture();
-    toggleIngredientEaten('meal_b', 'ing_chk');
-    toggleIngredientEaten('meal_b', 'ing_milk');
+    toggleIngredientEaten('ing_chk');
+    toggleIngredientEaten('ing_milk');
     StateStorage.save();
     simulateReload();
 
-    const chk = state.result.mealResults[0].items[0];
-    const milk = state.result.mealResults[0].items[1];
+    const chk = state.result.items[0];
+    const milk = state.result.items[1];
     assert.strictEqual(chk.isCompleted, true);
     assert.strictEqual(chk.eatenQuantity, 100);
     assert.strictEqual(chk.remainingServings, 0);
-    assert.strictEqual(state.eatenItems.meal_b_ing_chk.isCompleted, true);
-    assert.strictEqual(state.eatenItems.meal_b_ing_chk.isLocked, true);
+    assert.strictEqual(state.eatenItems.ing_chk.isCompleted, true);
+    assert.strictEqual(state.eatenItems.ing_chk.isLocked, true);
 
     assert.strictEqual(milk.isCompleted, true);
     assert.strictEqual(milk.eatenQuantity, 240);
     assert.strictEqual(milk.remainingServings, 0);
-    assert.strictEqual(state.eatenItems.meal_b_ing_milk.isCompleted, true);
-    assert.strictEqual(state.eatenItems.meal_b_ing_milk.isLocked, true);
+    assert.strictEqual(state.eatenItems.ing_milk.isCompleted, true);
+    assert.strictEqual(state.eatenItems.ing_milk.isLocked, true);
   });
 
   test('Partially consumed solid (50/100 g) marked EATEN stays locked at 50g with isCompleted=false after reload', () => {
     setupFixture();
     // Simulate partial consumption via consolidated consumption entry (50g of 100g)
-    distributeConsolidatedEaten('ing_chk', 50, state.result.mealResults, state.eatenItems);
-    assert.strictEqual(state.result.mealResults[0].items[0].eatenQuantity, 50);
-    assert.strictEqual(state.result.mealResults[0].items[0].isCompleted, false);
+    distributeConsolidatedEaten('ing_chk', 50, state.result.items, state.eatenItems);
+    assert.strictEqual(state.result.items[0].eatenQuantity, 50);
+    assert.strictEqual(state.result.items[0].isCompleted, false);
 
-    // User presses and holds to explicitly toggle (already locked -> unmarks, so re-seed partial & mark)
-    markIngredientEaten('meal_b', 'ing_chk');
+    markIngredientEaten('ing_chk');
     StateStorage.save();
 
     const stored = JSON.parse(global.localStorage.getItem(RESULT_KEY));
-    assert.strictEqual(stored.eatenItems.meal_b_ing_chk.isLocked, true);
-    assert.strictEqual(stored.eatenItems.meal_b_ing_chk.isCompleted, false);
-    assert.strictEqual(stored.eatenItems.meal_b_ing_chk.lockQuantity, 50);
-    assert.strictEqual(stored.eatenItems.meal_b_ing_chk.eatenQuantity, 50);
-    assert.strictEqual(stored.eatenItems.meal_b_ing_chk.plannedQuantity, 100);
+    assert.strictEqual(stored.eatenItems.ing_chk.isLocked, true);
+    assert.strictEqual(stored.eatenItems.ing_chk.isCompleted, false);
+    assert.strictEqual(stored.eatenItems.ing_chk.lockQuantity, 50);
+    assert.strictEqual(stored.eatenItems.ing_chk.eatenQuantity, 50);
+    assert.strictEqual(stored.eatenItems.ing_chk.plannedQuantity, 100);
 
     simulateReload();
 
-    const chk = state.result.mealResults[0].items[0];
+    const chk = state.result.items[0];
     assert.strictEqual(chk.isLocked, true, 'Partially consumed item must stay locked after reload');
     assert.strictEqual(chk.isCompleted, false, 'Partially consumed item must NOT report isCompleted=true');
     assert.strictEqual(chk.lockQuantity, 50);
@@ -227,12 +173,12 @@ export function runPartialEatenPersistenceTestSuite() {
 
   test('Partially consumed liquid (120/240 mL) marked retains lock and quantities after reload', () => {
     setupFixture();
-    distributeConsolidatedEaten('ing_milk', 120, state.result.mealResults, state.eatenItems);
-    markIngredientEaten('meal_b', 'ing_milk');
+    distributeConsolidatedEaten('ing_milk', 120, state.result.items, state.eatenItems);
+    markIngredientEaten('ing_milk');
     StateStorage.save();
     simulateReload();
 
-    const milk = state.result.mealResults[0].items[1];
+    const milk = state.result.items[1];
     assert.strictEqual(milk.isLocked, true, 'Partially consumed mL item must stay locked after reload');
     assert.strictEqual(milk.isCompleted, false, 'Partially consumed mL item must have isCompleted=false');
     assert.strictEqual(milk.plannedQuantity, 240);
@@ -242,18 +188,18 @@ export function runPartialEatenPersistenceTestSuite() {
 
   test('Partially consumed actual portion (< planned) marked retains lock and quantities after reload', () => {
     setupFixture();
-    const chk = state.result.mealResults[0].items[0];
+    const chk = state.result.items[0];
     chk.isActual = true;
     chk.actualQuantity = 50;
     chk.quantity = 50;
     chk.plannedQuantity = 100;
-    state.actuals.meal_b_ing_chk = { actualQuantity: 50, plannedQuantityAtRecord: 100 };
+    state.actuals.ing_chk = { actualQuantity: 50, plannedQuantityAtRecord: 100 };
 
-    markIngredientEaten('meal_b', 'ing_chk');
+    markIngredientEaten('ing_chk');
     StateStorage.save();
     simulateReload();
 
-    const loaded = state.result.mealResults[0].items[0];
+    const loaded = state.result.items[0];
     assert.strictEqual(loaded.isLocked, true);
     assert.strictEqual(loaded.isCompleted, false);
     assert.strictEqual(loaded.isActual, true);
@@ -265,11 +211,11 @@ export function runPartialEatenPersistenceTestSuite() {
 
   test('Partial consumption stays locked with isCompleted=false after reload', () => {
     setupFixture();
-    distributeConsolidatedEaten('ing_chk', 50, state.result.mealResults, state.eatenItems);
+    distributeConsolidatedEaten('ing_chk', 50, state.result.items, state.eatenItems);
     StateStorage.save();
     simulateReload();
 
-    const chk = state.result.mealResults[0].items[0];
+    const chk = state.result.items[0];
     assert.strictEqual(chk.isCompleted, false);
     assert.strictEqual(chk.isLocked, true);
     assert.strictEqual(chk.lockQuantity, 50);
@@ -277,12 +223,11 @@ export function runPartialEatenPersistenceTestSuite() {
     assert.strictEqual(chk.remainingServings, 0.5);
   });
 
-  test('Legacy persisted partial record (without isLocked/isCompleted) normalizes canonically on reload', () => {
+  test('Persisted partial record without isLocked/isCompleted normalizes canonically on reload', () => {
     setupFixture();
-    state.eatenItems.meal_b_ing_chk = {
+    state.eatenItems.ing_chk = {
       eatenQuantity: 50,
       plannedQuantity: 100,
-      quantity: 50,
       eatenServings: 0.5,
       plannedServings: 1,
       remainingServings: 0.5
@@ -290,7 +235,7 @@ export function runPartialEatenPersistenceTestSuite() {
     StateStorage.save();
     simulateReload();
 
-    const chk = state.result.mealResults[0].items[0];
+    const chk = state.result.items[0];
     assert.strictEqual(chk.isCompleted, false);
     assert.strictEqual(chk.isLocked, true);
     assert.strictEqual(chk.lockQuantity, 50);
@@ -344,53 +289,49 @@ export function runPartialEatenPersistenceTestSuite() {
     assert.strictEqual(cfFull.lockQuantity, 200);
   });
 
-  test('Multiple partially consumed items across meals remain independent', () => {
+  test('Multiple partially consumed items remain independent', () => {
     setupFixture();
-    distributeConsolidatedEaten('ing_chk', 150, state.result.mealResults, state.eatenItems);
-    // Breakfast chicken: 100/100 (full), Lunch chicken: 50/100 (partial)
-    distributeConsolidatedEaten('ing_milk', 120, state.result.mealResults, state.eatenItems);
-    // Breakfast milk: 120/240 (partial)
+    distributeConsolidatedEaten('ing_chk', 50, state.result.items, state.eatenItems);
+    distributeConsolidatedEaten('ing_milk', 120, state.result.items, state.eatenItems);
 
-    markIngredientEaten('meal_l', 'ing_chk');
-    markIngredientEaten('meal_b', 'ing_milk');
+    markIngredientEaten('ing_chk');
+    markIngredientEaten('ing_milk');
     StateStorage.save();
     simulateReload();
 
-    const bChk = state.result.mealResults[0].items[0];
-    const bMilk = state.result.mealResults[0].items[1];
-    const lChk = state.result.mealResults[1].items[0];
+    const chk = state.result.items[0];
+    const milk = state.result.items[1];
 
-    assert.strictEqual(bChk.isCompleted, true);
-    assert.strictEqual(bChk.eatenQuantity, 100);
-    assert.strictEqual(bMilk.isLocked, true);
-    assert.strictEqual(bMilk.isCompleted, false);
-    assert.strictEqual(bMilk.eatenQuantity, 120);
-    assert.strictEqual(lChk.isLocked, true);
-    assert.strictEqual(lChk.isCompleted, false);
-    assert.strictEqual(lChk.eatenQuantity, 50);
+    assert.strictEqual(chk.isLocked, true);
+    assert.strictEqual(chk.isCompleted, false);
+    assert.strictEqual(chk.eatenQuantity, 50);
+    assert.strictEqual(milk.isLocked, true);
+    assert.strictEqual(milk.isCompleted, false);
+    assert.strictEqual(milk.eatenQuantity, 120);
 
-    // Unmarking lunch chicken does not affect breakfast milk or breakfast chicken
-    toggleIngredientEaten('meal_l', 'ing_chk');
+    // Unmarking chicken does not affect milk
+    toggleIngredientEaten('ing_chk');
     StateStorage.save();
     simulateReload();
 
-    assert.strictEqual(state.result.mealResults[0].items[0].isCompleted, true);
-    assert.strictEqual(state.result.mealResults[0].items[1].isLocked, true);
-    assert.strictEqual(state.result.mealResults[1].items[0].isLocked, false);
-    assert.strictEqual(state.result.mealResults[1].items[0].isCompleted, false);
-    assert.strictEqual(state.result.mealResults[1].items[0].eatenQuantity, 0);
+    assert.strictEqual(state.result.items[0].isLocked, false);
+    assert.strictEqual(state.result.items[0].isCompleted, false);
+    assert.strictEqual(state.result.items[0].eatenQuantity, 0);
+    assert.strictEqual(state.result.items[1].isLocked, true);
+    assert.strictEqual(state.result.items[1].isCompleted, false);
+    assert.strictEqual(state.result.items[1].eatenQuantity, 120);
   });
 
   test('Rapid successive toggles create no duplicate records and end in consistent persisted state', () => {
     setupFixture();
-    distributeConsolidatedEaten('ing_chk', 50, state.result.mealResults, state.eatenItems);
-    toggleIngredientEaten('meal_b', 'ing_chk'); // already locked -> unmark
-    toggleIngredientEaten('meal_b', 'ing_chk'); // mark full 100g
+    distributeConsolidatedEaten('ing_chk', 50, state.result.items, state.eatenItems);
+    toggleIngredientEaten('ing_chk'); // already locked -> unmark
+    toggleIngredientEaten('ing_chk'); // mark full 100g
     StateStorage.save();
     assert.strictEqual(Object.keys(state.eatenItems).filter(k => k.includes('ing_chk')).length, 1);
 
     simulateReload();
-    const chk = state.result.mealResults[0].items[0];
+    const chk = state.result.items[0];
     assert.strictEqual(chk.isCompleted, true);
     assert.strictEqual(chk.isLocked, true);
     assert.strictEqual(chk.eatenQuantity, 100);
@@ -398,17 +339,17 @@ export function runPartialEatenPersistenceTestSuite() {
 
   test('Invalid persisted eatenItems records do not crash or corrupt item status', () => {
     setupFixture();
-    state.result.mealResults[0].items[0].isCompleted = false;
-    state.result.mealResults[0].items[1].isCompleted = false;
+    state.result.items[0].isCompleted = false;
+    state.result.items[1].isCompleted = false;
     state.eatenItems = {
-      meal_b_ing_chk: { eatenQuantity: 'invalid', plannedQuantity: 100 },
-      meal_b_ing_milk: { eatenQuantity: -10, plannedQuantity: 240 }
+      ing_chk: { eatenQuantity: 'invalid', plannedQuantity: 100 },
+      ing_milk: { eatenQuantity: -10, plannedQuantity: 240 }
     };
     StateStorage.save();
     simulateReload();
 
-    assert.strictEqual(state.result.mealResults[0].items[0].isCompleted, false);
-    assert.strictEqual(state.result.mealResults[0].items[1].isCompleted, false);
+    assert.strictEqual(state.result.items[0].isCompleted, false);
+    assert.strictEqual(state.result.items[1].isCompleted, false);
 
     // Non-object eatenItems array should be ignored cleanly
     const parsed = JSON.parse(global.localStorage.getItem(RESULT_KEY));
@@ -445,8 +386,8 @@ export function runPartialEatenPersistenceTestSuite() {
 
     try {
       setupFixture();
-      distributeConsolidatedEaten('ing_chk', 50, state.result.mealResults, state.eatenItems);
-      distributeConsolidatedEaten('ing_milk', 120, state.result.mealResults, state.eatenItems);
+      distributeConsolidatedEaten('ing_chk', 50, state.result.items, state.eatenItems);
+      distributeConsolidatedEaten('ing_milk', 120, state.result.items, state.eatenItems);
       StateStorage.save();
       simulateReload();
 

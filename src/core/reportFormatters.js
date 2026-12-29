@@ -32,7 +32,7 @@ import {
   classifyNutrientDeviationForColor
 } from './nutrients.js';
 import {
-  resolveMealTotals,
+  resolvePlanTotals,
   summarizeCustomFoodTotals,
   combineNutrientTotals
 } from './customFoods.js';
@@ -338,7 +338,7 @@ export function formatNutrientEvaluation(evaluation, options = {}) {
 /**
  * Pure plain-text formatter for daily solver results.
  * 
- * @param {Object} result - Solver result containing totals, mealResults, and optional deviations
+ * @param {Object} result - Solver result containing items, totals, and optional deviations
  * @param {Object} [targets] - Target configuration map (all 7 nutrients supported)
  * @param {Array} [customFoods] - Optional custom food entries to include in meal listings
  * @param {Object} [targetModes] - Optional target mode map (e.g. { protein: 'min' })
@@ -358,17 +358,17 @@ export function formatDailySummary(result, targets = null, customFoods = [], tar
     fat: 0
   };
 
-  const mealResults = Array.isArray(result.mealResults) ? result.mealResults : [];
+  const items = Array.isArray(result.items) ? result.items : [];
   const cfFoods = Array.isArray(customFoods) ? customFoods : [];
-  const hasCanonicalMeals = mealResults.some(m => Boolean(m?.optimizedTotals));
+  const hasCanonicalPlan = Boolean(result.optimizedTotals);
 
   let cfSummary = result.customFoodTotals || null;
   let effectiveTotals = result.combinedTotals || totals;
   let effectiveDeviations = result.combinedDeviations || result.deviations;
 
-  if (cfFoods.length > 0 && (!result.combinedTotals || hasCanonicalMeals)) {
-    cfSummary = summarizeCustomFoodTotals(cfFoods, { meals: mealResults });
-    const optItemCount = mealResults.reduce((sum, m) => sum + (Array.isArray(m?.items) ? m.items.length : 0), 0);
+  if (cfFoods.length > 0 && (!result.combinedTotals || hasCanonicalPlan)) {
+    cfSummary = summarizeCustomFoodTotals(cfFoods);
+    const optItemCount = items.length;
     const hasOptBase = optItemCount > 0 || (
       !result.combinedTotals && (totals.calories > 0 || totals.protein > 0 || totals.carbs > 0 || totals.fat > 0)
     );
@@ -542,23 +542,22 @@ export function formatDailySummary(result, targets = null, customFoods = [], tar
     return parts.length > 0 ? ` — ${parts.join(' / ')}` : '';
   };
 
-  mealResults.forEach(meal => {
+  const useExistingCombined = cfFoods.length === 0 && Boolean(result.combinedTotals);
+  const planResolved = useExistingCombined
+    ? {
+        assignedCustom: [],
+        optimizedTotals: result.optimizedTotals || result.combinedTotals,
+        customFoodTotals: result.customFoodTotals || summarizeCustomFoodTotals([]),
+        combinedTotals: result.combinedTotals,
+        targetCalories: typeof result.targetCalories === 'number' ? result.targetCalories : null,
+        remainingTargetCalories: typeof result.remainingTargetCalories === 'number' ? result.remainingTargetCalories : null
+      }
+    : resolvePlanTotals(result, cfFoods);
+
+  if (items.length > 0 || planResolved.assignedCustom.length > 0 || (useExistingCombined && (result.customFoodCount || 0) > 0)) {
     lines.push('');
-    lines.push((meal.name || 'MEAL').toUpperCase());
+    lines.push('PLAN');
 
-    const useExistingMealCombined = cfFoods.length === 0 && Boolean(meal.combinedTotals);
-    const mealResolved = useExistingMealCombined
-      ? {
-          assignedCustom: [],
-          optimizedTotals: meal.optimizedTotals || meal.combinedTotals,
-          customFoodTotals: meal.customFoodTotals || summarizeCustomFoodTotals([], { meals: mealResults }),
-          combinedTotals: meal.combinedTotals,
-          targetCalories: typeof meal.targetCalories === 'number' ? meal.targetCalories : null,
-          remainingTargetCalories: typeof meal.remainingTargetCalories === 'number' ? meal.remainingTargetCalories : null
-        }
-      : resolveMealTotals(meal, cfFoods, mealResults);
-
-    const items = Array.isArray(meal.items) ? meal.items : [];
     items.forEach(item => {
       const mode = resolveFoodQuantityMode(item);
       const servings = typeof item.servings === 'number' ? item.servings : 0;
@@ -582,9 +581,8 @@ export function formatDailySummary(result, targets = null, customFoods = [], tar
       }
     });
 
-    // Include custom foods assigned to this meal
-    const mealCustom = mealResolved.assignedCustom;
-    mealCustom.forEach(cf => {
+    const planCustom = planResolved.assignedCustom;
+    planCustom.forEach(cf => {
       const cal = typeof cf.calories === 'number' ? Math.round(cf.calories) : '—';
       const p = typeof cf.protein === 'number' ? formatItemMacro(cf.protein) : '—';
       const c = typeof cf.carbs === 'number' ? formatItemMacro(cf.carbs) : '—';
@@ -605,31 +603,28 @@ export function formatDailySummary(result, targets = null, customFoods = [], tar
       lines.push(`Custom · ${cf.name} — ${qtyText} — ${cal} kcal — ${p}P / ${c}C / ${f}F${formatSecondarySuffix(cf)}`);
     });
 
-    const hasMealContent = items.length > 0 || mealCustom.length > 0 || (useExistingMealCombined && (meal.customFoodCount || 0) > 0);
-    if (hasMealContent) {
-      const mt = mealResolved.combinedTotals;
-      const calVal = typeof mt.calories === 'number'
-        ? `${mt.caloriesUnknown ? '≥' : ''}${Math.round(mt.calories)}`
-        : '—';
-      const calScope = typeof mealResolved.targetCalories === 'number'
-        ? `${calVal} / ${Math.round(mealResolved.targetCalories)} kcal`
-        : `${calVal} kcal`;
-      const fmtMacro = (k) => (typeof mt[k] === 'number' ? `${mt[`${k}Unknown`] ? '≥' : ''}${formatItemMacro(mt[k])}` : '—');
-      lines.push(`Meal Total: ${calScope} — ${fmtMacro('protein')}P / ${fmtMacro('carbs')}C / ${fmtMacro('fat')}F`);
+    const mt = planResolved.combinedTotals;
+    const calVal = typeof mt.calories === 'number'
+      ? `${mt.caloriesUnknown ? '≥' : ''}${Math.round(mt.calories)}`
+      : '—';
+    const calScope = typeof planResolved.targetCalories === 'number'
+      ? `${calVal} / ${Math.round(planResolved.targetCalories)} kcal`
+      : `${calVal} kcal`;
+    const fmtMacro = (k) => (typeof mt[k] === 'number' ? `${mt[`${k}Unknown`] ? '≥' : ''}${formatItemMacro(mt[k])}` : '—');
+    lines.push(`Plan Total: ${calScope} — ${fmtMacro('protein')}P / ${fmtMacro('carbs')}C / ${fmtMacro('fat')}F`);
 
-      const hasMealCustom = mealCustom.length > 0 || (useExistingMealCombined && (meal.customFoodCount || 0) > 0);
-      if (hasMealCustom && typeof mealResolved.remainingTargetCalories === 'number') {
-        const optCal = typeof mealResolved.optimizedTotals?.calories === 'number'
-          ? Math.round(mealResolved.optimizedTotals.calories)
-          : 0;
-        const cfTot = mealResolved.customFoodTotals;
-        const cfCalStr = cfTot?.caloriesUnknown
-          ? (cfTot.caloriesHasKnown && cfTot.calories > 0 ? `≥${Math.round(cfTot.calories)} kcal` : '—')
-          : `${Math.round(cfTot?.calories || 0)} kcal`;
-        lines.push(`Optimized: ${optCal} / ${Math.round(mealResolved.remainingTargetCalories)} kcal · Custom: ${cfCalStr}`);
-      }
+    const hasPlanCustom = planCustom.length > 0 || (useExistingCombined && (result.customFoodCount || 0) > 0);
+    if (hasPlanCustom && typeof planResolved.remainingTargetCalories === 'number') {
+      const optCal = typeof planResolved.optimizedTotals?.calories === 'number'
+        ? Math.round(planResolved.optimizedTotals.calories)
+        : 0;
+      const cfTot = planResolved.customFoodTotals;
+      const cfCalStr = cfTot?.caloriesUnknown
+        ? (cfTot.caloriesHasKnown && cfTot.calories > 0 ? `≥${Math.round(cfTot.calories)} kcal` : '—')
+        : `${Math.round(cfTot?.calories || 0)} kcal`;
+      lines.push(`Optimized: ${optCal} / ${Math.round(planResolved.remainingTargetCalories)} kcal · Custom: ${cfCalStr}`);
     }
-  });
+  }
 
   return lines.join('\n');
 }
@@ -1237,5 +1232,3 @@ export function formatNutritionalTrendSummary({
 
   return lines.join('\n');
 }
-
-export const formatNutritionalSummary = formatNutritionalTrendSummary;

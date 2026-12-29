@@ -33,7 +33,6 @@ import {
   state,
   DEFAULT_TARGETS,
   DEFAULT_TARGET_MODES,
-  DEFAULT_MEALS,
   DEFAULT_INGREDIENTS
 } from '../src/core/state.js';
 import {
@@ -80,12 +79,10 @@ export function runNutrientTargetsTestSuite() {
     Persistence.resetToDefaults();
     state.targets = JSON.parse(JSON.stringify(DEFAULT_TARGETS));
     state.targetModes = { ...DEFAULT_TARGET_MODES };
-    state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
     state.ingredients = JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS));
     state.customFoods = [];
     state.actuals = {};
     state.eatenItems = {};
-    state.ateSoFar = {};
     state.result = null;
   }
 
@@ -414,7 +411,6 @@ export function runNutrientTargetsTestSuite() {
         potassium: 1000
       },
       targetModes: { ...DEFAULT_TARGET_MODES, protein: 'min' },
-      meals: [{ id: 'm1', name: 'Breakfast', pct: 100 }],
       ingredients: [
         { id: 'A1', name: 'Food A', servingSize: 100, unit: 'g', calories: 250, protein: 25, carbs: 20, fat: 5, fiber: 6, sodium: 200, potassium: 400 },
         { id: 'B1', name: 'Food B', servingSize: 100, unit: 'g', calories: 250, protein: 20, carbs: 30, fat: 5, fiber: '', sodium: 100, potassium: '' }
@@ -477,16 +473,8 @@ export function runNutrientTargetsTestSuite() {
         fiber: 22, sodium: 1800, potassium: null,
         fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: true
       },
-      mealResults: [
-        {
-          id: 'm1', name: 'All Day', pct: 100,
-          calories: 2050, targetCalories: 2000,
-          protein: 160, carbs: 180, fat: 65,
-          fiber: 22, sodium: 1800, potassium: null,
-          fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: true,
-          items: [{ id: 'X', name: 'Meal', quantity: 100, plannedQuantity: 100, unit: 'g', servings: 1 }]
-        }
-      ]
+      targetCalories: 2000,
+      items: [{ id: 'X', name: 'Plan Food', quantity: 100, plannedQuantity: 100, unit: 'g', servings: 1 }]
     };
 
     withDom([
@@ -548,7 +536,7 @@ export function runNutrientTargetsTestSuite() {
         fiber: 32, sodium: 2500, potassium: 2000,
         fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: true
       },
-      mealResults: []
+      items: []
     };
 
     const text = formatDailySummary(state.result, state.targets, [], state.targetModes);
@@ -570,7 +558,7 @@ export function runNutrientTargetsTestSuite() {
     state.result = {
       totals: { calories: 2000, protein: 140, carbs: 200, fat: 60, fiber: 28, sodium: 1800, potassium: 3200, fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false },
       combinedTotals: { calories: 2000, protein: 140, carbs: 200, fat: 60, fiber: 28, sodium: 1800, potassium: 3200, fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false },
-      mealResults: []
+      items: [{ id: 'TEST', name: 'Test Meal', quantity: 100, unit: 'g', servings: 1, servingSize: 100, calories: 2000, protein: 140, carbs: 200, fat: 60, fiber: 28, sodium: 1800, potassium: 3200 }]
     };
 
     withDom([
@@ -599,13 +587,7 @@ export function runNutrientTargetsTestSuite() {
       { id: 'OATS', name: 'Oats', servingSize: 100, unit: 'g', calories: 300, protein: 20, carbs: 30, fat: 5, fiber: 8, sodium: 100, potassium: 400 }
     ];
     const legacyResult = {
-      mealResults: [
-        {
-          id: 'm1', name: 'Breakfast', pct: 100,
-          calories: 300, protein: 20, carbs: 30, fat: 5,
-          items: [{ id: 'OATS', name: 'Oats', quantity: 100, unit: 'g', servings: 1, servingSize: 100, calories: 300, protein: 20, carbs: 30, fat: 5 }]
-        }
-      ],
+      items: [{ id: 'OATS', name: 'Oats', quantity: 100, unit: 'g', servings: 1, servingSize: 100, calories: 300, protein: 20, carbs: 30, fat: 5 }],
       totals: { calories: 300, protein: 20, carbs: 30, fat: 5 },
       deviations: {
         calories: { absolute: 0, percentage: 0 },
@@ -615,7 +597,7 @@ export function runNutrientTargetsTestSuite() {
       }
     };
 
-    const res = recalculateSolverResultMicros(legacyResult, ingredients, [], [{ id: 'm1', name: 'Breakfast', pct: 100 }]);
+    const res = recalculateSolverResultMicros(legacyResult, ingredients, []);
     assert.strictEqual(res.changed, true);
     ALL_NUTRIENTS.forEach(k => {
       assert.ok(res.result.combinedDeviations[k], `Upgraded result must include combinedDeviations.${k}`);
@@ -724,11 +706,10 @@ export function runNutrientTargetsTestSuite() {
       calories: 600, protein: 50, carbs: 60, fat: 15,
       fiber: 15, sodium: 600, potassium: 1000
     };
-    state.meals = [{ id: 'm1', name: 'Lunch', pct: 100 }];
     state.ingredients = [
       { id: 'CHK1', name: 'Chicken', servingSize: 100, unit: 'g', calories: 200, protein: 30, carbs: 0, fat: 4, fiber: 0, sodium: 100, potassium: 300, minServings: 0, maxServings: 4 }
     ];
-    state.actuals = { 'm1_CHK1': { actualQuantity: 100, plannedQuantityAtRecord: 100 } };
+    state.actuals = { CHK1: { actualQuantity: 100, plannedQuantityAtRecord: 100 } };
 
     // Range-only custom food: calories [300, 500] -> midpoint 400; explicit fiber 8 preserved with range metadata
     const cfRes = addCustomFood({
@@ -743,8 +724,7 @@ export function runNutrientTargetsTestSuite() {
       sodium: 300,
       potassium: 500,
       confidence: { calories: 'estimated', fiber: 'estimated' },
-      ranges: { calories: { min: 300, max: 500 }, fiber: { min: 6, max: 12 } },
-      meal: 'm1'
+      ranges: { calories: { min: 300, max: 500 }, fiber: { min: 6, max: 12 } }
     });
     assert.ok(cfRes.entry);
     assert.strictEqual(getPlanningValue('calories', cfRes.entry), 400);
@@ -767,7 +747,7 @@ export function runNutrientTargetsTestSuite() {
     assert.strictEqual(res.combinedDeviations.potassium.absolute, 200); // 1000 - 800
 
     // Partial consumption accounting: planned minus consumed = remaining (via canonical eatenItems)
-    const testEaten = { [res.mealResults[0].id + '_CHK1']: { plannedQuantity: 100, eatenQuantity: 40, lockQuantity: 40, isLocked: true, isCompleted: false } };
+    const testEaten = { CHK1: { plannedQuantity: 100, eatenQuantity: 40, lockQuantity: 40, isLocked: true, isCompleted: false } };
     const agg = aggregateIngredients(res, state.customFoods, testEaten, state.ingredients);
     const cons = calculateConsumption(agg); // 40g of 100g Chicken eaten, custom bowl eaten
     assert.ok(approxEqual(cons.plannedTotals.sodium, 400));
@@ -791,8 +771,8 @@ export function runNutrientTargetsTestSuite() {
     assert.ok(withTargetsOut.feasible);
     assert.strictEqual(baseOut.objective, withTargetsOut.objective);
     assert.deepStrictEqual(
-      baseOut.result.mealResults.map(m => m.items.map(i => ({ id: i.id, servings: i.servings }))),
-      withTargetsOut.result.mealResults.map(m => m.items.map(i => ({ id: i.id, servings: i.servings })))
+      baseOut.result.items.map(i => ({ id: i.id, servings: i.servings })),
+      withTargetsOut.result.items.map(i => ({ id: i.id, servings: i.servings }))
     );
     assert.strictEqual(withTargetsOut.result.combinedDeviations.protein.mode, 'min');
     assert.strictEqual(withTargetsOut.result.combinedDeviations.fiber.target, 45);
@@ -821,7 +801,7 @@ export function runNutrientTargetsTestSuite() {
         fiber: 8.6, sodium: 2977.9, potassium: 1900.5,
         fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false
       },
-      mealResults: []
+      items: [{ id: 'TEST', name: 'Test Plan', quantity: 100, unit: 'g', servings: 1, servingSize: 100, calories: 2000, protein: 150, carbs: 200, fat: 60, fiber: 8.6, sodium: 2977.9, potassium: 1900.5 }]
     };
 
     withDom(domIds, (domMap) => {
@@ -867,7 +847,7 @@ export function runNutrientTargetsTestSuite() {
         fiber: 30, sodium: 120, potassium: null,
         fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: true
       },
-      mealResults: []
+      items: [{ id: 'TEST', name: 'Test Plan', quantity: 100, unit: 'g', servings: 1, servingSize: 100, calories: 2000, protein: 150, carbs: 200, fat: 60, fiber: 30, sodium: 120, potassium: null }]
     };
 
     withDom(domIds, (domMap) => {
@@ -902,7 +882,7 @@ export function runNutrientTargetsTestSuite() {
         fiber: 20, sodium: 1800, potassium: 2800,
         fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false
       },
-      mealResults: []
+      items: [{ id: 'TEST', name: 'Test Plan', quantity: 100, unit: 'g', servings: 1, servingSize: 100, calories: 2000, protein: 150, carbs: 200, fat: 60, fiber: 20, sodium: 1800, potassium: 2800 }]
     };
 
     withDom(domIds, (domMap) => {

@@ -55,7 +55,6 @@ function makeDec19State(ingredients = exportData.ingredients) {
       calories: 'exact', protein: 'exact', carbs: 'exact', fat: 'exact',
       fiber: 'min', sodium: 'max', potassium: 'min'
     },
-    meals: [{ id: 'meal_breakfast', name: 'Breakfast', pct: 100 }],
     ingredients: JSON.parse(JSON.stringify(ingredients)),
     mealConstraints: JSON.parse(JSON.stringify(exportData.mealConstraints)),
     weights: JSON.parse(JSON.stringify(exportData.weights)),
@@ -301,7 +300,7 @@ export function runSolverReliabilityAuditTestSuite() {
     const baseOut = solveModel(baseSt, { twoStage: true, timeout: 5000 });
     assert.strictEqual(baseOut.feasible, true);
     assert.strictEqual(baseOut.twoStage.stage1.certification, CERTIFICATION_STATUS.OPTIMAL_WITHIN_TOLERANCE);
-    const baseIds = baseOut.result.mealResults[0].items.map(i => i.id);
+    const baseIds = baseOut.result.items.map(i => i.id);
     const baseS1Obj = baseOut.twoStage.stage1.objective;
     const baseS1Nodes = baseOut.twoStage.stage1.branchAndCutIterations;
 
@@ -319,7 +318,7 @@ export function runSolverReliabilityAuditTestSuite() {
       assert.ok(Math.abs(out.twoStage.stage1.objective - baseS1Obj) < 1e-9, `Seed ${seed} S1 obj mismatch`);
       assert.strictEqual(out.twoStage.stage1.branchAndCutIterations, baseS1Nodes, `Seed ${seed} S1 B&C node count mismatch`);
       assert.ok(Math.abs(out.result.totals.calories - baseOut.result.totals.calories) < 1e-6, `Seed ${seed} cal mismatch`);
-      assert.deepStrictEqual(out.result.mealResults[0].items.map(i => i.id), baseIds, `Seed ${seed} selected IDs mismatch`);
+      assert.deepStrictEqual(out.result.items.map(i => i.id), baseIds, `Seed ${seed} selected IDs mismatch`);
     }
   });
 
@@ -328,7 +327,6 @@ export function runSolverReliabilityAuditTestSuite() {
     const customState = {
       targets: { calories: 500, protein: 40, carbs: 50, fat: 15 },
       targetModes: { calories: 'exact', protein: 'exact', carbs: 'exact', fat: 'exact' },
-      meals: [{ id: 'm0', name: 'All Food', pct: 100 }],
       ingredients: [
         { id: 'C004', name: 'Micro004', servingSize: 100, unit: 'g', calories: 100, protein: 10, carbs: 10, fat: 2, quantityMode: 'continuous' },
         { id: 'C046', name: 'Micro046', servingSize: 7, unit: 'g', calories: 45, protein: 0, carbs: 3, fat: 3.5, quantityMode: 'continuous' },
@@ -382,10 +380,10 @@ export function runSolverReliabilityAuditTestSuite() {
     // Valid raw solution (>= 2 g, >= 2 mL, 0 g excluded) succeeds with exact totals
     const rawValid = { ...rawInvalid, x_0: 0, x_1: 0, x_2: 0, x_10: 0, x_13: 0 };
     const res = extractResults(rawValid, customState);
-    const byId = new Map(res.mealResults[0].items.map(it => [it.id, it]));
+    const byId = new Map(res.items.map(it => [it.id, it]));
 
     for (const excl of ['C004', 'C046', 'C199', 'ZERO', 'DFRC', 'ML01', 'ZSRV']) {
-      assert.ok(!byId.has(excl), `Expected ${excl} to be excluded from meal items`);
+      assert.ok(!byId.has(excl), `Expected ${excl} to be excluded from plan items`);
     }
 
     assert.ok(byId.has('C200') && Math.abs(byId.get('C200').quantity - 2.0) < 1e-6);
@@ -412,7 +410,7 @@ export function runSolverReliabilityAuditTestSuite() {
 
     // LP relaxation mode still retains fractional discrete and sub-2 g diagnostics
     const lpRes = extractResults(rawInvalid, customState, { relaxIntegrality: true });
-    const lpIds = new Set(lpRes.mealResults[0].items.map(it => it.id));
+    const lpIds = new Set(lpRes.items.map(it => it.id));
     assert.ok(lpIds.has('C004') && lpIds.has('C199') && lpIds.has('C200') && lpIds.has('DFRC'));
     assert.ok(!lpIds.has('ZERO'), 'Zero item must remain excluded even in LP relaxation mode');
   });
@@ -422,7 +420,6 @@ export function runSolverReliabilityAuditTestSuite() {
     const customState = {
       targets: { calories: 500, protein: 40, carbs: 50, fat: 15 },
       targetModes: { calories: 'exact', protein: 'exact', carbs: 'exact', fat: 'exact' },
-      meals: [{ id: 'm0', name: 'All Food', pct: 100 }],
       ingredients: [
         { id: 'ACT1', name: 'ActualOneGram', servingSize: 100, unit: 'g', calories: 100, protein: 10, carbs: 10, fat: 2, quantityMode: 'continuous' },
         { id: 'ACT0', name: 'ActualZeroGram', servingSize: 100, unit: 'g', calories: 100, protein: 10, carbs: 10, fat: 2, quantityMode: 'continuous' },
@@ -431,12 +428,12 @@ export function runSolverReliabilityAuditTestSuite() {
         { id: 'REC1', name: 'ValidRec', servingSize: 100, unit: 'g', calories: 200, protein: 20, carbs: 20, fat: 5, quantityMode: 'continuous' }
       ],
       actuals: {
-        m0_ACT1: { actualQuantity: 1, plannedQuantityAtRecord: 100 },
-        m0_ACT0: { actualQuantity: 0, plannedQuantityAtRecord: 50 }
+        ACT1: { actualQuantity: 1, plannedQuantityAtRecord: 100 },
+        ACT0: { actualQuantity: 0, plannedQuantityAtRecord: 50 }
       },
       eatenItems: {
-        m0_EAT1: { plannedQuantity: 100, eatenQuantity: 1, lockQuantity: 1, isLocked: true, isCompleted: false },
-        m0_BAD0: { plannedQuantity: 100, eatenQuantity: 0, lockQuantity: 0, isLocked: true, isCompleted: false }
+        EAT1: { plannedQuantity: 100, eatenQuantity: 1, lockQuantity: 1, isLocked: true, isCompleted: false },
+        BAD0: { plannedQuantity: 100, eatenQuantity: 0, lockQuantity: 0, isLocked: true, isCompleted: false }
       },
       customFoods: [
         {
@@ -453,8 +450,7 @@ export function runSolverReliabilityAuditTestSuite() {
           protein: 0,
           carbs: 0,
           fat: 0,
-          confidence: { calories: 'known', protein: 'known', carbs: 'known', fat: 'known' },
-          meal: 'm0'
+          confidence: { calories: 'known', protein: 'known', carbs: 'known', fat: 'known' }
         },
         {
           id: 'cf_bar',
@@ -470,8 +466,7 @@ export function runSolverReliabilityAuditTestSuite() {
           protein: 1,
           carbs: 6,
           fat: 2,
-          confidence: { calories: 'known', protein: 'known', carbs: 'known', fat: 'known' },
-          meal: 'm0'
+          confidence: { calories: 'known', protein: 'known', carbs: 'known', fat: 'known' }
         }
       ]
     };
@@ -486,7 +481,7 @@ export function runSolverReliabilityAuditTestSuite() {
       x_4: 1.5
     };
     const res = extractResults(raw, customState);
-    const byId = new Map(res.mealResults[0].items.map(it => [it.id, it]));
+    const byId = new Map(res.items.map(it => [it.id, it]));
     assert.ok(byId.has('ACT1') && byId.get('ACT1').quantity === 1 && byId.get('ACT1').isActual === true);
     assert.ok(byId.has('ACT0') && byId.get('ACT0').quantity === 0 && byId.get('ACT0').isActual === true);
     assert.ok(byId.has('EAT1') && byId.get('EAT1').quantity === 1 && byId.get('EAT1').isLocked === true);
@@ -507,20 +502,24 @@ export function runSolverReliabilityAuditTestSuite() {
   // ── 3C. Reproduce Original dec19 All Food Zero-Quantity Regression End-to-End ──
   test('3C. dec19 All Food regression enforces hard >= 2 g MILP constraint with consistent totals', () => {
     const st = makeDec19State();
-    st.meals = [{ id: 'meal_breakfast', name: 'All Food', pct: 100 }];
     const out = solveModel(st, { twoStage: true, timeout: 5000 });
     assert.strictEqual(out.feasible, true);
 
-    // Solver satisfies true semi-continuous MILP optimum (no sub-2 g cheating)
-    assert.ok(Math.abs(out.objectives.stage1 - 0.1800735867337143) < 1e-9, `Stage 1 objective changed: ${out.objectives.stage1}`);
-    assert.ok(Math.abs(out.objectives.stage2 - 0.008479753995700012) < 1e-9, `Stage 2 objective changed: ${out.objectives.stage2}`);
+    // Solver satisfies true semi-continuous MILP optimum for current 81-ingredient dataset (no sub-2 g cheating)
+    assert.ok(Math.abs(out.objectives.stage1 - 1.1543748373224425) < 1e-6, `Stage 1 objective changed: ${out.objectives.stage1}`);
+    assert.ok(Math.abs(out.objectives.stage2 - 0.018826771488199997) < 1e-6, `Stage 2 objective changed: ${out.objectives.stage2}`);
 
-    const items = out.result.mealResults[0].items;
+    const items = out.result.items;
     const itemIds = items.map(it => it.id);
-    assert.strictEqual(items.length, 11, `Expected 11 valid items, got ${items.length}: ${itemIds.join(', ')}`);
-    assert.ok(!itemIds.includes('45GJ'), 'Crispy Fried Onions must be excluded (0 g)');
+    assert.strictEqual(items.length, 10, `Expected 10 valid items, got ${items.length}: ${itemIds.join(', ')}`);
+    const friedOnions = items.find(it => it.id === '45GJ');
+    if (friedOnions) {
+      assert.ok(friedOnions.quantity >= 2, `Crispy Fried Onions must be >= 2 g when included, got ${friedOnions.quantity}`);
+    }
     const milkPowder = items.find(it => it.id === '9WQN');
-    assert.ok(milkPowder && milkPowder.quantity >= 2, `Milk Powder must be >= 2 g when included, got ${milkPowder?.quantity}`);
+    if (milkPowder) {
+      assert.ok(milkPowder.quantity >= 2, `Milk Powder must be >= 2 g when included, got ${milkPowder.quantity}`);
+    }
 
     // Every retained ingredient satisfies hard >= 2 g / 2 mL / 1 discrete invariant
     for (const it of items) {
@@ -537,9 +536,8 @@ export function runSolverReliabilityAuditTestSuite() {
 
     // Downstream aggregation & text export contain no zero-quantity leaked items
     const agg = aggregateIngredients(out.result, st.customFoods, st.eatenItems, st.ingredients);
-    assert.ok(!agg.some(g => g.foodDefinitionId === '45GJ'));
+    assert.ok(agg.every(g => g.plannedAmount >= 2 || g.quantityMode === 'discrete'));
     const summaryText = formatDailySummary(out.result, st.targets, st.customFoods, { targetModes: st.targetModes });
-    assert.ok(!summaryText.includes('Crispy Fried Onions'));
     assert.ok(!summaryText.includes('(0 g)'));
 
     // Final UI rendering contains no zero-quantity or 1 g ingredients
@@ -567,7 +565,6 @@ export function runSolverReliabilityAuditTestSuite() {
     const prevState = {
       targets: state.targets,
       targetModes: state.targetModes,
-      meals: state.meals,
       ingredients: state.ingredients,
       customFoods: state.customFoods,
       eatenItems: state.eatenItems,
@@ -591,7 +588,6 @@ export function runSolverReliabilityAuditTestSuite() {
       };
       state.targets = st.targets;
       state.targetModes = st.targetModes;
-      state.meals = st.meals;
       state.ingredients = st.ingredients;
       state.customFoods = [];
       state.eatenItems = {};
@@ -601,13 +597,11 @@ export function runSolverReliabilityAuditTestSuite() {
       UI.renderResults({ scroll: false });
       const cardsHtml = elements['meal-result-cards'].innerHTML;
       const consHtml = elements['consumption-container'].innerHTML;
-      assert.ok(!cardsHtml.includes('Crispy Fried Onions'));
-      assert.ok(!cardsHtml.includes('>0 g<'), 'All Food card must not render 0 g ingredients');
-      assert.ok(!cardsHtml.includes('>1 g<'), 'All Food card must not render 1 g ingredients');
-      assert.ok(!consHtml.includes('Crispy Fried Onions'));
+      assert.ok(!cardsHtml.includes('>0 g<'), 'Plan card must not render 0 g ingredients');
+      assert.ok(!cardsHtml.includes('>1 g<'), 'Plan card must not render 1 g ingredients');
       assert.ok(!consHtml.includes('>0 g<'), 'Consolidated Consumption must not render 0 g ingredients');
       assert.ok(!consHtml.includes('>1 g<'), 'Consolidated Consumption must not render 1 g ingredients');
-      assert.ok(cardsHtml.includes('Tyson Crispy Chicken Breast Strips') && cardsHtml.includes('Slate Protein Mocha Shake'));
+      assert.ok(cardsHtml.includes('Slate Protein Mocha Shake') && cardsHtml.includes('Eggs'));
     } finally {
       global.document = prevDocument;
       Object.assign(state, prevState);

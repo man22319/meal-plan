@@ -256,7 +256,6 @@ export function runCollapsibleSectionsTestSuite() {
   {
     store.clear();
     const targetsOriginal = JSON.stringify(state.targets);
-    const mealsOriginal = JSON.stringify(state.meals);
     const weightsOriginal = JSON.stringify(state.weights);
 
     // Collapse all sections
@@ -266,7 +265,6 @@ export function runCollapsibleSectionsTestSuite() {
 
     // Verify state objects were never mutated
     assert.strictEqual(JSON.stringify(state.targets), targetsOriginal);
-    assert.strictEqual(JSON.stringify(state.meals), mealsOriginal);
     assert.strictEqual(JSON.stringify(state.weights), weightsOriginal);
 
     // Expand all sections
@@ -275,10 +273,9 @@ export function runCollapsibleSectionsTestSuite() {
     }
 
     assert.strictEqual(JSON.stringify(state.targets), targetsOriginal);
-    assert.strictEqual(JSON.stringify(state.meals), mealsOriginal);
     assert.strictEqual(JSON.stringify(state.weights), weightsOriginal);
 
-    console.log('[CS-7] Non-Interference: Optimization targets, meals, weights preserved without mutation - PASSED');
+    console.log('[CS-7] Non-Interference: Optimization targets, weights preserved without mutation - PASSED');
   }
 
   console.log('═══════════════════════════════════════════════════════════════════');

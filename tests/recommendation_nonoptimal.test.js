@@ -34,14 +34,8 @@ import { generateStateFingerprint } from '../src/core/state.js';
 
 function makeResult(stage1Dev = 0, calErr = 0, ingId = 'ing_a', ingName = 'Food A', servings = 1) {
   return {
-    mealResults: [
-      {
-        id: 'm1',
-        name: 'Meal 1',
-        calDeviation: 0,
-        items: [{ id: ingId, name: ingName, servings, quantity: servings * 100 }]
-      }
-    ],
+    items: [{ id: ingId, name: ingName, servings, quantity: servings * 100 }],
+    calDeviation: 0,
     totals: { calories: 2000 - calErr, protein: 150, carbs: 200, fat: 60 },
     combinedTotals: { calories: 2000 - calErr, protein: 150, carbs: 200, fat: 60 },
     combinedDeviations: {
@@ -202,7 +196,6 @@ function makeUnusableSolve(solverStatus = 'TIMEOUT_NO_INCUMBENT') {
 
 const baseState = {
   targets: { calories: 2000, protein: 150, carbs: 200, fat: 60 },
-  meals: [{ id: 'm1', name: 'Meal 1', pct: 100 }],
   ingredients: [
     { id: 'ing_a', name: 'Food A', servingSize: 100, unit: 'g', calories: 200, protein: 20, carbs: 20, fat: 5, availability: 'low', maxServings: 5 },
     { id: 'ing_b', name: 'Food B', servingSize: 100, unit: 'g', calories: 150, protein: 30, carbs: 0, fat: 2, availability: 'low', maxServings: 5 }
@@ -698,7 +691,6 @@ test('grocery reasons and UI cards gate affirmative claims on proven/separated i
   const groceryState = {
     targets: { calories: 2000, protein: 150, carbs: 200, fat: 60 },
     weights: { calories: 1, protein: 1, carbs: 0.5, fat: 0.5 },
-    meals: [{ id: 'm1', name: 'M', pct: 100 }],
     ingredients: [
       { id: 'i1', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, availability: 'out' }
     ]

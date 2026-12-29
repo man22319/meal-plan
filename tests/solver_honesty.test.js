@@ -41,7 +41,7 @@ if (typeof globalThis.window === 'undefined') {
   globalThis.window = { solver: globalThis.solver };
 }
 
-const { state, DEFAULT_MEALS, DEFAULT_TARGETS, DEFAULT_TARGET_MODES } = await import('../src/core/state.js');
+const { state, DEFAULT_TARGETS, DEFAULT_TARGET_MODES } = await import('../src/core/state.js');
 const { PRECISION } = await import('../src/core/precision.js');
 const {
   solveModel,
@@ -392,12 +392,10 @@ test('TIMEOUT_NO_INCUMBENT with tiny timeout returns feasible:false and preserve
   state.weights = structuredClone(realData.weights);
   state.maxTotalError = realData.maxTotalError;
   state.customFoods = [];
-  state.ateSoFar = {};
   state.actuals = {};
   state.eatenItems = {};
   state.targets = structuredClone(DEFAULT_TARGETS);
   state.targetModes = structuredClone(DEFAULT_TARGET_MODES);
-  state.meals = structuredClone(DEFAULT_MEALS);
   state.result = sentinel;
 
   resetSolverTelemetry();
@@ -439,12 +437,11 @@ test('App gate 4a rejects raw output containing a fractional binary even if tabl
   const testState = {
     targets: { calories: 500, protein: 40, carbs: 50, fat: 15 },
     targetModes: {},
-    meals: [{ id: 'm1', name: 'Day', pct: 100 }],
     ingredients: [
       { id: 'I1', name: 'Egg', servingSize: 1, unit: 'unit', calories: 100, protein: 8, carbs: 1, fat: 7, minServings: 1, maxServings: 10, availability: 'normal', quantityMode: 'discrete' }
     ],
     mealConstraints: { minIngredients: 1, maxIngredients: 1 },
-    weights: { calories: 1, protein: 1, carbs: 1, fat: 1, mealAllocation: 0, macroReconciliation: 0.5, preference: 0 },
+    weights: { calories: 1, protein: 1, carbs: 1, fat: 1, macroReconciliation: 0.5, preference: 0 },
     penalties: { simplicity: 0.0005, quantity: 0.00001, boundaryExcess: 0.002 },
     customFoods: [],
     actuals: {},
@@ -575,13 +572,12 @@ test('Optimization.solve persists solveInfo on state.result', () => {
 
   state.targets = { calories: 500, protein: 40, carbs: 50, fat: 15 };
   state.targetModes = {};
-  state.meals = [{ id: 'm1', name: 'Day', pct: 100 }];
   state.ingredients = [
     { id: 'I1', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 5, availability: 'normal', quantityMode: 'continuous' },
     { id: 'I2', name: 'Rice', servingSize: 100, unit: 'g', calories: 130, protein: 2.7, carbs: 28, fat: 0.3, minServings: 0, maxServings: 5, availability: 'normal', quantityMode: 'continuous' }
   ];
   state.mealConstraints = { minIngredients: 1, maxIngredients: 2 };
-  state.weights = { calories: 1, protein: 1, carbs: 1, fat: 1, mealAllocation: 0, macroReconciliation: 0.5, preference: 0 };
+  state.weights = { calories: 1, protein: 1, carbs: 1, fat: 1, macroReconciliation: 0.5, preference: 0 };
   state.customFoods = [];
   state.actuals = {};
   state.eatenItems = {};
@@ -592,7 +588,13 @@ test('Optimization.solve persists solveInfo on state.result', () => {
   const si = out.result.solveInfo;
   assert.ok('status' in si && 'isOptimal' in si && 'terminationReason' in si && 'bestBound' in si && 'absoluteGap' in si && 'relativeGap' in si && 'timeoutMs' in si);
   assert.strictEqual(si.isOptimal, true);
-  assert.strictEqual(si.status, 'PROVEN_OPTIMAL');
+  assert.ok(['PROVEN_OPTIMAL', 'OPTIMAL_WITHIN_TOLERANCE'].includes(si.status), `Unexpected status: ${si.status}`);
+  assert.strictEqual(si.isProvenOptimal, si.status === 'PROVEN_OPTIMAL');
+  if (si.status === 'OPTIMAL_WITHIN_TOLERANCE') {
+    assert.ok(si.absoluteGap <= si.absTolerance + 1e-12, `Gap ${si.absoluteGap} must be within absTolerance ${si.absTolerance}`);
+  } else {
+    assert.strictEqual(si.absoluteGap, 0);
+  }
 });
 
 // Bonus: Numerical inconsistency check (child LP < parent LP)

@@ -64,7 +64,6 @@ export function runRecommendationTestSuite() {
 
   const testState1 = {
     targets: { calories: 2000, protein: 150, carbs: 200, fat: 60 },
-    meals: [{ id: 'm1', name: 'Meal 1', pct: 100 }],
     ingredients: [
       { id: 'ing_out', name: 'OutFood', availability: 'out', maxServings: 4 },
       { id: 'ing_limited', name: 'LimitedFood', availability: 'limited', maxServings: 2 },
@@ -120,17 +119,12 @@ export function runRecommendationTestSuite() {
 
   const simState = {
     targets: { calories: 2335, protein: 151, carbs: 291, fat: 62 },
-    meals: [
-      { id: 'm1', name: 'Breakfast', pct: 40 },
-      { id: 'm2', name: 'Lunch', pct: 30 },
-      { id: 'm3', name: 'Dinner', pct: 30 }
-    ],
     ingredients: [
-      { id: 'c1', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 5, availability: 'low' },
-      { id: 'c2', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fat: 0, minServings: 0, maxServings: 5, availability: 'normal' },
-      { id: 'c3', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fat: 8, minServings: 0, maxServings: 2, availability: 'limited' }
+      { id: 'c1', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 15, availability: 'low' },
+      { id: 'c2', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fat: 0, minServings: 0, maxServings: 15, availability: 'normal' },
+      { id: 'c3', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fat: 8, minServings: 0, maxServings: 6, availability: 'limited' }
     ],
-    weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2 },
+    weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5 },
     penalties: { simplicity: 0.0005, quantity: 0.00001, boundaryExcess: 0.002 },
     mealConstraints: { minIngredients: 1, maxIngredients: 4 },
     actuals: {},
@@ -299,14 +293,11 @@ export function runRecommendationTestSuite() {
 
   const overTargetState = {
     targets: { calories: 2000, protein: 150, carbs: 200, fat: 60 },
-    meals: [
-      { id: 'm1', name: 'Meal 1', pct: 100 }
-    ],
     ingredients: [
       { id: 'high_cal', name: 'HighCalorieFood', servingSize: 100, unit: 'g', calories: 400, protein: 20, carbs: 30, fat: 20, minServings: 0, maxServings: 5, availability: 'normal' },
       { id: 'norm_food', name: 'NormalFood', servingSize: 100, unit: 'g', calories: 200, protein: 10, carbs: 20, fat: 5, minServings: 0, maxServings: 3, availability: 'normal' }
     ],
-    weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2 },
+    weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5 },
     penalties: { simplicity: 0.0005, quantity: 0.00001, boundaryExcess: 0.002 },
     mealConstraints: { minIngredients: 1, maxIngredients: 4 },
     actuals: {},
@@ -335,13 +326,12 @@ export function runRecommendationTestSuite() {
   // State with an active capacity opportunity for plan adjustments
   const e2eState = {
     targets: { calories: 2000, protein: 150, carbs: 200, fat: 60 },
-    meals: [{ id: 'm1', name: 'Meal 1', pct: 100 }],
     ingredients: [
       { id: 'e2e_chicken', name: 'Chicken Breast', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 1, availability: 'normal' },
       { id: 'e2e_rice', name: 'Rice', servingSize: 100, unit: 'g', calories: 130, protein: 2.7, carbs: 28, fat: 0.3, minServings: 0, maxServings: 5, availability: 'normal' },
       { id: 'e2e_oil_out', name: 'Olive Oil', servingSize: 15, unit: 'mL', calories: 120, protein: 0, carbs: 0, fat: 14, minServings: 0, maxServings: 3, availability: 'out' }
     ],
-    weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2 },
+    weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5 },
     penalties: { simplicity: 0.0005, quantity: 0.00001, boundaryExcess: 0.002 },
     mealConstraints: { minIngredients: 1, maxIngredients: 4 },
     actuals: {},
@@ -419,12 +409,11 @@ export function runRecommendationTestSuite() {
   // Must generate protein RESTOCK candidates despite simultaneous carb excess.
   const mixedState = {
     targets: { calories: 2000, protein: 150, carbs: 200, fat: 60 },
-    meals: [{ id: 'm1', name: 'Meal 1', pct: 100 }],
     ingredients: [
       { id: 'ing_chicken_out', name: 'Chicken Breast', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 5, availability: 'out' },
       { id: 'ing_rice', name: 'Rice', servingSize: 100, unit: 'g', calories: 130, protein: 2.7, carbs: 28, fat: 0.3, minServings: 0, maxServings: 8, availability: 'normal' }
     ],
-    weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2 },
+    weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5 },
     penalties: { simplicity: 0.0005, quantity: 0.00001, boundaryExcess: 0.002 },
     mealConstraints: { minIngredients: 1, maxIngredients: 4 },
     actuals: {},
@@ -440,7 +429,6 @@ export function runRecommendationTestSuite() {
   // Ensure noise does not trigger candidate generation when within MACRO_MATERIALITY_EPS.
   const perfectState = {
     targets: { calories: 2000, protein: 150, carbs: 200, fat: 60 },
-    meals: [{ id: 'm1', name: 'Meal 1', pct: 100 }],
     ingredients: [
       { id: 'ing_out_noise', name: 'NoiseFood', servingSize: 100, unit: 'g', calories: 100, protein: 10, carbs: 10, fat: 2, minServings: 0, maxServings: 5, availability: 'out' }
     ]
@@ -480,14 +468,13 @@ export function runRecommendationTestSuite() {
   // Regression 6: Display-rounding isolation
   const rawTestState = {
     targets: { calories: 2335, protein: 151, carbs: 291, fat: 62 },
-    meals: [{ id: 'm1', name: 'Meal 1', pct: 100 }],
     ingredients: [
       { id: 'ing_raw', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 5, availability: 'normal' }
     ]
   };
   const rawSolve = solveModel(rawTestState, { validate: false });
-  if (rawSolve.feasible && rawSolve.result?.mealResults[0]?.items[0]) {
-    const item = rawSolve.result.mealResults[0].items[0];
+  if (rawSolve.feasible && rawSolve.result?.items[0]) {
+    const item = rawSolve.result.items[0];
     const initialQty = item.quantity;
     const initialServings = item.servings;
     const displayRounded = Math.round(item.quantity);
@@ -503,12 +490,11 @@ export function runRecommendationTestSuite() {
   const expectedServings = awkwardActualQty / awkwardServingSize;
   const awkwardState = {
     targets: { calories: 2335, protein: 151, carbs: 291, fat: 62 },
-    meals: [{ id: 'm1', name: 'Meal 1', pct: 100 }],
     ingredients: [
       { id: 'ing_awkward', name: 'Yams', servingSize: awkwardServingSize, unit: 'g', calories: 118, protein: 1.5, carbs: 27.9, fat: 0.2, minServings: 0, maxServings: 5, availability: 'normal' }
     ],
     actuals: {
-      'm1_ing_awkward': {
+      'ing_awkward': {
         actualQuantity: awkwardActualQty,
         plannedQuantityAtRecord: 100
       }
@@ -516,8 +502,8 @@ export function runRecommendationTestSuite() {
   };
   const awkwardSolve = solveModel(awkwardState, { validate: false });
   assert(awkwardSolve.feasible, 'Awkward fraction actual portion solve is feasible');
-  if (awkwardSolve.feasible && awkwardSolve.result?.mealResults[0]?.items[0]) {
-    const awkwardItem = awkwardSolve.result.mealResults[0].items[0];
+  if (awkwardSolve.feasible && awkwardSolve.result?.items[0]) {
+    const awkwardItem = awkwardSolve.result.items[0];
     assert(awkwardItem.actualQuantity === awkwardActualQty,
       `Stored actual quantity exactly equals recorded observation (${awkwardActualQty}g)`);
     assert(Math.abs(awkwardItem.servings - expectedServings) < PRECISION.NUMERICAL_ZERO_EPS,
@@ -530,11 +516,10 @@ export function runRecommendationTestSuite() {
   // Regression 8: Discrete ingredient domain preservation under tightened MIP tolerance
   const discreteState = {
     targets: { calories: 200, protein: 20, carbs: 0, fat: 10 },
-    meals: [{ id: 'm1', name: 'Breakfast', pct: 100 }],
     ingredients: [
       { id: 'ing_egg', name: 'Egg', servingSize: 50, unit: 'g', calories: 70, protein: 6, carbs: 0, fat: 5, minServings: 0, maxServings: 5, quantityMode: 'discrete', availability: 'normal' }
     ],
-    weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2 },
+    weights: { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5 },
     penalties: { simplicity: 0.0005, quantity: 0.00001, boundaryExcess: 0.002 },
     mealConstraints: { minIngredients: 1, maxIngredients: 4 },
     actuals: {},
@@ -542,8 +527,8 @@ export function runRecommendationTestSuite() {
   };
   const discreteSolve = solveModel(discreteState, { validate: false });
   assert(discreteSolve.feasible, 'Discrete ingredient solve is feasible');
-  if (discreteSolve.feasible && discreteSolve.result?.mealResults[0]?.items[0]) {
-    const eggItem = discreteSolve.result.mealResults[0].items[0];
+  if (discreteSolve.feasible && discreteSolve.result?.items[0]) {
+    const eggItem = discreteSolve.result.items[0];
     assert(Number.isInteger(eggItem.servings),
       `Discrete ingredient servings is an exact integer: ${eggItem.servings}`);
   }
@@ -577,12 +562,12 @@ export function runRecommendationTestSuite() {
     'Grocery utility returns a valid positive numerical score');
   assert(Array.isArray(utilityEval.reasons) && utilityEval.reasons.length > 0,
     'Grocery utility returns structured human-readable reasons from the calculation');
-  assert(typeof utilityEval.metrics?.macroDensity === 'number',
-    'Grocery utility returns macroDensity metric');
-  assert(typeof utilityEval.metrics?.macroFlexibility === 'number',
-    'Grocery utility returns macroFlexibility metric');
-  assert(typeof utilityEval.metrics?.targetCompatibility === 'number',
-    'Grocery utility returns targetCompatibility metric');
+  assert(typeof utilityEval.metrics?.marginalValue === 'number',
+    'Grocery utility returns marginalValue metric');
+  assert(typeof utilityEval.metrics?.complementarity === 'number',
+    'Grocery utility returns complementarity metric');
+  assert(typeof utilityEval.metrics?.macroRedundancy === 'number',
+    'Grocery utility returns macroRedundancy metric');
 
   // Test 9.3: 0-Error Plan produces multiple grocery recommendations (e.g. 5)
   // Even when ΔJ = 0 and plan adjustments are empty, grocery recommendations return 5 stocking opportunities.
@@ -598,16 +583,18 @@ export function runRecommendationTestSuite() {
   const zeroErrorState = {
     targets: targets9,
     weights: weights9,
-    meals: [{ id: 'm1', name: 'Meal 1', pct: 100 }],
     ingredients: zeroErrorPantry
   };
 
   const fullAnalysisResult = getRecommendations(zeroErrorState, { limit: 10, groceryLimit: 5 });
+  const heuristicGroceryRecs = getGroceryRecommendations(zeroErrorState, { limit: 5 });
 
   assert(Array.isArray(fullAnalysisResult.groceryRecommendations),
     'Outcome contains groceryRecommendations array');
-  assert(fullAnalysisResult.groceryRecommendations.length === 5,
-    `0-error plan successfully produces exactly 5 grocery recommendations (received ${fullAnalysisResult.groceryRecommendations.length})`);
+  assert(fullAnalysisResult.groceryRecommendations.length > 0 && fullAnalysisResult.groceryRecommendations.every(g => g.marginalStatus === 'improves'),
+    `getRecommendations returns solver-verified grocery restocks (received ${fullAnalysisResult.groceryRecommendations.length})`);
+  assert(heuristicGroceryRecs.length === 5,
+    `0-error plan successfully produces exactly 5 grocery recommendations via getGroceryRecommendations (received ${heuristicGroceryRecs.length})`);
   assert(Array.isArray(fullAnalysisResult.planAdjustments),
     'Outcome contains planAdjustments array (preserving dual collections)');
   assert(fullAnalysisResult.recommendations === fullAnalysisResult.planAdjustments,
@@ -615,12 +602,12 @@ export function runRecommendationTestSuite() {
 
   // Test 9.4: Unutilized ingredients in today's solve can be recommended for grocery stocking
   // A food with 0 servings in today's solve can still score high and be recommended for future flexibility.
-  const topGroceryItem = fullAnalysisResult.groceryRecommendations[0];
+  const topGroceryItem = heuristicGroceryRecs[0];
   assert(Boolean(topGroceryItem && topGroceryItem.score > 0),
     'Top grocery recommendation has positive utility score regardless of whether it is used in today\'s solve');
 
   // Test 9.5: Diversity logic ensures representation across different nutritional roles
-  const rolesPresent = new Set(fullAnalysisResult.groceryRecommendations.map(g => g.role));
+  const rolesPresent = new Set(heuristicGroceryRecs.map(g => g.role));
   assert(rolesPresent.size >= 3,
     `Diversity selection includes multiple distinct nutritional roles in top 5 (found ${rolesPresent.size} distinct roles: ${[...rolesPresent].join(', ')})`);
 
@@ -676,7 +663,6 @@ export function runRecommendationTestSuite() {
   // Test 9.9: Explicit Solver Marginal Evaluator Lifecycle & Contract
   const testSolverState = {
     targets: { calories: 2000, protein: 150, carbs: 200, fat: 60 },
-    meals: [{ id: 'm1', name: 'Meal 1', pct: 100 }],
     ingredients: [
       { id: 'ing_p', name: 'ProteinFood', calories: 120, protein: 26, carbs: 0, fat: 1, minServings: 0, maxServings: 5, availability: 'low' },
       { id: 'ing_c', name: 'CarbFood', calories: 180, protein: 3, carbs: 42, fat: 0, minServings: 0, maxServings: 5, availability: 'limited' }

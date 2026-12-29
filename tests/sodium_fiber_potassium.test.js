@@ -29,7 +29,7 @@ if (typeof global.localStorage === 'undefined') {
   };
 }
 
-import { state, DEFAULT_TARGETS, DEFAULT_MEALS, DEFAULT_INGREDIENTS, STORAGE_KEY, INTAKE_KEY, RESULT_KEY } from '../src/core/state.js';
+import { state, DEFAULT_TARGETS, DEFAULT_INGREDIENTS, STORAGE_KEY, INTAKE_KEY, RESULT_KEY } from '../src/core/state.js';
 import {
   parseOptionalNutrient,
   scaleNutrientByServings,
@@ -55,7 +55,6 @@ import {
 } from '../src/core/history.js';
 import {
   calculateIntakeStats,
-  calculateAverageIntake,
   getCombinedHistoryRows,
   calculateNutritionalTrendComparison
 } from '../src/core/stats.js';
@@ -91,12 +90,10 @@ export function runSodiumFiberPotassiumTestSuite() {
     global.localStorage.clear();
     Persistence.resetToDefaults();
     state.targets = JSON.parse(JSON.stringify(DEFAULT_TARGETS));
-    state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
     state.ingredients = JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS));
     state.customFoods = [];
     state.actuals = {};
     state.eatenItems = {};
-    state.ateSoFar = {};
     state.intakeHistory = {};
     state.weightHistory = {};
     state.result = null;
@@ -318,25 +315,21 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.strictEqual(measured.entry.confidence.potassium, 'unknown');
   });
 
-  // ── 6 & 7. Multi-ingredient aggregation, meal totals, and daily totals (no double-counting) ──
-  test('6 & 7. Meal-level and daily totals aggregate accurately without double-counting', () => {
+  // ── 6 & 7. Multi-ingredient aggregation, plan totals, and daily totals (no double-counting) ──
+  test('6 & 7. Plan-level and daily totals aggregate accurately without double-counting', () => {
     resetState();
     // Exact macro sum of 60g Oats (225/7.5/40.5/4.5) + 120g Chicken (198/37.2/0/4.32) + Sauce (50/0/5/3)
     state.targets = { calories: 473, protein: 44.7, carbs: 45.5, fat: 11.82 };
-    state.meals = [
-      { id: 'meal_1', name: 'Breakfast', pct: 50 },
-      { id: 'meal_2', name: 'Dinner', pct: 50 }
-    ];
     state.ingredients = [
       { id: 'INGA', name: 'Oats', servingSize: 40, unit: 'g', calories: 150, protein: 5, carbs: 27, fiber: 4, fat: 3, sodium: 2, potassium: 160, minServings: 0, maxServings: 4 },
       { id: 'INGB', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fiber: 0, fat: 3.6, sodium: 74, potassium: 256, minServings: 0, maxServings: 4 }
     ];
     // Lock exact portions via actuals:
-    // Meal 1: 60g Oats (1.5 serv -> fib 6, na 3, k 240)
-    // Meal 2: 120g Chicken (1.2 serv -> fib 0, na 88.8, k 307.2)
+    // 60g Oats (1.5 serv -> fib 6, na 3, k 240)
+    // 120g Chicken (1.2 serv -> fib 0, na 88.8, k 307.2)
     state.actuals = {
-      'meal_1_INGA': { actualQuantity: 60, plannedQuantityAtRecord: 60 },
-      'meal_2_INGB': { actualQuantity: 120, plannedQuantityAtRecord: 120 }
+      INGA: { actualQuantity: 60, plannedQuantityAtRecord: 60 },
+      INGB: { actualQuantity: 120, plannedQuantityAtRecord: 120 }
     };
     // Also add 1 custom food (not duplicating solver items): fib 2.5, na 150, k 100
     addCustomFood({
@@ -349,34 +342,14 @@ export function runSodiumFiberPotassiumTestSuite() {
       fiber: 2.5,
       fat: 3,
       sodium: 150,
-      potassium: 100,
-      meal: 'meal_2'
+      potassium: 100
     });
 
     const outcome = solveModel(state, { validate: true });
     assert.ok(outcome.feasible);
     const res = outcome.result;
 
-    // Meal 1 totals (only meal_1 items: 60g Oats)
-    const m1 = res.mealResults[0];
-    assert.ok(approxEqual(m1.fiber, 6));
-    assert.ok(approxEqual(m1.sodium, 3));
-    assert.ok(approxEqual(m1.potassium, 240));
-    assert.strictEqual(m1.fiberUnknown, false);
-    assert.strictEqual(m1.sodiumUnknown, false);
-    assert.strictEqual(m1.potassiumUnknown, false);
-
-    // Meal 2 totals (optimized: 120g Chicken; custom food: Sauce; combined: Chicken + Sauce)
-    const m2 = res.mealResults[1];
-    assert.ok(approxEqual(m2.optimizedTotals.fiber, 0));
-    assert.ok(approxEqual(m2.optimizedTotals.sodium, 88.8));
-    assert.ok(approxEqual(m2.optimizedTotals.potassium, 307.2));
-    assert.ok(approxEqual(m2.fiber, 2.5));
-    assert.ok(approxEqual(m2.sodium, 238.8));
-    assert.ok(approxEqual(m2.potassium, 407.2));
-    assert.strictEqual(m2.fiberUnknown, false);
-
-    // Optimized totals
+    // Optimized totals (60g Oats + 120g Chicken)
     assert.ok(approxEqual(res.totals.fiber, 6));
     assert.ok(approxEqual(res.totals.sodium, 91.8));
     assert.ok(approxEqual(res.totals.potassium, 547.2));
@@ -396,7 +369,7 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.strictEqual(res.combinedTotals.potassiumUnknown, false);
 
     // Consolidated consumption matches combined planned totals (via canonical eatenItems)
-    const testEaten = { [res.mealResults[0].id + '_INGA']: { plannedQuantity: 60, eatenQuantity: 60, lockQuantity: 60, isLocked: true, isCompleted: true } };
+    const testEaten = { INGA: { plannedQuantity: 60, eatenQuantity: 60, lockQuantity: 60, isLocked: true, isCompleted: true } };
     const agg = aggregateIngredients(res, state.customFoods, testEaten, state.ingredients);
     const cons = calculateConsumption(agg); // 60g Oats eaten, Chicken & Sauce
     assert.ok(approxEqual(cons.plannedTotals.fiber, 8.5));
@@ -420,11 +393,9 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.strictEqual(mixed.potassium, null);
     assert.strictEqual(mixed.potassiumUnknown, true);
 
-    // Empty meal does NOT turn an all-missing meal into 0 in daily totals
-    const mockRaw = { x_0: 1, z_0: 1, x_0_1: 0, z_0_1: 0 };
+    const mockRaw = { x_0: 1, z_0: 1 };
     const extracted = extractResults(mockRaw, {
       targets: { calories: 300, protein: 20, carbs: 30, fat: 5 },
-      meals: [{ id: 'm1', name: 'M1', pct: 50 }, { id: 'm2', name: 'M2', pct: 50 }],
       ingredients: [
         { id: 'UNK1', name: 'Mystery', servingSize: 100, unit: 'g', calories: 150, protein: 10, carbs: 15, fat: 3, fiber: '', sodium: 0, potassium: null }
       ],
@@ -432,13 +403,10 @@ export function runSodiumFiberPotassiumTestSuite() {
       eatenItems: {},
       customFoods: []
     });
-    assert.strictEqual(extracted.mealResults[0].fiber, null);
-    assert.strictEqual(extracted.mealResults[0].fiberUnknown, true);
-    assert.strictEqual(extracted.mealResults[0].sodium, 0);
-    assert.strictEqual(extracted.mealResults[0].sodiumUnknown, false);
-    assert.strictEqual(extracted.mealResults[1].items.length, 0);
-    assert.strictEqual(extracted.totals.fiber, null, 'Empty M2 must not convert missing M1 fiber to 0');
+    assert.strictEqual(extracted.totals.fiber, null);
     assert.strictEqual(extracted.totals.fiberUnknown, true);
+    assert.strictEqual(extracted.totals.sodium, 0);
+    assert.strictEqual(extracted.totals.sodiumUnknown, false);
     assert.strictEqual(extracted.combinedTotals.fiber, null);
     assert.strictEqual(extracted.combinedTotals.fiberUnknown, true);
     assert.strictEqual(extracted.combinedTotals.sodium, 0);
@@ -453,15 +421,9 @@ export function runSodiumFiberPotassiumTestSuite() {
       { id: 'YUCA', name: 'Yuca', servingSize: 100, unit: 'g', calories: 160, protein: 2, carbs: 38, fiber: '', fat: 0, sodium: 14, potassium: '' }
     ];
     state.result = {
-      mealResults: [
-        {
-          id: 'meal_breakfast',
-          name: 'Breakfast',
-          items: [
-            { id: 'OATS', name: 'Oats', quantity: 60, unit: 'g', servings: 1.5, servingSize: 40, isCompleted: true },
-            { id: 'YUCA', name: 'Yuca', quantity: 100, unit: 'g', servings: 1.0, servingSize: 100, isCompleted: true }
-          ]
-        }
+      items: [
+        { id: 'OATS', name: 'Oats', quantity: 60, unit: 'g', servings: 1.5, servingSize: 40, eatenQuantity: 60, isCompleted: true },
+        { id: 'YUCA', name: 'Yuca', quantity: 100, unit: 'g', servings: 1.0, servingSize: 100, eatenQuantity: 100, isCompleted: true }
       ]
     };
     addCustomFood({
@@ -525,13 +487,8 @@ export function runSodiumFiberPotassiumTestSuite() {
     // Plain-text Daily Summary
     const dailyText = formatDailySummary({
       totals: { calories: 500, protein: 30, carbs: 50, fat: 10, fiber: 6, sodium: 0, potassium: null, fiberUnknown: true, sodiumUnknown: false, potassiumUnknown: true },
-      mealResults: [
-        {
-          name: 'Breakfast',
-          items: [
-            { name: 'Oats', servings: 1.5, quantity: 60, unit: 'g', calories: 225, protein: 7.5, carbs: 40.5, fat: 4.5, fiber: 6, sodium: 0, potassium: null }
-          ]
-        }
+      items: [
+        { name: 'Oats', servings: 1.5, quantity: 60, unit: 'g', calories: 225, protein: 7.5, carbs: 40.5, fat: 4.5, fiber: 6, sodium: 0, potassium: null }
       ]
     }, { calories: 500, protein: 30, carbs: 50, fat: 10 });
     assert.ok(dailyText.includes('Dietary Fiber: ≥6 g (partial)'));
@@ -558,11 +515,6 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.strictEqual(stats7.sodium.mean, 1900);
     assert.strictEqual(stats7.potassium.n, 2, 'Measured 0 potassium day IS counted');
     assert.strictEqual(stats7.potassium.mean, 1600);
-
-    const avg = calculateAverageIntake(intakeHistory, 7, '2026-12-05');
-    assert.strictEqual(avg.fiber, 28);
-    assert.strictEqual(avg.sodium, 1900);
-    assert.strictEqual(avg.potassium, 1600);
 
     const rows = getCombinedHistoryRows({}, intakeHistory);
     assert.strictEqual(rows[0].sodium, 2000);
@@ -632,25 +584,8 @@ export function runSodiumFiberPotassiumTestSuite() {
         totals: { calories: 300, protein: 20, carbs: 30, fat: 5, fiber: 4, sodium: 100, potassium: null, fiberUnknown: false, sodiumUnknown: true, potassiumUnknown: true },
         combinedTotals: { calories: 300, protein: 20, carbs: 30, fat: 5, fiber: 4, sodium: 100, potassium: null, fiberUnknown: false, sodiumUnknown: true, potassiumUnknown: true },
         deviations: { calories: { absolute: 0, percentage: 0 }, protein: { absolute: 0, percentage: 0 }, carbs: { absolute: 0, percentage: 0 }, fat: { absolute: 0, percentage: 0 } },
-        mealResults: [
-          {
-            id: 'm1',
-            name: 'Breakfast',
-            pct: 100,
-            calories: 300,
-            targetCalories: 300,
-            protein: 20,
-            carbs: 30,
-            fat: 5,
-            fiber: 4,
-            sodium: 100,
-            potassium: null,
-            fiberUnknown: false,
-            sodiumUnknown: true,
-            potassiumUnknown: true,
-            items: [{ id: 'X', name: 'Food', quantity: 100, plannedQuantity: 100, unit: 'g', servings: 1 }]
-          }
-        ]
+        targetCalories: 300,
+        items: [{ id: 'X', name: 'Food', quantity: 100, plannedQuantity: 100, unit: 'g', servings: 1 }]
       };
 
       UI.renderResults({ scroll: false });
@@ -682,7 +617,7 @@ export function runSodiumFiberPotassiumTestSuite() {
 
     // Empty snapshot (0 eaten items)
     resetState();
-    state.result = { mealResults: [{ id: 'm1', name: 'Breakfast', items: [] }] };
+    state.result = { items: [] };
     const emptySnap = createIntakeSnapshot(state, '2026-12-06');
     assert.strictEqual(emptySnap.totals.fiber, 0);
     assert.strictEqual(emptySnap.totals.sodium, 0);
@@ -700,15 +635,15 @@ export function runSodiumFiberPotassiumTestSuite() {
     const microOut = solveModel(state, { validate: true });
     assert.strictEqual(baseOut.objective, microOut.objective, 'Optimizer objective must be invariant to sodium/fiber/potassium');
     assert.deepStrictEqual(
-      baseOut.result.mealResults.map(m => m.items.map(i => ({ id: i.id, servings: i.servings }))),
-      microOut.result.mealResults.map(m => m.items.map(i => ({ id: i.id, servings: i.servings })))
+      baseOut.result.items.map(i => ({ id: i.id, servings: i.servings })),
+      microOut.result.items.map(i => ({ id: i.id, servings: i.servings }))
     );
   });
 
   // ── 12. Retroactive recalculation of pre-tracking historical food-log entries ──
-  test('12. Retroactive calculation populates sodium, fiber, potassium across pre-tracking entries and meals', () => {
+  test('12. Retroactive calculation populates sodium, fiber, potassium across pre-tracking entries', () => {
     const ingredients = [
-      { id: 'OATS', legacyId: 'ing_0_legacy', name: 'Rolled Oats', servingSize: 40, unit: 'g', calories: 150, protein: 5, carbs: 27, fiber: 4, fat: 3, sodium: 0, potassium: 164 },
+      { id: 'OATS', name: 'Rolled Oats', servingSize: 40, unit: 'g', calories: 150, protein: 5, carbs: 27, fiber: 4, fat: 3, sodium: 0, potassium: 164 },
       { id: 'CHCK', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fiber: 0, fat: 3.6, sodium: 74, potassium: 256 },
       { id: 'YUCA', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fiber: '', fat: 0, sodium: 14, potassium: '' }
     ];
@@ -721,9 +656,7 @@ export function runSodiumFiberPotassiumTestSuite() {
         eatenItemCount: 3,
         items: [
           {
-            mealId: 'meal_breakfast',
-            mealName: 'Breakfast',
-            ingredientId: 'ing_0_legacy',
+            ingredientId: 'OATS',
             ingredientName: 'Rolled Oats',
             quantity: 60,
             unit: 'g',
@@ -734,9 +667,7 @@ export function runSodiumFiberPotassiumTestSuite() {
             nutrients: { calories: 225, protein: 7.5, carbs: 40.5, fat: 4.5 }
           },
           {
-            mealId: 'meal_lunch',
-            mealName: 'Lunch',
-            ingredientId: 'ing_Chicken', // fallback name-based legacy ID
+            ingredientId: 'ing_Chicken', // fallback name-based ID
             ingredientName: 'Chicken',
             quantity: 150,
             unit: 'g',
@@ -747,8 +678,6 @@ export function runSodiumFiberPotassiumTestSuite() {
             nutrients: { calories: 247.5, protein: 46.5, carbs: 0, fat: 5.4 }
           },
           {
-            mealId: 'meal_lunch',
-            mealName: 'Lunch',
             ingredientId: 'YUCA',
             ingredientName: 'Yuca',
             quantity: 103,
@@ -768,8 +697,6 @@ export function runSodiumFiberPotassiumTestSuite() {
         eatenItemCount: 1,
         items: [
           {
-            mealId: null,
-            mealName: 'Unassigned',
             ingredientId: 'cf_old_1',
             customFoodId: 'cf_old_1',
             ingredientName: 'Restaurant Meal',
@@ -784,12 +711,6 @@ export function runSodiumFiberPotassiumTestSuite() {
         ],
         totals: { calories: 700, protein: 40, carbs: 60, fat: 25 }
       },
-      '2026-11-12': {
-        // Legacy totals-only snapshot (no items array)
-        date: '2026-11-12',
-        recordedAt: '2026-11-12T20:00:00.000Z',
-        totals: { calories: 2100, protein: 150, carbs: 220, fat: 65 }
-      },
       '2026-11-13': {
         // Empty snapshot (0 eaten items)
         date: '2026-11-13',
@@ -802,8 +723,8 @@ export function runSodiumFiberPotassiumTestSuite() {
 
     const res = recalculateIntakeHistory(historical, ingredients);
     assert.strictEqual(res.changed, true);
-    assert.strictEqual(res.processedCount, 4);
-    assert.strictEqual(res.updatedCount, 4);
+    assert.strictEqual(res.processedCount, 3);
+    assert.strictEqual(res.updatedCount, 3);
 
     // Day 1: 2026-11-10
     const d1 = res.intakeHistory['2026-11-10'];
@@ -824,21 +745,6 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.strictEqual(d1.items[2].nutrients.fiber, null);
     assert.strictEqual(d1.items[2].nutrients.sodium, 14);
     assert.strictEqual(d1.items[2].nutrients.potassium, null);
-
-    // Meal-level totals aggregated
-    assert.strictEqual(d1.mealTotals.meal_breakfast.fiber, 6);
-    assert.strictEqual(d1.mealTotals.meal_breakfast.fiberUnknown, false);
-    assert.strictEqual(d1.mealTotals.meal_breakfast.sodium, 0);
-    assert.strictEqual(d1.mealTotals.meal_breakfast.sodiumUnknown, false);
-    assert.strictEqual(d1.mealTotals.meal_breakfast.potassium, 246);
-    assert.strictEqual(d1.mealTotals.meal_breakfast.potassiumUnknown, false);
-
-    assert.strictEqual(d1.mealTotals.meal_lunch.fiber, 0);
-    assert.strictEqual(d1.mealTotals.meal_lunch.fiberUnknown, true, 'Yuca missing fiber flags partial');
-    assert.strictEqual(d1.mealTotals.meal_lunch.sodium, 125);
-    assert.strictEqual(d1.mealTotals.meal_lunch.sodiumUnknown, false);
-    assert.strictEqual(d1.mealTotals.meal_lunch.potassium, 384);
-    assert.strictEqual(d1.mealTotals.meal_lunch.potassiumUnknown, true, 'Yuca missing potassium flags partial');
 
     // Daily totals aggregated (existing macros preserved untouched)
     assert.strictEqual(d1.totals.calories, 652.5);
@@ -864,16 +770,6 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.strictEqual(d2.totals.potassium, null);
     assert.strictEqual(d2.totals.potassiumUnknown, true);
 
-    // Day 3: Legacy totals-only snapshot stays explicitly unknown (never fabricated 0)
-    const d3 = res.intakeHistory['2026-11-12'];
-    assert.strictEqual(d3.totals.calories, 2100);
-    assert.strictEqual(d3.totals.fiber, null);
-    assert.strictEqual(d3.totals.fiberUnknown, true);
-    assert.strictEqual(d3.totals.sodium, null);
-    assert.strictEqual(d3.totals.sodiumUnknown, true);
-    assert.strictEqual(d3.totals.potassium, null);
-    assert.strictEqual(d3.totals.potassiumUnknown, true);
-
     // Day 4: Empty snapshot keeps 0 with unknown=false
     const d4 = res.intakeHistory['2026-11-13'];
     assert.strictEqual(d4.totals.fiber, 0);
@@ -892,28 +788,15 @@ export function runSodiumFiberPotassiumTestSuite() {
       { id: 'CHCK', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fiber: 0, fat: 3.6, sodium: 74, potassium: 256 }
     ];
     state.result = {
-      mealResults: [
-        {
-          id: 'meal_breakfast',
-          name: 'Breakfast',
-          items: [
-            { id: 'OATS', name: 'Oats', quantity: 55, unit: 'g', servings: 55 / 40, servingSize: 40, isCompleted: true }
-          ]
-        },
-        {
-          id: 'meal_dinner',
-          name: 'Dinner',
-          items: [
-            { id: 'CHCK', name: 'Chicken', quantity: 140, unit: 'g', servings: 1.4, servingSize: 100, isCompleted: true }
-          ]
-        }
+      items: [
+        { id: 'OATS', name: 'Oats', quantity: 55, unit: 'g', servings: 55 / 40, servingSize: 40, eatenQuantity: 55, isCompleted: true },
+        { id: 'CHCK', name: 'Chicken', quantity: 140, unit: 'g', servings: 1.4, servingSize: 100, eatenQuantity: 140, isCompleted: true }
       ]
     };
 
     const freshSnap = createIntakeSnapshot(state, '2026-12-10', '2026-12-10T20:00:00Z');
-    // Simulate historical pre-tracking snapshot with stripped micros & mealTotals
+    // Simulate historical pre-tracking snapshot with stripped micros
     const legacySnap = JSON.parse(JSON.stringify(freshSnap));
-    delete legacySnap.mealTotals;
     legacySnap.items.forEach(it => {
       delete it.nutrients.fiber;
       delete it.nutrients.sodium;
@@ -926,7 +809,6 @@ export function runSodiumFiberPotassiumTestSuite() {
     const run1 = recalculateSnapshotNutrients(legacySnap, state.ingredients);
     assert.strictEqual(run1.changed, true);
     assert.deepStrictEqual(run1.snapshot.totals, freshSnap.totals, 'Recalculated daily totals match fresh snapshot');
-    assert.deepStrictEqual(run1.snapshot.mealTotals, freshSnap.mealTotals, 'Recalculated meal totals match fresh snapshot');
     assert.deepStrictEqual(run1.snapshot.items, freshSnap.items, 'Recalculated items match fresh snapshot');
 
     // Run 2 & Run 3 must be completely idempotent
@@ -954,8 +836,6 @@ export function runSodiumFiberPotassiumTestSuite() {
         eatenItemCount: 2,
         items: [
           {
-            mealId: 'meal_breakfast',
-            mealName: 'Breakfast',
             ingredientId: 'OATS',
             ingredientName: 'Oats',
             quantity: 80,
@@ -966,8 +846,6 @@ export function runSodiumFiberPotassiumTestSuite() {
             nutrients: { calories: 300, protein: 10, carbs: 54, fat: 6 }
           },
           {
-            mealId: 'meal_lunch',
-            mealName: 'Lunch',
             ingredientId: 'CHCK',
             ingredientName: 'Chicken',
             quantity: 100,
@@ -982,20 +860,8 @@ export function runSodiumFiberPotassiumTestSuite() {
       }
     };
     const seededResult = {
-      mealResults: [
-        {
-          id: 'meal_breakfast',
-          name: 'Breakfast',
-          pct: 100,
-          calories: 300,
-          targetCalories: 300,
-          protein: 10,
-          carbs: 54,
-          fat: 6,
-          items: [
-            { id: 'OATS', name: 'Oats', quantity: 80, plannedQuantity: 80, unit: 'g', servings: 2, calories: 300, protein: 10, carbs: 54, fat: 6 }
-          ]
-        }
+      items: [
+        { id: 'OATS', name: 'Oats', quantity: 80, plannedQuantity: 80, unit: 'g', servings: 2, calories: 300, protein: 10, carbs: 54, fat: 6 }
       ],
       totals: { calories: 300, protein: 10, carbs: 54, fat: 6 },
       deviations: { calories: { absolute: 0, percentage: 0 }, protein: { absolute: 0, percentage: 0 }, carbs: { absolute: 0, percentage: 0 }, fat: { absolute: 0, percentage: 0 } }
@@ -1014,8 +880,6 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.strictEqual(loadedSnap.totals.fiberUnknown, false);
     assert.strictEqual(loadedSnap.totals.sodiumUnknown, false);
     assert.strictEqual(loadedSnap.totals.potassiumUnknown, false);
-    assert.strictEqual(loadedSnap.mealTotals.meal_breakfast.fiber, 8);
-    assert.strictEqual(loadedSnap.mealTotals.meal_lunch.sodium, 74);
 
     // Verify persisted back into localStorage
     const storedHistory = JSON.parse(global.localStorage.getItem(INTAKE_KEY));
@@ -1023,10 +887,10 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.strictEqual(storedHistory['2026-11-01'].totals.sodium, 74);
     assert.strictEqual(storedHistory['2026-11-01'].totals.potassium, 584);
 
-    // Verify legacy persisted solver result also backfilled
-    assert.strictEqual(state.result.mealResults[0].fiber, 8);
-    assert.strictEqual(state.result.mealResults[0].sodium, 0);
-    assert.strictEqual(state.result.mealResults[0].potassium, 328);
+    // Verify persisted solver result also backfilled
+    assert.strictEqual(state.result.totals.fiber, 8);
+    assert.strictEqual(state.result.totals.sodium, 0);
+    assert.strictEqual(state.result.totals.potassium, 328);
     assert.strictEqual(state.result.combinedTotals.fiber, 8);
     assert.strictEqual(state.result.combinedTotals.potassium, 328);
 
@@ -1050,14 +914,8 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.ok(measuredRes.entry);
 
     state.result = {
-      mealResults: [
-        {
-          id: 'meal_lunch',
-          name: 'Lunch',
-          items: [
-            { id: 'CHCK', name: 'Chicken', quantity: 100, unit: 'g', servings: 1, servingSize: 100, isCompleted: true }
-          ]
-        }
+      items: [
+        { id: 'CHCK', name: 'Chicken', quantity: 100, unit: 'g', servings: 1, servingSize: 100, eatenQuantity: 100, isCompleted: true }
       ]
     };
 
@@ -1092,8 +950,8 @@ export function runSodiumFiberPotassiumTestSuite() {
     assert.strictEqual(state.intakeHistory['2026-12-08'].totals.sodium, 1003.5);
   });
 
-  // ── 16. ImportExport.importJSON() backfills legacy JSON snapshots and persists them ──
-  test('16. ImportExport.importJSON() retroactively calculates sodium, fiber, potassium on legacy imported logs', () => {
+  // ── 16. ImportExport.importJSON() backfills JSON snapshots and persists them ──
+  test('16. ImportExport.importJSON() retroactively calculates sodium, fiber, potassium on imported logs', () => {
     resetState();
     const prevFileReader = global.FileReader;
     const legacyPayload = {
@@ -1107,8 +965,6 @@ export function runSodiumFiberPotassiumTestSuite() {
           eatenItemCount: 1,
           items: [
             {
-              mealId: 'meal_breakfast',
-              mealName: 'Breakfast',
               ingredientId: 'OATS',
               ingredientName: 'Rolled Oats',
               quantity: 60,
@@ -1146,7 +1002,6 @@ export function runSodiumFiberPotassiumTestSuite() {
       assert.strictEqual(importedSnap.totals.fiber, 6);
       assert.strictEqual(importedSnap.totals.sodium, 3);
       assert.strictEqual(importedSnap.totals.potassium, 246);
-      assert.strictEqual(importedSnap.mealTotals.meal_breakfast.potassium, 246);
 
       const saved = JSON.parse(global.localStorage.getItem(INTAKE_KEY));
       assert.strictEqual(saved['2026-10-15'].totals.fiber, 6);
@@ -1181,22 +1036,12 @@ export function runSodiumFiberPotassiumTestSuite() {
           { ingredientId: 'GONE', ingredientName: 'Deleted Food', quantity: 100, unit: 'g', servings: 1, isCustomFood: false, nutrients: { calories: 100, protein: 10, carbs: 10, fat: 2 } }
         ],
         totals: { calories: 280, protein: 13, carbs: 52, fat: 2 }
-      },
-      '2026-11-03': {
-        date: '2026-11-03',
-        recordedAt: '2026-11-03T20:00:00Z',
-        totals: { calories: 2000, protein: 140, carbs: 200, fat: 60 }
       }
     };
 
     const report = Optimization.recalculateHistoricalNutrients();
-    assert.strictEqual(report.processedCount, 3);
-    assert.strictEqual(report.unavailableCount, 2, 'Only 2026-11-02 and 2026-11-03 have unavailable nutrients; explicit 0 sodium on 2026-11-01 is complete');
-
-    const rNov3 = report.unavailableRecords.find(r => r.date === '2026-11-03');
-    assert.ok(rNov3);
-    assert.strictEqual(rNov3.reason, 'no_item_breakdown');
-    assert.deepStrictEqual(rNov3.missingNutrients, ['fiber', 'sodium', 'potassium']);
+    assert.strictEqual(report.processedCount, 2);
+    assert.strictEqual(report.unavailableCount, 1, 'Only 2026-11-02 has unavailable nutrients; explicit 0 sodium on 2026-11-01 is complete');
 
     const rNov2 = report.unavailableRecords.find(r => r.date === '2026-11-02');
     assert.ok(rNov2);
@@ -1219,12 +1064,11 @@ export function runSodiumFiberPotassiumTestSuite() {
     try {
       UI.renderWeightTab();
       assert.ok(histContainer.innerHTML.includes('history-backfill-report'));
-      assert.ok(histContainer.innerHTML.includes('2 of 3 logged days have unavailable'));
+      assert.ok(histContainer.innerHTML.includes('1 of 2 logged days have unavailable'));
       assert.ok(histContainer.innerHTML.includes('Deleted Food'));
 
-      // Remove unavailable days, leaving only complete day with explicit 0 sodium
+      // Remove unavailable day, leaving only complete day with explicit 0 sodium
       delete state.intakeHistory['2026-11-02'];
-      delete state.intakeHistory['2026-11-03'];
       Optimization.recalculateHistoricalNutrients();
       UI.renderWeightTab();
       assert.ok(!histContainer.innerHTML.includes('history-backfill-report'));

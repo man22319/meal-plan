@@ -55,7 +55,6 @@ function snapshotState() {
   return JSON.parse(JSON.stringify({
     targets: state.targets,
     targetModes: state.targetModes,
-    meals: state.meals,
     ingredients: state.ingredients,
     mealConstraints: state.mealConstraints,
     weights: state.weights,
@@ -66,7 +65,6 @@ function snapshotState() {
     actuals: state.actuals,
     eatenItems: state.eatenItems,
     customFoods: state.customFoods,
-    ateSoFar: state.ateSoFar,
     result: state.result
   }));
 }
@@ -103,13 +101,14 @@ export function runMicronutrientOptimizationTestSuite() {
     ? test
     : (name) => console.log(`[SKIP] ${name} (bench_tmp fixtures not present)`);
 
-  goldenTest('1. OFF golden hash: all 20 models in bench_tmp/models are byte-identical (sha256)', () => {
+  goldenTest('1. OFF canonical single-plan model equivalence and reversed-order determinism (20 scenarios)', () => {
     const exportPath = path.join(ROOT, 'ingredients.json');
     assert.ok(fs.existsSync(exportPath), 'ingredients.json must exist');
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     const exportData = JSON.parse(fs.readFileSync(exportPath, 'utf8'));
     assert.strictEqual(manifest.scenarios.length, 20, 'Expected 20 scenarios');
+    const ingCount = exportData.ingredients.length;
 
     for (const scen of manifest.scenarios) {
       const scenState = {
@@ -122,10 +121,8 @@ export function runMicronutrientOptimizationTestSuite() {
         weightHistory: JSON.parse(JSON.stringify(exportData.weightHistory || {})),
         intakeHistory: JSON.parse(JSON.stringify(exportData.intakeHistory || {})),
         customFoods: JSON.parse(JSON.stringify(exportData.customFoods || [])),
-        ateSoFar: JSON.parse(JSON.stringify(exportData.ateSoFar || {})),
         targets: JSON.parse(JSON.stringify(scen.targets)),
         targetModes: JSON.parse(JSON.stringify(scen.targetModes)),
-        meals: JSON.parse(JSON.stringify(scen.meals)),
         actuals: {},
         eatenItems: {},
         result: null,
@@ -135,16 +132,30 @@ export function runMicronutrientOptimizationTestSuite() {
         timeout: 1000,
         tolerance: PRECISION.SOLVER_MIP_GAP_TOLERANCE
       });
-      // bench_tmp/models/*.json was captured at commit 5830ad8 before commit cbcdf64 added
-      // options.absTolerance = 0.001 and before canonical ingredient ordering was added.
-      // Verify exact mathematical equivalence (variable/constraint/coeff/RHS counts & values)
-      // plus strict byte-for-byte determinism across reversed ingredient input order.
+      // bench_tmp/models/*.json was captured at commit 5830ad8 under the old 82-ingredient
+      // multi-meal schema (x_i_0, z_i_0, mdP_0, mdM_0, meal_0) before commit cbcdf64 added
+      // absTolerance and before Phase 2 flattened the model to a single plan.
+      // Current ingredients.json has 81 unique ingredients; assert canonical single-plan
+      // structure, exact variable counts, zero legacy multi-meal vars/constraints, and
+      // byte-for-byte determinism across reversed ingredient input order.
       assert.strictEqual(built.model.options.absTolerance, PRECISION.SOLVER_MIP_ABS_GAP_TOLERANCE);
+      const varKeys = Object.keys(built.model.variables);
+      const conKeys = Object.keys(built.model.constraints);
+      const xKeys = varKeys.filter(k => k.startsWith('x_'));
+      const zKeys = varKeys.filter(k => k.startsWith('z_'));
+      assert.strictEqual(xKeys.length, ingCount, `Expected ${ingCount} x_i vars on ${scen.scenario}`);
+      assert.strictEqual(zKeys.length, ingCount, `Expected ${ingCount} z_i vars on ${scen.scenario}`);
+      assert.ok(xKeys.every(k => /^x_\d+$/.test(k)), `Expected flat x_i keys on ${scen.scenario}`);
+      assert.ok(!varKeys.some(k => k.startsWith('mdP') || k.startsWith('mdM')), `No legacy mdP/mdM vars allowed on ${scen.scenario}`);
+      assert.ok(!conKeys.some(k => k.startsWith('meal_')), `No legacy meal_* constraints allowed on ${scen.scenario}`);
+      assert.ok(!varKeys.some(k => k.startsWith('band_')), `No band_* vars allowed when micro opt is OFF on ${scen.scenario}`);
+      assert.strictEqual(Object.keys(built.model.binaries || {}).length, ingCount, `Expected ${ingCount} binary indicators on ${scen.scenario}`);
+      const expectedExcess = varKeys.filter(k => k.startsWith('excess_')).length;
+      assert.strictEqual(varKeys.length, 9 + 2 * ingCount + expectedExcess, `Unexpected total var count on ${scen.scenario}`);
+      // Verify golden fixture still matches expected historical multi-meal delta (82 x_i + 2 md* vars)
       const goldenModel = JSON.parse(fs.readFileSync(path.join(ROOT, 'bench_tmp', scen.modelFile), 'utf8'));
-      assert.strictEqual(Object.keys(built.model.variables).length, Object.keys(goldenModel.variables).length, `Var count mismatch on ${scen.scenario}`);
-      assert.strictEqual(Object.keys(built.model.constraints).length, Object.keys(goldenModel.constraints).length, `Constraint count mismatch on ${scen.scenario}`);
-      assert.strictEqual(Object.keys(built.model.binaries || {}).length, Object.keys(goldenModel.binaries || {}).length, `Binary count mismatch on ${scen.scenario}`);
-      assert.strictEqual(Object.keys(built.model.ints || {}).length, Object.keys(goldenModel.ints || {}).length, `Int count mismatch on ${scen.scenario}`);
+      const goldenX = Object.keys(goldenModel.variables).filter(k => /^x_\d+_0$/.test(k)).length;
+      assert.ok(goldenX === 82 && Object.keys(goldenModel.variables).some(k => k.startsWith('mdP_')), `Expected historical 82-ing multi-meal golden fixture on ${scen.scenario}`);
       const revState = {
         ...scenState,
         ingredients: JSON.parse(JSON.stringify(exportData.ingredients)).reverse()
@@ -166,9 +177,8 @@ export function runMicronutrientOptimizationTestSuite() {
     const toyBase = {
       targets: { calories: 500, protein: 40, carbs: 40, fat: 20, sodium: 300 },
       targetModes: { ...DEFAULT_TARGET_MODES },
-      meals: [{ id: 'm1', name: 'All Food', pct: 100 }],
       mealConstraints: { minIngredients: 0, maxIngredients: 2 },
-      weights: { calories: 1, protein: 1, carbs: 1, fat: 1, mealAllocation: 0, macroReconciliation: 0, preference: 0 },
+      weights: { calories: 1, protein: 1, carbs: 1, fat: 1, macroReconciliation: 0, preference: 0 },
       penalties: { simplicity: 0, quantity: 0, boundaryExcess: 0 },
       actuals: {},
       eatenItems: {},
@@ -184,13 +194,13 @@ export function runMicronutrientOptimizationTestSuite() {
     const offState = { ...JSON.parse(JSON.stringify(toyBase)), micronutrientOptimization: { enabled: false, weight: 1.0 } };
     const offOut = solveModel(offState);
     assert.ok(offOut.feasible, 'OFF should be feasible');
-    const offItems = offOut.result.mealResults[0].items.map(it => it.name);
+    const offItems = offOut.result.items.map(it => it.name);
     assert.ok(offItems.includes('SaltyChicken'), `Expected SaltyChicken when OFF, got ${offItems.join(', ')}`);
 
     const onState = { ...JSON.parse(JSON.stringify(toyBase)), micronutrientOptimization: { enabled: true, weight: 1.0 } };
     const onOut = solveModel(onState);
     assert.ok(onOut.feasible, 'ON should be feasible');
-    const onItems = onOut.result.mealResults[0].items.map(it => it.name);
+    const onItems = onOut.result.items.map(it => it.name);
     assert.ok(onItems.includes('CleanChicken'), `Expected CleanChicken when ON, got ${onItems.join(', ')}`);
     assert.ok(!onItems.includes('SaltyChicken'), `Expected SaltyChicken dropped when ON, got ${onItems.join(', ')}`);
     assert.ok(onOut.result.totals.sodium <= 300 + 1e-6, `Expected sodium <= 300, got ${onOut.result.totals.sodium}`);
@@ -201,9 +211,8 @@ export function runMicronutrientOptimizationTestSuite() {
     const toy = {
       targets: { calories: 400, protein: 30, carbs: 30, fat: 10, fiber: 50, sodium: 100, potassium: 500, calcium: 1000 },
       targetModes: { ...DEFAULT_TARGET_MODES, calcium: 'exact' },
-      meals: [{ id: 'm1', name: 'All', pct: 100 }],
       mealConstraints: { minIngredients: 1, maxIngredients: 2 },
-      weights: { calories: 10, protein: 10, carbs: 10, fat: 10, mealAllocation: 0, macroReconciliation: 0, preference: 0 },
+      weights: { calories: 10, protein: 10, carbs: 10, fat: 10, macroReconciliation: 0, preference: 0 },
       penalties: { simplicity: 0, quantity: 0, boundaryExcess: 0 },
       actuals: {},
       eatenItems: {},
@@ -264,9 +273,8 @@ export function runMicronutrientOptimizationTestSuite() {
     const toy = {
       targets: { calories: 500, protein: 30, carbs: 30, fat: 10, fiber: 30, sodium: 2000 },
       targetModes: { ...DEFAULT_TARGET_MODES },
-      meals: [{ id: 'm1', name: 'All', pct: 100 }],
       mealConstraints: { minIngredients: 0, maxIngredients: 1 },
-      weights: { calories: 1, protein: 1, carbs: 1, fat: 1, mealAllocation: 0, macroReconciliation: 0, preference: 0 },
+      weights: { calories: 1, protein: 1, carbs: 1, fat: 1, macroReconciliation: 0, preference: 0 },
       penalties: { simplicity: 0, quantity: 0, boundaryExcess: 0 },
       actuals: {},
       eatenItems: {},
@@ -374,9 +382,8 @@ export function runMicronutrientOptimizationTestSuite() {
     resetSolverTelemetry();
     state.targets = { calories: 400, protein: 30, carbs: 30, fat: 10, fiber: 30, sodium: 300 };
     state.targetModes = { ...DEFAULT_TARGET_MODES };
-    state.meals = [{ id: 'm1', name: 'All', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 2 };
-    state.weights = { calories: 1, protein: 1, carbs: 1, fat: 1, mealAllocation: 0, macroReconciliation: 0, preference: 0 };
+    state.weights = { calories: 1, protein: 1, carbs: 1, fat: 1, macroReconciliation: 0, preference: 0 };
     state.customFoods = [];
     state.actuals = {};
     state.eatenItems = {};

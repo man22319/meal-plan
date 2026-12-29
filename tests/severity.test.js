@@ -10,7 +10,6 @@ import {
   parseDateToMs,
   formatDateStr,
   calculateIntakeStats,
-  calculateAverageIntake,
   calculateNutritionalTrendComparison
 } from '../src/core/stats.js';
 import {
@@ -232,10 +231,9 @@ export function runSeverityTestSuite() {
     assert.strictEqual(s.sodium.mean, 2066.6666666666665);
     assert.strictEqual(s.potassium.mean, 3275);
 
-    const avg = calculateAverageIntake(h, 7, '2026-12-16');
-    assert.strictEqual(avg.count, 4);
-    assert.strictEqual(avg.calories, 2050);
-    assert.strictEqual(avg.sodium, 2066.6666666666665);
+    assert.strictEqual(s.calories.n, 4);
+    assert.strictEqual(s.calories.mean, 2050);
+    assert.strictEqual(s.sodium.mean, 2066.6666666666665);
 
     const comp = calculateNutritionalTrendComparison(h, { windowDays: 7, referenceDate: '2026-12-16', fallbackTargets: { calories: 2000 } });
     assert.strictEqual(comp.windows.currentStart, '2026-12-10');

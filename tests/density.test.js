@@ -266,10 +266,8 @@ export function runDensityTestSuite() {
   test('validateMaxConsumptionInputs converts cross-unit checkQuantity/maxQuantity when density exists', () => {
     const prevIngs = state.ingredients;
     const prevTargets = state.targets;
-    const prevMeals = state.meals;
     try {
       state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 65 };
-      state.meals = [{ id: 'm1', name: 'Breakfast', pct: 100 }];
       state.ingredients = [
         { id: 'MLK1', name: '1% Milk', servingSize: 240, unit: 'mL', density: 1.03, calories: 110, protein: 8, carbs: 13, fat: 2.5, quantityMode: 'continuous' },
         { id: 'MLK0', name: 'Milk (no density)', servingSize: 240, unit: 'mL', calories: 110, protein: 8, carbs: 13, fat: 2.5, quantityMode: 'continuous' }
@@ -285,7 +283,6 @@ export function runDensityTestSuite() {
     } finally {
       state.ingredients = prevIngs;
       state.targets = prevTargets;
-      state.meals = prevMeals;
     }
   });
 

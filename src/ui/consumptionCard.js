@@ -27,7 +27,7 @@ export function renderConsumptionCard() {
   if (!container) return;
 
   const r = state.result;
-  if (!r || !r.mealResults || r.mealResults.length === 0) {
+  if (!r || !Array.isArray(r.items)) {
     container.classList.add('hidden');
     container.innerHTML = '';
     return;

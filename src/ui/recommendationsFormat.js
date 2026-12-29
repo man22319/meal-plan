@@ -37,17 +37,17 @@ export function formatCompactObjInterval(interval) {
  * or duplicating nutrition calculation logic. If fiber, sodium, or potassium are
  * missing on the result totals, delegates to recalculateSolverResultMicros().
  */
-export function resolveCompletePlanTotals(resultObj, fallbackTotals = null, ingredients = [], customFoods = [], meals = []) {
+export function resolveCompletePlanTotals(resultObj, fallbackTotals = null, ingredients = [], customFoods = []) {
   const pickBase = (r) => (r && typeof r === 'object' ? (r.combinedTotals || r.totals || null) : null);
   let effectiveResult = resultObj && typeof resultObj === 'object' ? resultObj : null;
   let totals = pickBase(effectiveResult) || (fallbackTotals && typeof fallbackTotals === 'object' ? fallbackTotals : null);
 
-  if (effectiveResult && Array.isArray(effectiveResult.mealResults)) {
+  if (effectiveResult && Array.isArray(effectiveResult.items)) {
     const microsMissing = ['fiber', 'sodium', 'potassium'].some(k => (
       !totals || !Object.prototype.hasOwnProperty.call(totals, k) || totals[k] === undefined
     ));
     if (microsMissing) {
-      const recalc = recalculateSolverResultMicros(effectiveResult, ingredients, customFoods, meals);
+      const recalc = recalculateSolverResultMicros(effectiveResult, ingredients, customFoods);
       if (recalc?.result) {
         effectiveResult = recalc.result;
         totals = pickBase(effectiveResult) || totals;
@@ -216,29 +216,27 @@ export function buildPlanAdjustmentNutritionRows(nowTotals, afterTotals, targets
  * plan and the complete recommended plan (for progressive disclosure in Details).
  */
 export function computePlanFoodChanges(baselineResult, afterResult, { excludeIngredientId = null } = {}) {
-  if (!baselineResult?.mealResults || !afterResult?.mealResults) {
+  if (!Array.isArray(baselineResult?.items) || !Array.isArray(afterResult?.items)) {
     return null;
   }
 
   const collect = (res) => {
     const map = new Map();
-    for (const meal of res.mealResults) {
-      for (const item of (meal.items || [])) {
-        const id = item.foodDefinitionId || item.id;
-        if (!id) continue;
-        const prev = map.get(id) || {
-          id,
-          name: item.name || id,
-          quantity: 0,
-          servings: 0,
-          unit: item.unit || 'g',
-          quantityMode: item.quantityMode || 'continuous',
-          servingSize: item.servingSize || 100
-        };
-        prev.quantity += Number(item.quantity) || 0;
-        prev.servings += Number(item.servings) || 0;
-        map.set(id, prev);
-      }
+    for (const item of res.items) {
+      const id = item.foodDefinitionId || item.id;
+      if (!id) continue;
+      const prev = map.get(id) || {
+        id,
+        name: item.name || id,
+        quantity: 0,
+        servings: 0,
+        unit: item.unit || 'g',
+        quantityMode: item.quantityMode || 'continuous',
+        servingSize: item.servingSize || 100
+      };
+      prev.quantity += Number(item.quantity) || 0;
+      prev.servings += Number(item.servings) || 0;
+      map.set(id, prev);
     }
     return map;
   };

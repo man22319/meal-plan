@@ -18,12 +18,11 @@ import {
   formatWeightAndNutritionSummary,
   formatWeightTrendAndHistorySummary,
   formatNutritionalTrendSummary,
-  formatNutritionalSummary,
   formatNutritionalTrendComparison
 } from '../src/core/reportFormatters.js';
 import { solveModel } from '../src/solver/solver.js';
 import { addCustomFood } from '../src/core/customFoods.js';
-import { state, DEFAULT_TARGETS, DEFAULT_MEALS, DEFAULT_INGREDIENTS } from '../src/core/state.js';
+import { state, DEFAULT_TARGETS, DEFAULT_INGREDIENTS } from '../src/core/state.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,31 +74,26 @@ console.log('══════════════════════�
       carbs: { absolute: 0.0, percentage: 0.0 },
       fat: { absolute: -3.9, percentage: -6.2 }
     },
-    mealResults: [
+    items: [
       {
-        name: 'Breakfast',
-        items: [
-          {
-            name: 'Chicken',
-            servings: 1.00,
-            quantity: 100,
-            unit: 'g',
-            calories: 165,
-            protein: 31,
-            carbs: 0,
-            fat: 3.6
-          },
-          {
-            name: 'Yuca',
-            servings: 1.50,
-            quantity: 154.5,
-            unit: 'g',
-            calories: 270,
-            protein: 4.5,
-            carbs: 63,
-            fat: 0
-          }
-        ]
+        name: 'Chicken',
+        servings: 1.00,
+        quantity: 100,
+        unit: 'g',
+        calories: 165,
+        protein: 31,
+        carbs: 0,
+        fat: 3.6
+      },
+      {
+        name: 'Yuca',
+        servings: 1.50,
+        quantity: 154.5,
+        unit: 'g',
+        calories: 270,
+        protein: 4.5,
+        carbs: 63,
+        fat: 0
       }
     ]
   };
@@ -124,7 +118,7 @@ console.log('══════════════════════�
   // Case 1: Positive deviations (actual > target)
   const posResult = {
     totals: { calories: 2050, protein: 155.0, carbs: 210.0, fat: 55.0 },
-    mealResults: []
+    items: []
   };
   const posText = formatDailySummary(posResult, targets);
   assert('Test B: Positive calorie deviation has + sign',
@@ -135,7 +129,7 @@ console.log('══════════════════════�
   // Case 2: Exact target match (actual = target)
   const exactResult = {
     totals: { calories: 2000, protein: 150.0, carbs: 200.0, fat: 50.0 },
-    mealResults: []
+    items: []
   };
   const exactText = formatDailySummary(exactResult, targets);
   assert('Test B: Zero calorie deviation has no sign prefix',
@@ -146,7 +140,7 @@ console.log('══════════════════════�
   // Case 3: Negative deviations (actual < target)
   const negResult = {
     totals: { calories: 1950, protein: 145.0, carbs: 190.0, fat: 45.0 },
-    mealResults: []
+    items: []
   };
   const negText = formatDailySummary(negResult, targets);
   assert('Test B: Negative calorie deviation has - sign',
@@ -155,69 +149,64 @@ console.log('══════════════════════�
     negText.includes('Fat: 45.0 / 50 g (-5.0 g, -10.0%)'), `Got:\n${negText}`);
 }
 
-// ── TEST C: Meal Ordering ──
+// ── TEST C: Item Ordering ──
 {
   const mockResult = {
     totals: { calories: 2000, protein: 150, carbs: 200, fat: 50 },
-    mealResults: [
-      { name: 'Breakfast', items: [{ name: 'Eggs', servings: 2, quantity: 100, unit: 'g', calories: 144, protein: 12.6, carbs: 0.8, fat: 9.6 }] },
-      { name: 'Lunch', items: [{ name: 'Chicken', servings: 1, quantity: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6 }] },
-      { name: 'Snack', items: [{ name: 'Whole Milk', servings: 1, quantity: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fat: 8 }] },
-      { name: 'Dinner', items: [{ name: 'Tuna', servings: 1.5, quantity: 150, unit: 'g', calories: 195, protein: 42, carbs: 0, fat: 1.5 }] }
+    items: [
+      { name: 'Eggs', servings: 2, quantity: 100, unit: 'g', calories: 144, protein: 12.6, carbs: 0.8, fat: 9.6 },
+      { name: 'Chicken', servings: 1, quantity: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6 },
+      { name: 'Whole Milk', servings: 1, quantity: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fat: 8 },
+      { name: 'Tuna', servings: 1.5, quantity: 150, unit: 'g', calories: 195, protein: 42, carbs: 0, fat: 1.5 }
     ]
   };
 
   const text = formatDailySummary(mockResult, { calories: 2000, protein: 150, carbs: 200, fat: 50 });
-  const breakfastIdx = text.indexOf('BREAKFAST');
-  const lunchIdx = text.indexOf('LUNCH');
-  const snackIdx = text.indexOf('SNACK');
-  const dinnerIdx = text.indexOf('DINNER');
+  const eggsIdx = text.indexOf('Eggs');
+  const chickenIdx = text.indexOf('Chicken');
+  const milkIdx = text.indexOf('Whole Milk');
+  const tunaIdx = text.indexOf('Tuna');
 
-  assert('Test C: All meal headers present in uppercase',
-    breakfastIdx !== -1 && lunchIdx !== -1 && snackIdx !== -1 && dinnerIdx !== -1);
-  assert('Test C: Meals preserve exact order',
-    breakfastIdx < lunchIdx && lunchIdx < snackIdx && snackIdx < dinnerIdx);
+  assert('Test C: PLAN header present', text.includes('\nPLAN\n'));
+  assert('Test C: Items preserve exact order',
+    eggsIdx !== -1 && chickenIdx !== -1 && milkIdx !== -1 && tunaIdx !== -1 &&
+    eggsIdx < chickenIdx && chickenIdx < milkIdx && milkIdx < tunaIdx);
 }
 
 // ── TEST D: Ingredient Formatting & Precision ──
 {
   const mockResult = {
     totals: { calories: 1000, protein: 50, carbs: 100, fat: 20 },
-    mealResults: [
+    items: [
       {
-        name: 'Breakfast',
-        items: [
-          {
-            name: 'Chicken',
-            servings: 1.00,
-            quantity: 100,
-            unit: 'g',
-            calories: 165,
-            protein: 31,
-            carbs: 0,
-            fat: 3.6
-          },
-          {
-            name: 'Yuca',
-            servings: 1.50,
-            quantity: 154.5,
-            unit: 'g',
-            calories: 270,
-            protein: 4.5,
-            carbs: 63,
-            fat: 0
-          },
-          {
-            name: 'Whole Milk',
-            servings: 0.50,
-            quantity: 120,
-            unit: 'mL',
-            calories: 75,
-            protein: 4,
-            carbs: 6,
-            fat: 4
-          }
-        ]
+        name: 'Chicken',
+        servings: 1.00,
+        quantity: 100,
+        unit: 'g',
+        calories: 165,
+        protein: 31,
+        carbs: 0,
+        fat: 3.6
+      },
+      {
+        name: 'Yuca',
+        servings: 1.50,
+        quantity: 154.5,
+        unit: 'g',
+        calories: 270,
+        protein: 4.5,
+        carbs: 63,
+        fat: 0
+      },
+      {
+        name: 'Whole Milk',
+        servings: 0.50,
+        quantity: 120,
+        unit: 'mL',
+        calories: 75,
+        protein: 4,
+        carbs: 6,
+        fat: 4
       }
     ]
   };
@@ -252,12 +241,7 @@ console.log('══════════════════════�
 
   const mockResult = {
     totals: { calories: 215, protein: 40.3, carbs: 0, fat: 4.7 },
-    mealResults: [
-      {
-        name: 'Lunch',
-        items: [actualItem]
-      }
-    ]
+    items: [actualItem]
   };
 
   const text = formatDailySummary(mockResult, { calories: 215, protein: 40, carbs: 0, fat: 5 });
@@ -285,7 +269,7 @@ console.log('══════════════════════�
 
   const exactResult = {
     totals: { calories: 330, protein: 62, carbs: 0, fat: 7.2 },
-    mealResults: [{ name: 'Dinner', items: [exactItem] }]
+    items: [exactItem]
   };
 
   const exactText = formatDailySummary(exactResult, { calories: 330, protein: 62, carbs: 0, fat: 7 });
@@ -293,24 +277,21 @@ console.log('══════════════════════�
     exactText.includes('Chicken — 2.00 servings (200 g) — 330 kcal — 62P / 0C / 7.2F'), `Got:\n${exactText}`);
 }
 
-// ── TEST F: Empty Meal / Zero-Result Edge Cases ──
+// ── TEST F: Empty Plan / Zero-Result Edge Cases ──
 {
   assert('Test F: Null result returns empty string', formatDailySummary(null) === '');
   assert('Test F: Undefined result returns empty string', formatDailySummary(undefined) === '');
   assert('Test F: Empty object result returns summary header without crashing',
     formatDailySummary({}).includes('DAILY SUMMARY'));
 
-  const emptyMealResult = {
+  const emptyPlanResult = {
     totals: { calories: 0, protein: 0, carbs: 0, fat: 0 },
-    mealResults: [
-      { name: 'Breakfast', items: [] },
-      { name: 'Lunch', items: null }
-    ]
+    items: []
   };
 
-  const emptyText = formatDailySummary(emptyMealResult, { calories: 2000, protein: 150, carbs: 200, fat: 50 });
-  assert('Test F: Empty meal results render meal headers without throwing',
-    emptyText.includes('BREAKFAST') && emptyText.includes('LUNCH'));
+  const emptyText = formatDailySummary(emptyPlanResult, { calories: 2000, protein: 150, carbs: 200, fat: 50 });
+  assert('Test F: Empty plan omits PLAN section without throwing',
+    emptyText.includes('DAILY SUMMARY') && !emptyText.includes('\nPLAN\n'));
 }
 
 // ── TEST G: Zero and Sub-Threshold Percentage Formatting (No -0.0%) ──
@@ -344,7 +325,7 @@ console.log('══════════════════════�
   // formatDailySummary end-to-end with near-zero percentage
   const nearZeroResult = {
     totals: { calories: 2499, protein: 149.9, carbs: 200, fat: 50 },
-    mealResults: []
+    items: []
   };
   const summaryText = formatDailySummary(nearZeroResult, { calories: 2500, protein: 150, carbs: 200, fat: 50 });
   assert('Test G: Daily summary does not contain -0.0%', !summaryText.includes('-0.0%'), `Got:\n${summaryText}`);
@@ -679,30 +660,24 @@ console.log('══════════════════════�
   const defaultSummary = formatNutritionalTrendSummary();
   assert('Test L: Calling formatNutritionalTrendSummary with no arguments does not throw',
     typeof defaultSummary === 'string' && defaultSummary.includes('NUTRITIONAL TREND SUMMARY'));
-
-  // 6. formatNutritionalSummary alias
-  assert('Test L: formatNutritionalSummary alias exists and is identical',
-    formatNutritionalSummary === formatNutritionalTrendSummary);
 }
 
-// ── TEST M: formatDailySummary Meal-Level Accounting & Scope Reconciliation ──
+// ── TEST M: formatDailySummary Plan-Level Accounting & Scope Reconciliation ──
 {
   state.targets = JSON.parse(JSON.stringify(DEFAULT_TARGETS));
-  state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
   state.ingredients = JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS));
   state.customFoods = [];
   state.actuals = {};
   state.eatenItems = {};
 
   addCustomFood({
-    name: 'Lunch Salad',
+    name: 'Salad',
     amount: 1,
     unit: 'bowl',
     calories: 300,
     protein: 20,
     carbs: 25,
-    fat: 12,
-    meal: 'Lunch'
+    fat: 12
   });
 
   const outcome = solveModel(state);
@@ -713,26 +688,29 @@ console.log('══════════════════════�
     const text3 = formatDailySummary(res, state.targets, state.customFoods);
     const text2 = formatDailySummary(res, state.targets);
 
-    const lunch = res.mealResults[1];
-    const dinner = res.mealResults[2];
-    const lunchCal = Math.round(lunch.calories);
-    const lunchTgt = Math.round(lunch.targetCalories);
-    const lunchOpt = Math.round(lunch.optimizedTotals.calories);
-    const lunchRem = Math.round(lunch.remainingTargetCalories);
-    const dinnerCal = Math.round(dinner.calories);
-    const dinnerTgt = Math.round(dinner.targetCalories);
+    const planCal = Math.round(res.combinedTotals.calories);
+    const planTgt = Math.round(res.targetCalories);
+    const planOpt = Math.round(res.optimizedTotals.calories);
+    const planRem = Math.round(res.remainingTargetCalories);
 
-    assert('Test M: Lunch Meal Total reconciles combined calories against full meal target',
-      text3.includes(`Meal Total: ${lunchCal} / ${lunchTgt} kcal`), `Got:\n${text3}`);
-    assert('Test M: Lunch explicitly labels optimized vs remaining target and custom calories',
-      text3.includes(`Optimized: ${lunchOpt} / ${lunchRem} kcal · Custom: 300 kcal`), `Got:\n${text3}`);
-    assert('Test M: Dinner without custom foods prints Meal Total without Optimized sub-line',
-      text3.includes(`Meal Total: ${dinnerCal} / ${dinnerTgt} kcal`));
-    assert('Test M: 2-arg formatDailySummary preserves meal and daily totals without double-counting',
-      text2.includes(`Meal Total: ${lunchCal} / ${lunchTgt} kcal`) &&
-      text2.includes(`Optimized: ${lunchOpt} / ${lunchRem} kcal · Custom: 300 kcal`) &&
+    assert('Test M: Plan Total reconciles combined calories against full target',
+      text3.includes(`Plan Total: ${planCal} / ${planTgt} kcal`), `Got:\n${text3}`);
+    assert('Test M: Plan explicitly labels optimized vs remaining target and custom calories',
+      text3.includes(`Optimized: ${planOpt} / ${planRem} kcal · Custom: 300 kcal`), `Got:\n${text3}`);
+    assert('Test M: 2-arg formatDailySummary preserves plan and daily totals without double-counting',
+      text2.includes(`Plan Total: ${planCal} / ${planTgt} kcal`) &&
+      text2.includes(`Optimized: ${planOpt} / ${planRem} kcal · Custom: 300 kcal`) &&
       text2.includes(`TOTAL: ${Math.round(res.combinedTotals.calories)} kcal`) &&
-      text3.includes('Custom · Lunch Salad — 1 bowl — 300 kcal'));
+      text3.includes('Custom · Salad — 1 bowl — 300 kcal'));
+
+    // Without custom foods: Plan Total printed without Optimized sub-line
+    state.customFoods = [];
+    const plainOut = solveModel(state);
+    const plainRes = plainOut.result;
+    const plainText = formatDailySummary(plainRes, state.targets);
+    assert('Test M: Plan without custom foods prints Plan Total without Optimized sub-line',
+      plainText.includes(`Plan Total: ${Math.round(plainRes.combinedTotals.calories)} / ${Math.round(plainRes.targetCalories)} kcal`) &&
+      !plainText.includes('Optimized:'));
   }
 
   state.customFoods = [];

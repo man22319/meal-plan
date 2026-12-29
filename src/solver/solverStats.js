@@ -375,7 +375,6 @@ export function computeConstraintActivity(built, raw, result, customState = stat
 
   // Ingredient bounds & inventory caps
   const ings = built?.ingredients || s.ingredients || [];
-  const meals = built?.meals || s.meals || [];
   const availCaps = { low: 3.0, limited: 2.0 };
 
   if (raw && raw.feasible) {
@@ -417,23 +416,21 @@ export function computeConstraintActivity(built, raw, result, customState = stat
     });
   }
 
-  // Meal ingredient count limits
+  // Plan ingredient count limits
   const minIng = s.mealConstraints?.minIngredients ?? 0;
   const maxIng = s.mealConstraints?.maxIngredients ?? 0;
   if (minIng > 0 || maxIng > 0) {
-    activeConstraints.push(`Meal ingredient limits [${minIng}, ${maxIng}]`);
-    (result.mealResults || []).forEach(meal => {
-      const cnt = Array.isArray(meal.items) ? meal.items.length : 0;
-      if (minIng > 0 && cnt === minIng) {
-        bindingConstraints.push(`${meal.name}: at minIngredients (${minIng})`);
-      }
-      if (maxIng > 0 && cnt === maxIng) {
-        bindingConstraints.push(`${meal.name}: at maxIngredients (${maxIng})`);
-      }
-      if (typeof meal.optimizedCalDeviation === 'number' && Math.abs(meal.optimizedCalDeviation) <= 1.0) {
-        bindingConstraints.push(`${meal.name}: calorie split target matched (${Math.round(meal.targetCalories || 0)} kcal)`);
-      }
-    });
+    activeConstraints.push(`Plan ingredient limits [${minIng}, ${maxIng}]`);
+    const cnt = Array.isArray(result.items) ? result.items.length : 0;
+    if (minIng > 0 && cnt === minIng) {
+      bindingConstraints.push(`Plan: at minIngredients (${minIng})`);
+    }
+    if (maxIng > 0 && cnt === maxIng) {
+      bindingConstraints.push(`Plan: at maxIngredients (${maxIng})`);
+    }
+    if (typeof result.optimizedCalDeviation === 'number' && Math.abs(result.optimizedCalDeviation) <= 1.0) {
+      bindingConstraints.push(`Plan: calorie target matched (${Math.round(result.targetCalories || 0)} kcal)`);
+    }
   }
 
   return { activeConstraints, bindingConstraints };
@@ -476,28 +473,26 @@ export function computeNutritionalSolutionDiagnostics(result, built, raw, custom
     };
   });
 
-  // Aggregate selected ingredient quantities across meals
+  // Selected ingredient quantities in the plan
   const selectedById = new Map();
-  (result.mealResults || []).forEach(meal => {
-    (meal.items || []).forEach(item => {
-      const id = item.foodDefinitionId || item.id || item.name;
-      const prev = selectedById.get(id);
-      const qty = typeof item.quantity === 'number' ? item.quantity : 0;
-      const serv = typeof item.servings === 'number' ? item.servings : 0;
-      if (!prev) {
-        selectedById.set(id, {
-          id,
-          name: item.name,
-          quantity: qty,
-          servings: serv,
-          unit: item.unit || 'g',
-          quantityMode: item.quantityMode || 'continuous'
-        });
-      } else {
-        prev.quantity += qty;
-        prev.servings += serv;
-      }
-    });
+  (result.items || []).forEach(item => {
+    const id = item.foodDefinitionId || item.id || item.name;
+    const prev = selectedById.get(id);
+    const qty = typeof item.quantity === 'number' ? item.quantity : 0;
+    const serv = typeof item.servings === 'number' ? item.servings : 0;
+    if (!prev) {
+      selectedById.set(id, {
+        id,
+        name: item.name,
+        quantity: qty,
+        servings: serv,
+        unit: item.unit || 'g',
+        quantityMode: item.quantityMode || 'continuous'
+      });
+    } else {
+      prev.quantity += qty;
+      prev.servings += serv;
+    }
   });
 
   const selectedIngredients = Array.from(selectedById.values());

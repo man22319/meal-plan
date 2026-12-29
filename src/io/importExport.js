@@ -1,9 +1,7 @@
 // IMPORT / EXPORT: user-facing data import and export
-import { adoptSinglePlan } from './persistence.js';
 import { StateStorage } from './saveState.js';
 import {
   state,
-  ensureId,
   ensureIngredientId,
   findIngredientById,
   resolveAvailability,
@@ -13,7 +11,6 @@ import {
   DEFAULT_PREFERENCE_WEIGHT,
   DEFAULT_TARGETS,
   DEFAULT_TARGET_MODES,
-  DEFAULT_MEALS,
   DEFAULT_MAX_TOTAL_ERROR,
   DEFAULT_MICRONUTRIENT_OPTIMIZATION
 } from '../core/state.js';
@@ -81,7 +78,6 @@ export const ImportExport = {
       maxTotalError: state.maxTotalError ?? DEFAULT_MAX_TOTAL_ERROR,
       targets: JSON.parse(JSON.stringify(state.targets || DEFAULT_TARGETS)),
       targetModes: { ...DEFAULT_TARGET_MODES, ...(state.targetModes || {}) },
-      meals: JSON.parse(JSON.stringify(state.meals || DEFAULT_MEALS)),
       micronutrientOptimization: {
         enabled: state.micronutrientOptimization?.enabled === true,
         weight: (typeof state.micronutrientOptimization?.weight === 'number' && Number.isFinite(state.micronutrientOptimization.weight) && state.micronutrientOptimization.weight >= 0)
@@ -231,15 +227,6 @@ export const ImportExport = {
       });
     }
 
-    if (Array.isArray(parsed.meals) && parsed.meals.length >= 1) {
-      state.meals = parsed.meals.map((m, i) => {
-        const id = (typeof m.id === 'string' && m.id.trim() !== '') ? m.id.trim() : ensureId(m, `meal_${i}`);
-        const name = typeof m.name === 'string' ? m.name : `Meal ${i + 1}`;
-        const pct = typeof m.pct === 'number' && !isNaN(m.pct) && m.pct >= 0 ? m.pct : 0;
-        return { id, name, pct };
-      });
-    }
-
     if (parsed.micronutrientOptimization && typeof parsed.micronutrientOptimization === 'object' && !Array.isArray(parsed.micronutrientOptimization)) {
       const mo = parsed.micronutrientOptimization;
       state.micronutrientOptimization = {
@@ -317,7 +304,6 @@ export const ImportExport = {
     } else {
       state.backfillReport = null;
     }
-    adoptSinglePlan();
     StateStorage.save();
     return { ok: true, errors: [], report };
   },
@@ -526,28 +512,6 @@ export const ImportExport = {
             return;
           }
           errors.push(`targets.${k} must be a non-negative number, null, or valid target config.`);
-        });
-      }
-    }
-
-    if (typeof data.meals !== 'undefined') {
-      if (!Array.isArray(data.meals) || data.meals.length < 1) {
-        errors.push('meals must be a non-empty array of meal objects.');
-      } else {
-        data.meals.forEach((m, idx) => {
-          if (!m || typeof m !== 'object' || Array.isArray(m)) {
-            errors.push(`meals[${idx}] must be an object.`);
-            return;
-          }
-          if (typeof m.id !== 'undefined' && (typeof m.id !== 'string' || m.id.trim() === '')) {
-            errors.push(`meals[${idx}].id must be a non-empty string when provided.`);
-          }
-          if (typeof m.name !== 'string') {
-            errors.push(`meals[${idx}].name must be a string.`);
-          }
-          if (typeof m.pct !== 'number' || !Number.isFinite(m.pct) || m.pct < 0) {
-            errors.push(`meals[${idx}].pct must be a non-negative number.`);
-          }
         });
       }
     }

@@ -168,41 +168,37 @@ export function runIngredientTagsTestSuite() {
     console.log('[TAG-2] All 33 filled SVGs (no strokes/rects, two-tone specs, distinct factories): PASSED');
   }
 
-  // ── TAG-3: Seafood → Shellfish migration & Fermented removal on load/import ──
+  // ── TAG-3: Obsolete tags are rejected on creation & dropped on load ──
   {
     resetAll();
     const legacyTags = [
-      { id: 'tag_seafood', name: 'Seafood', category: 'Seafood', icon: 'seafood', color: '#f56f52', isBuiltIn: true },
       { id: 'tag_ready_to_eat', name: 'Ready-to-eat', category: 'Modifier', icon: 'ready_to_eat', color: '#a8d5a2', isBuiltIn: true },
       { id: 'tag_c_ferm', name: 'Fermented', category: 'Prep', icon: 'custom', color: '#4ea84f', isBuiltIn: false },
       { id: 'tag_c_keep', name: 'Organic', category: 'Source', icon: 'custom', color: '#7ec850', isBuiltIn: false }
     ];
     global.localStorage.setItem(TAGS_KEY, JSON.stringify(legacyTags));
     const rawIngs = JSON.parse(JSON.stringify(state.ingredients));
-    rawIngs[0].tagIds = ['tag_seafood', 'tag_ready_to_eat', 'tag_c_ferm', 'tag_c_keep', 'tag_shellfish'];
-    rawIngs[1].tagIds = ['tag_seafood', 'tag_dried'];
+    rawIngs[0].tagIds = ['tag_shellfish', 'tag_ready_to_eat', 'tag_c_ferm', 'tag_c_keep', 'tag_shellfish'];
+    rawIngs[1].tagIds = ['tag_shellfish', 'tag_dried'];
     global.localStorage.setItem(STORAGE_KEY, JSON.stringify(rawIngs));
 
     Persistence.load();
     assert.equal(state.tags.length, 34, '33 built-in + 1 kept custom Organic tag');
-    assert.ok(!state.tags.some(t => t.id === 'tag_seafood' || t.name.toLowerCase() === 'seafood'));
     assert.ok(!state.tags.some(t => t.id === 'tag_ready_to_eat' || t.name.toLowerCase() === 'ready-to-eat'));
     assert.ok(state.tags.some(t => t.id === 'tag_shellfish' && t.name === 'Shellfish'));
     assert.ok(!state.tags.some(t => t.name.toLowerCase() === 'fermented'));
     assert.ok(state.tags.some(t => t.id === 'tag_c_keep' && t.name === 'Organic'));
-    assert.deepEqual(state.ingredients[0].tagIds, ['tag_shellfish', 'tag_c_keep'], 'tag_seafood migrates & deduplicates; Fermented & Ready-to-eat stripped');
+    assert.deepEqual(state.ingredients[0].tagIds, ['tag_shellfish', 'tag_c_keep'], 'Duplicates and removed tags stripped');
     assert.deepEqual(state.ingredients[1].tagIds, ['tag_shellfish', 'tag_dried']);
 
     // Creating removed tags is cleanly blocked
     assert.ok(createCustomTag(state.tags, { name: 'Fermented' }).error, 'Obsolete Fermented tag cannot be re-added');
     assert.ok(createCustomTag(state.tags, { name: 'Ready-to-eat' }).error, 'Obsolete Ready-to-eat tag cannot be re-added');
 
-    // Resolving a legacy tag_seafood ID in-memory still finds Shellfish safely
+    // Removed legacy tag_seafood ID does not resolve anymore
     const resolved = resolveIngredientTags({ tagIds: ['tag_seafood'] }, state.tags);
-    assert.equal(resolved.length, 1);
-    assert.equal(resolved[0].id, 'tag_shellfish');
-    assert.equal(resolved[0].name, 'Shellfish');
-    console.log('[TAG-3] Seafood→Shellfish migration & Fermented removal: PASSED');
+    assert.equal(resolved.length, 0);
+    console.log('[TAG-3] Obsolete tag rejection & no legacy tag_seafood migration: PASSED');
   }
 
   // ── TAG-4: Assign multiple identity + modifier tags, dedup, search, safe removal ──
@@ -267,7 +263,7 @@ export function runIngredientTagsTestSuite() {
     assert.deepEqual(state.ingredients[0].tagIds, []);
     assert.deepEqual(state.ingredients[1].tagIds, ['tag_tubers']);
 
-    const ingCopy = { tagIds: ['ghost', 'tag_seafood', 'tag_shellfish', 'tag_dairy'] };
+    const ingCopy = { tagIds: ['ghost', 'tag_shellfish', 'tag_shellfish', 'tag_dairy'] };
     sanitizeAllIngredientTags([ingCopy], state.tags);
     assert.deepEqual(ingCopy.tagIds, ['tag_shellfish', 'tag_dairy']);
     assert.deepEqual(normalizeTagIds('invalid'), []);

@@ -20,8 +20,7 @@ import {
   getPlanningValue,
   summarizeCustomFoodTotals
 } from '../core/customFoods.js';
-import { resolveMealItemLock } from '../core/consumptionLock.js';
-import { toSinglePlan } from '../core/singlePlan.js';
+import { resolveItemLock } from '../core/consumptionLock.js';
 import {
   ALL_NUTRIENTS,
   ADDITIONAL_NUTRIENTS,
@@ -36,8 +35,8 @@ export function sortIngredientsCanonically(ingredients = []) {
   keyed.sort((a, b) => {
     const ai = a.ing || {};
     const bi = b.ing || {};
-    const idA = String(ai.id || ai.foodDefinitionId || ai.legacyId || '').trim().toUpperCase();
-    const idB = String(bi.id || bi.foodDefinitionId || bi.legacyId || '').trim().toUpperCase();
+    const idA = String(ai.id || ai.foodDefinitionId || '').trim().toUpperCase();
+    const idB = String(bi.id || bi.foodDefinitionId || '').trim().toUpperCase();
     if (idA !== idB) return idA < idB ? -1 : 1;
     const nameA = String(ai.name || '').trim().toUpperCase();
     const nameB = String(bi.name || '').trim().toUpperCase();
@@ -78,19 +77,11 @@ export function buildDietMilpModel(customState = state, {
 } = {}) {
   const targets = customState.targets || state.targets;
   const targetModes = customState.targetModes || state.targetModes || {};
-  // One plan. Records keyed to older meals are folded in by toSinglePlan.
-  const plan = toSinglePlan({
-    meals: customState.meals || state.meals,
-    ingredients: customState.ingredients || state.ingredients,
-    actuals: customState.actuals || {},
-    eatenItems: customState.eatenItems || {},
-    customFoods: customState.customFoods || state.customFoods || []
-  });
-  const meals = plan.meals;
   const weights = customState.weights || state.weights;
   const penalties = customState.penalties || state.penalties;
   const mealConstraints = customState.mealConstraints || state.mealConstraints;
-  const { actuals, eatenItems } = plan;
+  const actuals = customState.actuals || {};
+  const eatenItems = customState.eatenItems || {};
 
   const unsortedIngredients = customState.ingredients || state.ingredients;
   // Canonical deterministic ordering prior to model/variable construction.
@@ -212,8 +203,8 @@ export function buildDietMilpModel(customState = state, {
   const customFoods = customState.customFoods || state.customFoods || [];
   const remainingTargets = getRemainingTargets(targets, customFoods);
   // Keep full logged totals solely to preserve existing solver total_error constraint semantics
-  const customFoodTotals = summarizeCustomFoodTotals(customFoods, { meals, useLogged: true });
-  const customFoodPlanningTotals = summarizeCustomFoodTotals(customFoods, { meals, usePlanning: true });
+  const customFoodTotals = summarizeCustomFoodTotals(customFoods, { useLogged: true });
+  const customFoodPlanningTotals = summarizeCustomFoodTotals(customFoods, { usePlanning: true });
   const nutrientBandModel = resolveNutrientBands({
     explicitConfig: nutrientBands ?? customState?.nutrientBands ?? microObjectives ?? customState?.microObjectives ?? null,
     legacyOptConfig: customState?.micronutrientOptimization ?? null,
@@ -258,10 +249,10 @@ export function buildDietMilpModel(customState = state, {
     : (Array.isArray(excludeVars) ? new Set(excludeVars) : null);
 
   // Pre-scan missing data for additional nutrients when the 7D error model is active
-  const precheckErrorLockInfo = ingredients.map((ing, i) => {
-    const actualRec = getActualRecord(meals[0], ing, 0, i, actuals);
-    const eatenRec = getEatenItemRecord(meals[0], ing, 0, i, eatenItems);
-    const lockInfo = resolveMealItemLock(actualRec, eatenRec);
+  const precheckErrorLockInfo = ingredients.map((ing) => {
+    const actualRec = getActualRecord(ing, actuals);
+    const eatenRec = getEatenItemRecord(ing, eatenItems);
+    const lockInfo = resolveItemLock(actualRec, eatenRec);
     const isMeasuredEaten = customFoods.some(cf =>
       ((cf.amountEaten || 0) > 0 || cf.isCompleted === true) && (
         (cf.foodDefId && String(cf.foodDefId).toUpperCase() === String(ing.id).toUpperCase()) ||
@@ -270,8 +261,7 @@ export function buildDietMilpModel(customState = state, {
     );
     const isTargetExcluded = Boolean(excludedIdUpper && (
       String(ing.id).toUpperCase() === excludedIdUpper ||
-      (ing.foodDefinitionId && String(ing.foodDefinitionId).toUpperCase() === excludedIdUpper) ||
-      (ing.legacyId && String(ing.legacyId).toUpperCase() === excludedIdUpper)
+      (ing.foodDefinitionId && String(ing.foodDefinitionId).toUpperCase() === excludedIdUpper)
     ));
     return {
       isRecorded: lockInfo.locked,
@@ -818,20 +808,17 @@ export function buildDietMilpModel(customState = state, {
 
     const isTargetExcluded = Boolean(excludedIdUpper && (
       String(ing.id).toUpperCase() === excludedIdUpper ||
-      (ing.foodDefinitionId && String(ing.foodDefinitionId).toUpperCase() === excludedIdUpper) ||
-      (ing.legacyId && String(ing.legacyId).toUpperCase() === excludedIdUpper)
+      (ing.foodDefinitionId && String(ing.foodDefinitionId).toUpperCase() === excludedIdUpper)
     ));
 
     {
-      const meal = meals[0];
-      const j = 0;
       const v_x = `x_${i}`;
       const v_z = `z_${i}`;
       const v_excess = `excess_${i}`;
 
-      const actualRec = getActualRecord(meal, ing, j, i, actuals);
-      const eatenRec = getEatenItemRecord(meal, ing, j, i, eatenItems);
-      const lockInfo = resolveMealItemLock(actualRec, eatenRec);
+      const actualRec = getActualRecord(ing, actuals);
+      const eatenRec = getEatenItemRecord(ing, eatenItems);
+      const lockInfo = resolveItemLock(actualRec, eatenRec);
       const lockQty = lockInfo.lockQuantity;
       const isRecorded = lockInfo.locked;
 
@@ -1039,7 +1026,6 @@ export function buildDietMilpModel(customState = state, {
     model,
     targets,
     targetModes,
-    meals,
     ingredients,
     actuals,
     eatenItems,

@@ -20,7 +20,7 @@ if (typeof global.localStorage === 'undefined') {
   };
 }
 
-import { state, DEFAULT_MEALS } from '../src/core/state.js';
+import { state } from '../src/core/state.js';
 import { Persistence } from '../src/io/persistence.js';
 import { StateStorage } from '../src/io/saveState.js';
 import { ImportExport } from '../src/io/importExport.js';
@@ -157,13 +157,14 @@ export function runSection12AuditSuite() {
   // ── 12.2 & 12.3: Left in plan, Daily Summary table, complete removal, approx-notice, float precision ──
   {
     state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 65 };
-    state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
     state.customFoods = [
       {
         id: 'cf_ham',
         foodDefinitionId: 'cf_ham',
         name: 'Ham',
         amount: 71,
+        amountLogged: 71,
+        amountEaten: 71,
         unit: 'g',
         calories: 76,
         protein: 10.142857142857142,
@@ -177,64 +178,41 @@ export function runSection12AuditSuite() {
         custom: true
       }
     ];
-    state.ateSoFar = {};
     state.eatenItems = {};
     state.intakeHistory = {};
     state.result = {
       feasible: true,
       approximate: true, // Intentionally stale flag while combined macros match targets!
+      targetCalories: 2000,
       totals: { calories: 1924, protein: 139.85714285714286, carbs: 197.46428571428572, fat: 61.83035714285714, fiber: 15, sodium: 400, potassium: 1200 },
+      optimizedTotals: { calories: 1924, protein: 139.85714285714286, carbs: 197.46428571428572, fat: 61.83035714285714, fiber: 15, sodium: 400, potassium: 1200 },
       combinedTotals: { calories: 2000, protein: 150, carbs: 200, fat: 65, fiber: 15, sodium: 1008.6, potassium: 1352.1, fiberUnknown: false, sodiumUnknown: false, potassiumUnknown: false },
       deviations: { calories: { absolute: -76, percentage: -3.8 }, protein: { absolute: -10.14, percentage: -6.76 }, carbs: { absolute: -2.53, percentage: -1.27 }, fat: { absolute: -3.17, percentage: -4.88 } },
       combinedDeviations: { calories: { absolute: 0, percentage: 0 }, protein: { absolute: 0, percentage: 0 }, carbs: { absolute: 0, percentage: 0 }, fat: { absolute: 0, percentage: 0 } },
-      mealResults: [
+      items: [
         {
-          id: state.meals[0].id,
-          name: state.meals[0].name,
-          pct: 100,
+          id: 'ing_opt',
+          foodDefinitionId: 'ing_opt',
+          name: 'Optimized Mix',
+          quantity: 100,
+          plannedQuantity: 100,
+          unit: 'g',
+          servings: 1,
+          servingSize: 100,
           calories: 1924,
-          targetCalories: 2000,
           protein: 139.85714285714286,
           carbs: 197.46428571428572,
           fat: 61.83035714285714,
           fiber: 15,
           sodium: 400,
           potassium: 1200,
-          optimizedTotals: {
-            calories: 1924,
-            protein: 139.85714285714286,
-            carbs: 197.46428571428572,
-            fat: 61.83035714285714,
-            fiber: 15,
-            sodium: 400,
-            potassium: 1200
-          },
-          items: [
-            {
-              id: 'ing_opt',
-              foodDefinitionId: 'ing_opt',
-              name: 'Optimized Mix',
-              quantity: 100,
-              plannedQuantity: 100,
-              unit: 'g',
-              servings: 1,
-              servingSize: 100,
-              calories: 1924,
-              protein: 139.85714285714286,
-              carbs: 197.46428571428572,
-              fat: 61.83035714285714,
-              fiber: 15,
-              sodium: 400,
-              potassium: 1200,
-              caloriesPerServing: 1924,
-              proteinPerServing: 139.85714285714286,
-              carbsPerServing: 197.46428571428572,
-              fatPerServing: 61.83035714285714,
-              fiberPerServing: 15,
-              sodiumPerServing: 400,
-              potassiumPerServing: 1200
-            }
-          ]
+          caloriesPerServing: 1924,
+          proteinPerServing: 139.85714285714286,
+          carbsPerServing: 197.46428571428572,
+          fatPerServing: 61.83035714285714,
+          fiberPerServing: 15,
+          sodiumPerServing: 400,
+          potassiumPerServing: 1200
         }
       ]
     };
@@ -265,7 +243,7 @@ export function runSection12AuditSuite() {
 
       // Agreement check: Eaten + Remaining == Daily Summary Total
       const agg = aggregateIngredients(state.result, state.customFoods, state.eatenItems, state.ingredients);
-      const cons = calculateConsumption(agg, state.ateSoFar);
+      const cons = calculateConsumption(agg, {});
       assert.strictEqual(Math.round(cons.eatenTotals.calories + cons.remainingTotals.calories), 2000);
       assert.strictEqual(Math.round(cons.eatenTotals.sodium + cons.remainingTotals.sodium), Math.round(1008.6));
 
@@ -421,28 +399,24 @@ export function runSection12AuditSuite() {
     assert.strictEqual(state.targetWeight, null, 'resetToDefaults clears targetWeight');
 
     // Consumption isActual agreement
-    const mealRes = {
-      mealResults: [{
-        id: 'm1',
-        name: 'Breakfast',
-        items: [{
-          id: 'chicken',
-          foodDefinitionId: 'chicken',
-          name: 'Chicken',
-          unit: 'g',
-          servingSize: 100,
-          quantity: 150,
-          actualQuantity: 150,
-          plannedQuantity: 100,
-          isActual: true,
-          caloriesPerServing: 165,
-          proteinPerServing: 31,
-          carbsPerServing: 0,
-          fatPerServing: 3.6
-        }]
+    const planRes = {
+      items: [{
+        id: 'chicken',
+        foodDefinitionId: 'chicken',
+        name: 'Chicken',
+        unit: 'g',
+        servingSize: 100,
+        quantity: 150,
+        actualQuantity: 150,
+        plannedQuantity: 100,
+        isActual: true,
+        caloriesPerServing: 165,
+        proteinPerServing: 31,
+        carbsPerServing: 0,
+        fatPerServing: 3.6
       }]
     };
-    const aggActual = aggregateIngredients(mealRes, [], {});
+    const aggActual = aggregateIngredients(planRes, [], {});
     const consActual = calculateConsumption(aggActual, {});
     assert.strictEqual(consActual.remainingTotals.calories, 165 * 1.5, 'Consumption respects locked actualQuantity for agreement with Daily Summary');
 

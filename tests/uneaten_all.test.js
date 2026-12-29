@@ -50,18 +50,13 @@ function resetTestState() {
   global.localStorage.clear();
   Persistence.resetToDefaults();
   state.targets = JSON.parse(JSON.stringify(DEFAULT_TARGETS));
-  state.meals = [
-    { id: 'meal_0', name: 'Breakfast', pct: 40 },
-    { id: 'meal_1', name: 'Lunch', pct: 20 },
-    { id: 'meal_2', name: 'Dinner', pct: 40 }
-  ];
   state.ingredients = [
-    { id: 'ing_chk', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
-    { id: 'ing_yuc', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fat: 0, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
-    { id: 'ing_mlk', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fat: 8, minServings: 0, maxServings: 2, quantityMode: 'continuous', availability: 'normal' }
+    { id: 'ing_chk', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+    { id: 'ing_yuc', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fat: 0, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+    { id: 'ing_mlk', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fat: 8, minServings: 0, maxServings: 6, quantityMode: 'continuous', availability: 'normal' }
   ];
   state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
-  state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2 };
+  state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5 };
   state.actuals = {};
   state.eatenItems = {};
   state.intakeHistory = {};
@@ -72,7 +67,7 @@ console.log('══════════════════════�
 console.log(' RUNNING UNEATEN ALL TEST SUITE                                    ');
 console.log('═══════════════════════════════════════════════════════════════════\n');
 
-// ── TEST 1: Basic Clearing (No items, One item, Multiple items across meals) ──
+// ── TEST 1: Basic Clearing (No items, One item, Multiple items) ──
 {
   resetTestState();
   Optimization.solve({ preserveActuals: false });
@@ -82,24 +77,21 @@ console.log('══════════════════════�
   assert('Test 1A: No eaten items leaves eatenItems empty', Object.keys(state.eatenItems).length === 0);
 
   // Case 1B: One eaten item
-  markIngredientEaten('meal_0', 'ing_chk');
-  assert('Test 1B: Item marked eaten', state.result.mealResults[0].items.find(i => i.name === 'Chicken')?.isCompleted === true);
+  markIngredientEaten('ing_chk');
+  assert('Test 1B: Item marked eaten', state.result.items.find(i => i.name === 'Chicken')?.isCompleted === true);
   unmarkAllIngredientsEaten();
-  const chkAfter = state.result.mealResults[0].items.find(i => i.name === 'Chicken');
+  const chkAfter = state.result.items.find(i => i.name === 'Chicken');
   assert('Test 1B: Single eaten item cleared by unmarkAll',
     Object.keys(state.eatenItems).length === 0 && chkAfter?.isCompleted === false);
 
-  // Case 1C: Multiple items across multiple meals
-  markIngredientEaten('meal_0', 'ing_chk');
-  markIngredientEaten('meal_0', 'ing_yuc');
-  markIngredientEaten('meal_1', 'ing_chk');
-  markIngredientEaten('meal_2', 'ing_chk');
-  assert('Test 1C: 4 items marked eaten across 3 meals', Object.keys(state.eatenItems).length === 4);
+  // Case 1C: Multiple items in the plan
+  state.result.items.forEach(it => markIngredientEaten(it.id));
+  const markedCount = Object.keys(state.eatenItems).length;
+  assert('Test 1C: Multiple plan items marked eaten', markedCount >= 2);
 
   unmarkAllIngredientsEaten();
-  const allItems = state.result.mealResults.flatMap(m => m.items);
-  const anyEaten = allItems.some(i => i.isCompleted || i.isLocked);
-  assert('Test 1C: All eaten markers cleared across all meals',
+  const anyEaten = state.result.items.some(i => i.isCompleted || i.isLocked);
+  assert('Test 1C: All eaten markers cleared across plan',
     Object.keys(state.eatenItems).length === 0 && !anyEaten);
 }
 
@@ -109,25 +101,25 @@ console.log('══════════════════════�
   Optimization.solve({ preserveActuals: false });
 
   // Record actual portion: planned = 100g (or whatever solved), actual = 130g
-  Optimization.recordActual('meal_0', 'ing_chk', 130, 100);
-  const bChkBefore = state.result.mealResults[0].items.find(i => i.name === 'Chicken');
+  Optimization.recordActual('ing_chk', 130, 100);
+  const bChkBefore = state.result.items.find(i => i.name === 'Chicken');
   assert('Test 2: Actual portion set (130g)', bChkBefore?.actualQuantity === 130 && bChkBefore?.isActual === true);
 
   // Mark as eaten
-  markIngredientEaten('meal_0', 'ing_chk');
-  const bChkEaten = state.result.mealResults[0].items.find(i => i.name === 'Chicken');
+  markIngredientEaten('ing_chk');
+  const bChkEaten = state.result.items.find(i => i.name === 'Chicken');
   assert('Test 2: Marked eaten while having actual quantity', bChkEaten?.isCompleted === true && bChkEaten?.isActual === true);
 
   // Perform UNEATEN ALL
   unmarkAllIngredientsEaten();
-  const bChkAfter = state.result.mealResults[0].items.find(i => i.name === 'Chicken');
+  const bChkAfter = state.result.items.find(i => i.name === 'Chicken');
 
   assert('Test 2: UNEATEN ALL cleared isCompleted', bChkAfter?.isCompleted === false);
   assert('Test 2: UNEATEN ALL preserved isActual=true', bChkAfter?.isActual === true);
   assert('Test 2: UNEATEN ALL preserved actualQuantity (130g)', bChkAfter?.actualQuantity === 130);
   assert('Test 2: UNEATEN ALL preserved display quantity (130g)', bChkAfter?.quantity === 130);
   assert('Test 2: UNEATEN ALL preserved plannedQuantity', typeof bChkAfter?.plannedQuantity === 'number');
-  assert('Test 2: UNEATEN ALL preserved state.actuals record', state.actuals['meal_0_ing_chk']?.actualQuantity === 130);
+  assert('Test 2: UNEATEN ALL preserved state.actuals record', state.actuals['ing_chk']?.actualQuantity === 130);
 }
 
 // ── TEST 3: Planned/Actual Equality Preservation ──
@@ -136,8 +128,7 @@ console.log('══════════════════════�
   Optimization.solve({ preserveActuals: false });
 
   // Mock item where planned = 200g, actual = 200g, eaten = true
-  const meal0 = state.result.mealResults[0];
-  const targetItem = meal0.items.find(i => i.name === 'Chicken');
+  const targetItem = state.result.items.find(i => i.name === 'Chicken');
   targetItem.plannedQuantity = 200;
   targetItem.actualQuantity = 200;
   targetItem.quantity = 200;
@@ -145,12 +136,12 @@ console.log('══════════════════════�
   targetItem.isCompleted = true;
   targetItem.isLocked = true;
   targetItem.lockQuantity = 200;
-  state.actuals['meal_0_ing_chk'] = { actualQuantity: 200, plannedQuantityAtRecord: 200 };
-  state.eatenItems['meal_0_ing_chk'] = { eatenQuantity: 200, lockQuantity: 200, isLocked: true, isCompleted: true, plannedQuantity: 200 };
+  state.actuals['ing_chk'] = { actualQuantity: 200, plannedQuantityAtRecord: 200 };
+  state.eatenItems['ing_chk'] = { eatenQuantity: 200, lockQuantity: 200, isLocked: true, isCompleted: true, plannedQuantity: 200 };
 
   unmarkAllIngredientsEaten();
 
-  const itemAfter = state.result.mealResults[0].items.find(i => i.name === 'Chicken');
+  const itemAfter = state.result.items.find(i => i.name === 'Chicken');
   assert('Test 3: isCompleted cleared when planned == actual', itemAfter?.isCompleted === false);
   assert('Test 3: isActual preserved when planned == actual', itemAfter?.isActual === true);
   assert('Test 3: actualQuantity preserved (200g)', itemAfter?.actualQuantity === 200);
@@ -163,27 +154,24 @@ console.log('══════════════════════�
   Optimization.solve({ preserveActuals: false });
 
   // Item A: planned = 100g, actual = 130g, eaten = true
-  Optimization.recordActual('meal_0', 'ing_chk', 130, 100);
-  markIngredientEaten('meal_0', 'ing_chk');
+  Optimization.recordActual('ing_chk', 130, 100);
+  markIngredientEaten('ing_chk');
 
   // Item B: normal planned, eaten = true (no actual override)
-  markIngredientEaten('meal_0', 'ing_yuc');
-
-  // Item C: normal planned, uneaten
-  // meal_1 Chicken is uneaten
+  markIngredientEaten('ing_yuc');
 
   unmarkAllIngredientsEaten();
 
-  const chk = state.result.mealResults[0].items.find(i => i.name === 'Chicken');
-  const yuc = state.result.mealResults[0].items.find(i => i.name === 'Yuca');
-  const lChk = state.result.mealResults[1].items.find(i => i.name === 'Chicken');
+  const chk = state.result.items.find(i => i.name === 'Chicken');
+  const yuc = state.result.items.find(i => i.name === 'Yuca');
+  const mlk = state.result.items.find(i => i.name === 'Whole Milk');
 
   assert('Test 4: Item A (actual override) is uneaten with actualQuantity intact',
     chk?.isCompleted === false && chk?.isActual === true && chk?.actualQuantity === 130);
   assert('Test 4: Item B (normal) is uneaten with isActual=false',
     yuc?.isCompleted === false && yuc?.isActual === false && yuc?.actualQuantity === null);
   assert('Test 4: Item C (was uneaten) remains uneaten',
-    lChk ? lChk.isCompleted === false : true);
+    mlk ? mlk.isCompleted === false : true);
 }
 
 // ── TEST 5: Persistence Across Reloads ──
@@ -191,25 +179,25 @@ console.log('══════════════════════�
   resetTestState();
   Optimization.solve({ preserveActuals: false });
 
-  Optimization.recordActual('meal_0', 'ing_chk', 145, 100);
-  markIngredientEaten('meal_0', 'ing_chk');
-  markIngredientEaten('meal_0', 'ing_yuc');
+  Optimization.recordActual('ing_chk', 145, 100);
+  markIngredientEaten('ing_chk');
+  markIngredientEaten('ing_yuc');
 
   unmarkAllIngredientsEaten();
   StateStorage.save();
 
   // Clear in-memory state and reload
-  state.eatenItems = { 'fake': { quantity: 10 } };
+  state.eatenItems = { 'fake': { eatenQuantity: 10 } };
   state.actuals = {};
   state.result = null;
 
   Persistence.load();
 
-  const loadedChk = state.result?.mealResults[0].items.find(i => i.name === 'Chicken');
-  const loadedYuc = state.result?.mealResults[0].items.find(i => i.name === 'Yuca');
+  const loadedChk = state.result?.items.find(i => i.name === 'Chicken');
+  const loadedYuc = state.result?.items.find(i => i.name === 'Yuca');
 
   assert('Test 5: Persisted eatenItems is empty', Object.keys(state.eatenItems).length === 0);
-  assert('Test 5: Persisted actuals contains Chicken override (145g)', state.actuals['meal_0_ing_chk']?.actualQuantity === 145);
+  assert('Test 5: Persisted actuals contains Chicken override (145g)', state.actuals['ing_chk']?.actualQuantity === 145);
   assert('Test 5: Loaded Chicken is uneaten and isActual with 145g',
     loadedChk?.isCompleted === false && loadedChk?.isActual === true && loadedChk?.actualQuantity === 145);
   assert('Test 5: Loaded Yuca is uneaten and isActual=false',
@@ -220,7 +208,7 @@ console.log('══════════════════════�
 {
   resetTestState();
   Optimization.solve({ preserveActuals: false });
-  markIngredientEaten('meal_0', 'ing_chk');
+  markIngredientEaten('ing_chk');
 
   const snapshot = createIntakeSnapshot(state, '2026-08-25');
   const res = recordIntakeSnapshot(state.intakeHistory, snapshot);

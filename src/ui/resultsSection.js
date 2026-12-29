@@ -13,7 +13,7 @@ import {
   detectInfeasibleDimensions,
   summarizeCustomFoodTotals,
   combineNutrientTotals,
-  resolveMealTotals
+  resolvePlanTotals
 } from '../core/customFoods.js';
 import { resolveCustomFoodConsumedQuantity } from '../core/consumptionLock.js';
 import {
@@ -236,248 +236,244 @@ export function renderResults({ scroll = true } = {}) {
     `;
   };
 
-  // Meal cards
+  // Single plan card
   const cardsEl = document.getElementById('meal-result-cards');
   if (cardsEl) {
-    cardsEl.innerHTML = r.mealResults.map((meal, mealIdx) => {
-      const mealResolved = resolveMealTotals(meal, state.customFoods, state.meals, { eatenItems: state.eatenItems });
-      const assignedCustom = mealResolved.assignedCustom;
-      const mealTotals = mealResolved.combinedTotals;
-      const mealOpt = mealResolved.optimizedTotals;
-      const mealCf = mealResolved.customFoodTotals;
-      const mealTarget = mealResolved.targetCalories ?? meal.targetCalories ?? 0;
-      const mealRemTarget = mealResolved.remainingTargetCalories;
-      const hasCustom = assignedCustom.length > 0;
+    const planResolved = resolvePlanTotals(r, state.customFoods, { eatenItems: state.eatenItems });
+    const assignedCustom = planResolved.assignedCustom;
+    const planTotals = planResolved.combinedTotals;
+    const planOpt = planResolved.optimizedTotals;
+    const planCf = planResolved.customFoodTotals;
+    const planTarget = planResolved.targetCalories ?? r.targetCalories ?? state.targets?.calories ?? 0;
+    const planRemTarget = planResolved.remainingTargetCalories;
+    const hasCustom = assignedCustom.length > 0;
+    const planItems = Array.isArray(r.items) ? r.items : [];
 
-      const optGroupHeader = hasCustom ? '<div class="result-group-header">OPTIMIZED</div>' : '';
+    const optGroupHeader = hasCustom ? '<div class="result-group-header">OPTIMIZED</div>' : '';
 
-      const itemsHTML = meal.items.length > 0
-        ? meal.items.map(item => {
-          const plannedQty = item.plannedQuantity ?? item.quantity ?? 0;
-          const currentQty = item.quantity ?? plannedQty;
-          const eatenQty = typeof item.eatenQuantity === 'number'
-            ? item.eatenQuantity
-            : (item.isCompleted ? plannedQty : 0);
-          const isReoptimizedEaten = Boolean(
-            item.isLocked && eatenQty > 0 && currentQty > 0 && (currentQty - eatenQty) < 1e-6
-          );
-          const isCompleted = Boolean(
-            item.isCompleted || (plannedQty > 0 && (plannedQty - eatenQty) < 1e-6) || isReoptimizedEaten
-          );
-          const isPartiallyEaten = eatenQty > 0 && !isCompleted;
-          const isActual = Boolean(item.isActual);
-          const qty = isActual ? item.actualQuantity : item.quantity;
+    const itemsHTML = planItems.length > 0
+      ? planItems.map(item => {
+        const plannedQty = item.plannedQuantity ?? item.quantity ?? 0;
+        const currentQty = item.quantity ?? plannedQty;
+        const eatenQty = typeof item.eatenQuantity === 'number'
+          ? item.eatenQuantity
+          : (item.isCompleted ? plannedQty : 0);
+        const isReoptimizedEaten = Boolean(
+          item.isLocked && eatenQty > 0 && currentQty > 0 && (currentQty - eatenQty) < 1e-6
+        );
+        const isCompleted = Boolean(
+          item.isCompleted || (plannedQty > 0 && (plannedQty - eatenQty) < 1e-6) || isReoptimizedEaten
+        );
+        const isPartiallyEaten = eatenQty > 0 && !isCompleted;
+        const isActual = Boolean(item.isActual);
+        const qty = isActual ? item.actualQuantity : item.quantity;
 
-          const mode = resolveFoodQuantityMode(item, state.ingredients);
-          const servingSize = resolveServingSize(item, state.ingredients);
-          const synced = syncPartialServings({
-            plannedPhysical: plannedQty,
-            eatenPhysical: eatenQty,
-            servingSize,
-            plannedServings: typeof item.servings === 'number' ? item.servings : null
+        const mode = resolveFoodQuantityMode(item, state.ingredients);
+        const servingSize = resolveServingSize(item, state.ingredients);
+        const synced = syncPartialServings({
+          plannedPhysical: plannedQty,
+          eatenPhysical: eatenQty,
+          servingSize,
+          plannedServings: typeof item.servings === 'number' ? item.servings : null
+        });
+        const remainingQty = synced.remainingPhysical;
+        const activeQty = isPartiallyEaten ? remainingQty : qty;
+        const activeServ = isPartiallyEaten
+          ? synced.remainingServings
+          : (servingSize > 0 ? activeQty / servingSize : synced.plannedServings);
+
+        const consumptionLabels = getConsumptionLabels(item.unit);
+        const badges = [
+          isCompleted ? `<span class="eaten-badge">${consumptionLabels.badge}</span>` : '',
+          isPartiallyEaten ? '<span class="partial-badge">PARTIAL</span>' : '',
+          isActual && !isCompleted ? '<span class="actual-badge">ACTUAL</span>' : ''
+        ].join('');
+
+        const isDiscreteItem = mode === QUANTITY_MODES.DISCRETE;
+        let qtyDisplay = isDiscreteItem
+          ? formatServingLabel(activeServ, 2)
+          : `${Math.round(activeQty)} ${esc(item.unit)}`;
+        let subDisplay = '';
+        if (isPartiallyEaten || (isCompleted && !isActual && eatenQty > 0 && remainingQty > 0)) {
+          const progressText = formatConsumptionProgress(item, synced.eatenPhysical, synced.plannedPhysical, {
+            verb: consumptionLabels.pastLower,
+            eatenServings: synced.eatenServings,
+            plannedServings: synced.plannedServings,
+            knownIngredients: state.ingredients
           });
-          const remainingQty = synced.remainingPhysical;
-          const activeQty = isPartiallyEaten ? remainingQty : qty;
-          const activeServ = isPartiallyEaten
-            ? synced.remainingServings
-            : (servingSize > 0 ? activeQty / servingSize : synced.plannedServings);
+          subDisplay = `<span class="result-planned-sub">${esc(progressText)}</span>`;
+        } else if (isActual) {
+          const plannedText = isDiscreteItem
+            ? formatServingLabel(synced.plannedServings, 2)
+            : `${Math.round(item.plannedQuantity)} ${esc(item.unit)}`;
+          subDisplay = `<span class="result-planned-sub">planned ${esc(plannedText)}</span>`;
+        }
+        const servingsCaptionHtml = isDiscreteItem
+          ? ''
+          : `<span class="result-servings">(${activeServ.toFixed(2)} serv)</span>`;
 
-          const consumptionLabels = getConsumptionLabels(item.unit);
-          const badges = [
-            isCompleted ? `<span class="eaten-badge">${consumptionLabels.badge}</span>` : '',
-            isPartiallyEaten ? '<span class="partial-badge">PARTIAL</span>' : '',
-            isActual && !isCompleted ? '<span class="actual-badge">ACTUAL</span>' : ''
-          ].join('');
+        const statusAriaLabel = isCompleted
+          ? consumptionLabels.pastTitle
+          : (isPartiallyEaten
+            ? (isDiscreteItem
+              ? `${consumptionLabels.partialPrefix}: ${formatServingNumber(synced.eatenServings, 2)}/${formatServingNumber(synced.plannedServings, 2)} servings`
+              : `${consumptionLabels.partialPrefix}: ${Math.round(synced.eatenPhysical)}/${Math.round(synced.plannedPhysical)}`)
+            : consumptionLabels.holdPrompt);
 
-          const isDiscreteItem = mode === QUANTITY_MODES.DISCRETE;
-          let qtyDisplay = isDiscreteItem
-            ? formatServingLabel(activeServ, 2)
-            : `${Math.round(activeQty)} ${esc(item.unit)}`;
-          let subDisplay = '';
-          if (isPartiallyEaten || (isCompleted && !isActual && eatenQty > 0 && remainingQty > 0)) {
-            const progressText = formatConsumptionProgress(item, synced.eatenPhysical, synced.plannedPhysical, {
-              verb: consumptionLabels.pastLower,
-              eatenServings: synced.eatenServings,
-              plannedServings: synced.plannedServings,
-              knownIngredients: state.ingredients
-            });
-            subDisplay = `<span class="result-planned-sub">${esc(progressText)}</span>`;
-          } else if (isActual) {
-            const plannedText = isDiscreteItem
-              ? formatServingLabel(synced.plannedServings, 2)
-              : `${Math.round(item.plannedQuantity)} ${esc(item.unit)}`;
-            subDisplay = `<span class="result-planned-sub">planned ${esc(plannedText)}</span>`;
-          }
-          const servingsCaptionHtml = isDiscreteItem
-            ? ''
-            : `<span class="result-servings">(${activeServ.toFixed(2)} serv)</span>`;
+        const dbIng = findIngredientById(item.id || item.foodDefinitionId, state.ingredients);
+        const rowTags = dbIng ? resolveIngredientTags(dbIng, _getTagDictionary()) : [];
+        const rowTagsHtml = rowTags.length > 0
+          ? renderTagIconStripHtml(rowTags, {
+              maxVisible: MAX_VISIBLE_TITLE_TAGS,
+              size: 14,
+              context: 'result',
+              ingId: dbIng.id
+            })
+          : '';
 
-          const statusAriaLabel = isCompleted
-            ? consumptionLabels.pastTitle
-            : (isPartiallyEaten
-              ? (isDiscreteItem
-                ? `${consumptionLabels.partialPrefix}: ${formatServingNumber(synced.eatenServings, 2)}/${formatServingNumber(synced.plannedServings, 2)} servings`
-                : `${consumptionLabels.partialPrefix}: ${Math.round(synced.eatenPhysical)}/${Math.round(synced.plannedPhysical)}`)
-              : consumptionLabels.holdPrompt);
-
-          const dbIng = findIngredientById(item.id || item.foodDefinitionId, state.ingredients);
-          const rowTags = dbIng ? resolveIngredientTags(dbIng, _getTagDictionary()) : [];
-          const rowTagsHtml = rowTags.length > 0
-            ? renderTagIconStripHtml(rowTags, {
-                maxVisible: MAX_VISIBLE_TITLE_TAGS,
-                size: 14,
-                context: 'result',
-                ingId: dbIng.id
-              })
-            : '';
-
-          return `
-              <div class="result-ingredient-row ${isActual ? 'is-actual' : ''} ${isCompleted ? 'is-eaten' : ''} ${isPartiallyEaten ? 'is-partial' : ''}"
-                   role="button"
-                   tabindex="0"
-                   data-meal-id="${escAttr(item.mealId || meal.id || mealIdx)}"
-                   data-ing-id="${escAttr(item.id || item.name)}"
-                   data-meal-name="${escAttr(meal.name)}"
-                   data-ing-name="${escAttr(item.name)}"
-                   data-unit="${escAttr(item.unit)}"
-                   data-quantity-mode="${escAttr(mode)}"
-                   data-serving-size="${servingSize || ''}"
-                   data-planned="${plannedQty}"
-                   data-eaten="${eatenQty}"
-                   data-remaining="${remainingQty}"
-                   data-actual="${isActual ? item.actualQuantity : ''}"
-                   data-is-actual="${isActual ? 'true' : 'false'}"
-                   data-is-eaten="${isCompleted ? 'true' : 'false'}"
-                   data-is-partial="${isPartiallyEaten ? 'true' : 'false'}"
-                   aria-label="${statusAriaLabel}: ${escAttr(item.name)} in ${escAttr(meal.name)}">
-                <div class="hold-progress" aria-hidden="true">
-                  <svg class="hold-progress-svg" preserveAspectRatio="none">
-                    <path class="hold-progress-track" fill="none" vector-effect="non-scaling-stroke" />
-                    <path class="hold-progress-value" fill="none" vector-effect="non-scaling-stroke" />
-                  </svg>
-                </div>
-                <div class="result-ingredient-left">
-                  <span class="result-ingredient-name"><span class="result-ingredient-name-text">${esc(item.name)}</span>${rowTagsHtml}</span>
-                  ${subDisplay}
-                </div>
-                <div class="result-ingredient-right">
-                  <div class="result-qty-line">
-                    <span class="result-ingredient-qty">${qtyDisplay}</span>
-                    ${badges}
-                  </div>
-                  ${servingsCaptionHtml}
-                </div>
+        return `
+            <div class="result-ingredient-row ${isActual ? 'is-actual' : ''} ${isCompleted ? 'is-eaten' : ''} ${isPartiallyEaten ? 'is-partial' : ''}"
+                 role="button"
+                 tabindex="0"
+                 data-ing-id="${escAttr(item.id || item.name)}"
+                 data-ing-name="${escAttr(item.name)}"
+                 data-unit="${escAttr(item.unit)}"
+                 data-quantity-mode="${escAttr(mode)}"
+                 data-serving-size="${servingSize || ''}"
+                 data-planned="${plannedQty}"
+                 data-eaten="${eatenQty}"
+                 data-remaining="${remainingQty}"
+                 data-actual="${isActual ? item.actualQuantity : ''}"
+                 data-is-actual="${isActual ? 'true' : 'false'}"
+                 data-is-eaten="${isCompleted ? 'true' : 'false'}"
+                 data-is-partial="${isPartiallyEaten ? 'true' : 'false'}"
+                 aria-label="${statusAriaLabel}: ${escAttr(item.name)}">
+              <div class="hold-progress" aria-hidden="true">
+                <svg class="hold-progress-svg" preserveAspectRatio="none">
+                  <path class="hold-progress-track" fill="none" vector-effect="non-scaling-stroke" />
+                  <path class="hold-progress-value" fill="none" vector-effect="non-scaling-stroke" />
+                </svg>
               </div>
-            `;
-        }).join('')
-        : '<div class="result-no-items">No ingredients assigned</div>';
+              <div class="result-ingredient-left">
+                <span class="result-ingredient-name"><span class="result-ingredient-name-text">${esc(item.name)}</span>${rowTagsHtml}</span>
+                ${subDisplay}
+              </div>
+              <div class="result-ingredient-right">
+                <div class="result-qty-line">
+                  <span class="result-ingredient-qty">${qtyDisplay}</span>
+                  ${badges}
+                </div>
+                ${servingsCaptionHtml}
+              </div>
+            </div>
+          `;
+      }).join('')
+      : '<div class="result-no-items">No ingredients assigned</div>';
 
-      let customGroupHTML = '';
-      if (hasCustom) {
-        const customRows = assignedCustom.map(cf => renderCustomFoodResultRow(cf, { includeMicros: true })).join('');
-        customGroupHTML = `<div class="result-group-header">CONSUMED</div>${customRows}`;
+    let customGroupHTML = '';
+    if (hasCustom) {
+      const customRows = assignedCustom.map(cf => renderCustomFoodResultRow(cf, { includeMicros: true })).join('');
+      customGroupHTML = `<div class="result-group-header">CONSUMED</div>${customRows}`;
+    }
+
+    const fmtPlanCal = (val, isUnknown) => {
+      if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
+        return '<span class="dim-dash">—</span>';
       }
+      const prefix = isUnknown ? '≥' : '';
+      return `${prefix}${Math.round(val)}`;
+    };
 
-      const fmtMealCal = (val, isUnknown) => {
-        if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
-          return '<span class="dim-dash">—</span>';
-        }
-        const prefix = isUnknown ? '≥' : '';
-        return `${prefix}${Math.round(val)}`;
-      };
-
-      const fmtMealMacro = (val, isUnknown) => {
-        if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
-          return '<span class="dim-dash">—</span>';
-        }
-        const prefix = isUnknown ? '≥' : '';
-        return `${prefix}${val.toFixed(1)}<span class="unit">g</span>`;
-      };
-
-      const fmtMealMicro = (val, unit, isUnknown) => {
-        if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
-          return '<span class="dim-dash">—</span>';
-        }
-        const prefix = isUnknown ? '≥' : '';
-        return `${prefix}${formatCleanNutrient(val, { decimals: 1 })}<span class="unit">${unit}</span>`;
-      };
-
-      const mealHasPartialData = Boolean(
-        mealTotals.caloriesUnknown ||
-        mealTotals.proteinUnknown ||
-        mealTotals.carbsUnknown ||
-        mealTotals.fatUnknown ||
-        mealTotals.fiberUnknown ||
-        mealTotals.sodiumUnknown ||
-        mealTotals.potassiumUnknown
-      );
-
-      let mealScopeBreakdownHtml = '';
-      if (hasCustom) {
-        const cfCalSub = mealCf.caloriesUnknown
-          ? (mealCf.caloriesHasKnown && mealCf.calories > 0 ? `≥${Math.round(mealCf.calories)}` : '—')
-          : `${Math.round(mealCf.calories)}`;
-        const optCalSub = typeof mealOpt.calories === 'number' ? Math.round(mealOpt.calories) : 0;
-        const remTargetSub = typeof mealRemTarget === 'number' ? Math.round(mealRemTarget) : 0;
-        mealScopeBreakdownHtml = `<div class="result-planned-sub result-meal-scope-breakdown">Optimized: ${optCalSub} / ${remTargetSub} kcal · Custom: ${cfCalSub} kcal</div>`;
+    const fmtPlanMacro = (val, isUnknown) => {
+      if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
+        return '<span class="dim-dash">—</span>';
       }
+      const prefix = isUnknown ? '≥' : '';
+      return `${prefix}${val.toFixed(1)}<span class="unit">g</span>`;
+    };
 
-      return `
-        <div class="result-card" data-meal-id="${escAttr(meal.id || mealIdx)}" data-meal-idx="${mealIdx}">
-          <div class="result-card-header">
-            <span class="result-meal-name">${esc(meal.name)}</span>
-          </div>
-          <div class="result-meal-calories">
-            <span class="result-cal-actual">${fmtMealCal(mealTotals.calories, mealTotals.caloriesUnknown)}</span>
-            <span class="result-cal-target">/ ${Math.round(mealTarget)} kcal</span>
-          </div>
-          ${mealScopeBreakdownHtml}
-          <div class="result-ingredients-list">
-            ${optGroupHeader}
-            ${itemsHTML}
-            ${customGroupHTML}
-          </div>
-          <div class="result-meal-macros">
-            <span class="result-macro-item">
-              <span class="lbl">P</span>
-              <span class="val">${fmtMealMacro(mealTotals.protein, mealTotals.proteinUnknown)}</span>
-            </span>
-            <span class="result-macro-divider"></span>
-            <span class="result-macro-item">
-              <span class="lbl">C</span>
-              <span class="val">${fmtMealMacro(mealTotals.carbs, mealTotals.carbsUnknown)}</span>
-            </span>
-            <span class="result-macro-divider"></span>
-            <span class="result-macro-item">
-              <span class="lbl">F</span>
-              <span class="val">${fmtMealMacro(mealTotals.fat, mealTotals.fatUnknown)}</span>
-            </span>
-          </div>
-          <div class="result-meal-micros"${mealHasPartialData ? ' title="Contains ingredients with missing data"' : ''}>
-            <span class="result-micro-item">
-              <span class="lbl">Fib</span>
-              <span class="val">${fmtMealMicro(mealTotals.fiber, 'g', mealTotals.fiberUnknown)}</span>
-            </span>
-            <span class="result-macro-divider"></span>
-            <span class="result-micro-item">
-              <span class="lbl">Na</span>
-              <span class="val">${fmtMealMicro(mealTotals.sodium, 'mg', mealTotals.sodiumUnknown)}</span>
-            </span>
-            <span class="result-macro-divider"></span>
-            <span class="result-micro-item">
-              <span class="lbl">K</span>
-              <span class="val">${fmtMealMicro(mealTotals.potassium, 'mg', mealTotals.potassiumUnknown)}</span>
-            </span>
-          </div>
+    const fmtPlanMicro = (val, unit, isUnknown) => {
+      if (val === null || val === undefined || typeof val !== 'number' || !Number.isFinite(val)) {
+        return '<span class="dim-dash">—</span>';
+      }
+      const prefix = isUnknown ? '≥' : '';
+      return `${prefix}${formatCleanNutrient(val, { decimals: 1 })}<span class="unit">${unit}</span>`;
+    };
+
+    const planHasPartialData = Boolean(
+      planTotals.caloriesUnknown ||
+      planTotals.proteinUnknown ||
+      planTotals.carbsUnknown ||
+      planTotals.fatUnknown ||
+      planTotals.fiberUnknown ||
+      planTotals.sodiumUnknown ||
+      planTotals.potassiumUnknown
+    );
+
+    let planScopeBreakdownHtml = '';
+    if (hasCustom) {
+      const cfCalSub = planCf.caloriesUnknown
+        ? (planCf.caloriesHasKnown && planCf.calories > 0 ? `≥${Math.round(planCf.calories)}` : '—')
+        : `${Math.round(planCf.calories)}`;
+      const optCalSub = typeof planOpt.calories === 'number' ? Math.round(planOpt.calories) : 0;
+      const remTargetSub = typeof planRemTarget === 'number' ? Math.round(planRemTarget) : 0;
+      planScopeBreakdownHtml = `<div class="result-planned-sub result-meal-scope-breakdown">Optimized: ${optCalSub} / ${remTargetSub} kcal · Custom: ${cfCalSub} kcal</div>`;
+    }
+
+    cardsEl.innerHTML = `
+      <div class="result-card">
+        <div class="result-card-header">
+          <span class="result-meal-name">Plan</span>
         </div>
-      `;
-    }).join('');
-
+        <div class="result-meal-calories">
+          <span class="result-cal-actual">${fmtPlanCal(planTotals.calories, planTotals.caloriesUnknown)}</span>
+          <span class="result-cal-target">/ ${Math.round(planTarget)} kcal</span>
+        </div>
+        ${planScopeBreakdownHtml}
+        <div class="result-ingredients-list">
+          ${optGroupHeader}
+          ${itemsHTML}
+          ${customGroupHTML}
+        </div>
+        <div class="result-meal-macros">
+          <span class="result-macro-item">
+            <span class="lbl">P</span>
+            <span class="val">${fmtPlanMacro(planTotals.protein, planTotals.proteinUnknown)}</span>
+          </span>
+          <span class="result-macro-divider"></span>
+          <span class="result-macro-item">
+            <span class="lbl">C</span>
+            <span class="val">${fmtPlanMacro(planTotals.carbs, planTotals.carbsUnknown)}</span>
+          </span>
+          <span class="result-macro-divider"></span>
+          <span class="result-macro-item">
+            <span class="lbl">F</span>
+            <span class="val">${fmtPlanMacro(planTotals.fat, planTotals.fatUnknown)}</span>
+          </span>
+        </div>
+        <div class="result-meal-micros"${planHasPartialData ? ' title="Contains ingredients with missing data"' : ''}>
+          <span class="result-micro-item">
+            <span class="lbl">Fib</span>
+            <span class="val">${fmtPlanMicro(planTotals.fiber, 'g', planTotals.fiberUnknown)}</span>
+          </span>
+          <span class="result-macro-divider"></span>
+          <span class="result-micro-item">
+            <span class="lbl">Na</span>
+            <span class="val">${fmtPlanMicro(planTotals.sodium, 'mg', planTotals.sodiumUnknown)}</span>
+          </span>
+          <span class="result-macro-divider"></span>
+          <span class="result-micro-item">
+            <span class="lbl">K</span>
+            <span class="val">${fmtPlanMicro(planTotals.potassium, 'mg', planTotals.potassiumUnknown)}</span>
+          </span>
+        </div>
+      </div>
+    `;
 
     cardsEl.querySelectorAll('.result-ingredient-row:not(.is-custom-consumed)').forEach(row => {
       bindPressAndHold(row, {
         onComplete: () => {
-          const outcome = toggleIngredientEaten(row.dataset.mealId, row.dataset.ingId);
+          const outcome = toggleIngredientEaten(row.dataset.ingId);
           if (outcome.errors && outcome.errors.length > 0) {
             ui.showErrors(outcome.errors);
             return;
@@ -488,9 +484,7 @@ export function renderResults({ scroll = true } = {}) {
       });
 
       const handleOpen = () => {
-        const mealId = row.dataset.mealId;
         const ingId = row.dataset.ingId;
-        const mealName = row.dataset.mealName;
         const ingName = row.dataset.ingName;
         const unit = row.dataset.unit;
         const quantityMode = row.dataset.quantityMode || 'continuous';
@@ -500,9 +494,7 @@ export function renderResults({ scroll = true } = {}) {
         const isActual = row.dataset.isActual === 'true';
 
         ui.openActualModal({
-          mealId,
           ingId,
-          mealName,
           ingName,
           unit,
           quantityMode,
@@ -541,11 +533,8 @@ export function renderResults({ scroll = true } = {}) {
   let effectiveCfTotals = r.customFoodTotals;
 
   if (Array.isArray(state.customFoods) && r.totals) {
-    const optItemsCount = Array.isArray(r.mealResults)
-      ? r.mealResults.reduce((sum, m) => sum + (m.items?.length || 0), 0)
-      : 0;
+    const optItemsCount = Array.isArray(r.items) ? r.items.length : 0;
     effectiveCfTotals = summarizeCustomFoodTotals(state.customFoods, {
-      meals: state.meals,
       eatenItems: state.eatenItems
     });
     const activeCfCount = countConsumedCustomFoods(state.customFoods, state.eatenItems);

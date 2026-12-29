@@ -2,7 +2,7 @@
 // CONSUMPTION LOCK & CANONICAL SCHEMA HELPERS
 // ══════════════════════════════════════════
 // Single source of truth for:
-//  - canonical state.eatenItems[mealId_ingId] records
+//  - canonical state.eatenItems[ingId] records
 //  - unified solver lock resolution across buildDietMilpModel, extractResults,
 //    and computeIngredientServingBounds
 //  - unified consumption-state presence check for UI & action guards
@@ -12,7 +12,7 @@ import { syncPartialServings } from './units.js';
 const COMPLETION_EPS = 1e-6;
 
 /**
- * Builds the canonical state.eatenItems[mealId_ingId] record.
+ * Builds the canonical state.eatenItems[ingId] record.
  *
  * Invariants:
  *  - lockQuantity === eatenQuantity whenever eatenQuantity > 0, else null.
@@ -25,13 +25,14 @@ export function buildEatenItemRecord({
   eatenQuantity = 0,
   servingSize = null,
   plannedServings = null,
+  clampEaten = true,
 } = {}) {
   const synced = syncPartialServings({
     plannedPhysical: plannedQuantity,
     eatenPhysical: eatenQuantity,
     servingSize,
     plannedServings,
-    clampEaten: true,
+    clampEaten,
   });
 
   const planned = synced.plannedPhysical;
@@ -54,7 +55,7 @@ export function buildEatenItemRecord({
 }
 
 /**
- * Normalizes a persisted or legacy eatenItems record into the canonical schema.
+ * Normalizes a persisted eatenItems record into the canonical schema.
  * Returns null if the record carries no valid numeric consumption value.
  */
 export function normalizeEatenItemRecord(rec, {
@@ -62,26 +63,20 @@ export function normalizeEatenItemRecord(rec, {
   servingSize = null,
   plannedServings = null,
 } = {}) {
-  if (rec === null || rec === undefined) return null;
+  if (!rec || typeof rec !== 'object') return null;
+
+  let planned = plannedQuantity;
+  if (typeof rec.plannedQuantity === 'number' && Number.isFinite(rec.plannedQuantity) && rec.plannedQuantity >= 0 && planned <= 0) {
+    planned = rec.plannedQuantity;
+  }
 
   let rawEaten;
-  let planned = plannedQuantity;
-  if (typeof rec === 'object') {
-    if (typeof rec.plannedQuantity === 'number' && Number.isFinite(rec.plannedQuantity) && rec.plannedQuantity >= 0 && planned <= 0) {
-      planned = rec.plannedQuantity;
-    }
-    if (typeof rec.eatenQuantity === 'number' && Number.isFinite(rec.eatenQuantity)) {
-      rawEaten = rec.eatenQuantity;
-    } else if (typeof rec.lockQuantity === 'number' && Number.isFinite(rec.lockQuantity)) {
-      rawEaten = rec.lockQuantity;
-    } else if (typeof rec.quantity === 'number' && Number.isFinite(rec.quantity)) {
-      // Legacy format stored { quantity }
-      rawEaten = rec.quantity;
-    } else {
-      return null;
-    }
+  if (typeof rec.eatenQuantity === 'number' && Number.isFinite(rec.eatenQuantity)) {
+    rawEaten = rec.eatenQuantity;
+  } else if (typeof rec.lockQuantity === 'number' && Number.isFinite(rec.lockQuantity)) {
+    rawEaten = rec.lockQuantity;
   } else {
-    rawEaten = Number(rec);
+    return null;
   }
 
   if (!Number.isFinite(rawEaten) || rawEaten < 0) return null;
@@ -94,7 +89,7 @@ export function normalizeEatenItemRecord(rec, {
   });
 
   // Preserve explicit unlocked informational records only when lockQuantity was explicitly null
-  if (typeof rec === 'object' && rec.isLocked === false && rec.lockQuantity === null) {
+  if (rec.isLocked === false && rec.lockQuantity === null) {
     canonical.lockQuantity = null;
     canonical.isLocked = false;
   }
@@ -103,14 +98,14 @@ export function normalizeEatenItemRecord(rec, {
 }
 
 /**
- * Unified meal-item solver lock resolver.
+ * Unified item solver lock resolver.
  * Precedence: an explicit actual portion (including 0) always wins over eatenItems.
  *
  * @param {object|null} actualRec - Record from state.actuals
  * @param {object|null} eatenRec - Record from state.eatenItems
  * @returns {{ locked: boolean, lockQuantity: number|null, source: 'actual'|'eaten'|'none' }}
  */
-export function resolveMealItemLock(actualRec, eatenRec) {
+export function resolveItemLock(actualRec, eatenRec) {
   if (actualRec && typeof actualRec.actualQuantity === 'number' && Number.isFinite(actualRec.actualQuantity)) {
     return { locked: true, lockQuantity: actualRec.actualQuantity, source: 'actual' };
   }
@@ -121,40 +116,27 @@ export function resolveMealItemLock(actualRec, eatenRec) {
 }
 
 /**
- * Extracts a validated non-negative consumed quantity from an eatenItems entry.
- * Supports canonical { eatenQuantity } and explicit legacy { quantity } / numeric formats.
- * Invalid values (NaN, negative, strings, booleans) return null and are never coerced.
+ * Extracts a validated non-negative consumed quantity from a canonical eatenItems entry.
+ * Invalid values (NaN, negative, strings, booleans, non-objects) return null and are never coerced.
  *
  * @param {*} rec
- * @returns {{ value: number, source: 'eatenItems'|'eatenItemsLegacy' } | null}
+ * @returns {{ value: number, source: 'eatenItems' } | null}
  */
 export function readValidEatenValue(rec) {
-  if (rec === null || rec === undefined || typeof rec === 'boolean') return null;
-  if (typeof rec === 'object') {
-    if (typeof rec.eatenQuantity === 'number' && Number.isFinite(rec.eatenQuantity) && rec.eatenQuantity >= 0) {
-      return { value: rec.eatenQuantity, source: 'eatenItems' };
-    }
-    if (typeof rec.quantity === 'number' && Number.isFinite(rec.quantity) && rec.quantity >= 0) {
-      return { value: rec.quantity, source: 'eatenItemsLegacy' };
-    }
-    return null;
-  }
-  if (typeof rec === 'number' && Number.isFinite(rec) && rec >= 0) {
-    return { value: rec, source: 'eatenItemsLegacy' };
+  if (!rec || typeof rec !== 'object') return null;
+  if (typeof rec.eatenQuantity === 'number' && Number.isFinite(rec.eatenQuantity) && rec.eatenQuantity >= 0) {
+    return { value: rec.eatenQuantity, source: 'eatenItems' };
   }
   return null;
 }
 
 /**
- * Finds the matching eatenItems entry and key for a meal item instance.
- * Checks canonical `${mealId}_${ingId}` first, then legacy aliases.
+ * Finds the matching eatenItems entry and key for a plan item.
+ * Checks canonical `${ingId}` (and `foodDefinitionId` when distinct).
  *
  * @returns {{ record: *, matchedKey: string|null }}
  */
 export function findEatenItemEntry({
-  meal = null,
-  mealId = null,
-  mealIdx = null,
   item = null,
   ingId = null,
   eatenItems = {}
@@ -164,23 +146,12 @@ export function findEatenItemEntry({
   }
   const hasOwn = (k) => Object.prototype.hasOwnProperty.call(eatenItems, k) && eatenItems[k] !== null && eatenItems[k] !== undefined;
 
-  const mId = mealId || item?.mealId || meal?.id || null;
-  const mName = meal?.name || item?.mealName || null;
-  const mIdx = (typeof mealIdx === 'number' && Number.isFinite(mealIdx))
-    ? mealIdx
-    : (typeof item?.mealIdx === 'number' && Number.isFinite(item.mealIdx) ? item.mealIdx : null);
   const iId = ingId || item?.id || item?.foodDefinitionId || null;
   const foodDefId = item?.foodDefinitionId || null;
-  const iName = item?.name || null;
 
   const candidates = [];
-  if (mId && iId) candidates.push(`${mId}_${iId}`);
-  if (mId && foodDefId && foodDefId !== iId) candidates.push(`${mId}_${foodDefId}`);
-  if (mIdx !== null && iId) candidates.push(`${mIdx}_${iId}`);
-  if (mIdx !== null && foodDefId && foodDefId !== iId) candidates.push(`${mIdx}_${foodDefId}`);
-  if (mId && iName) candidates.push(`${mId}_${iName}`);
-  if (mName && iName) candidates.push(`${mName}_${iName}`);
-  if (mIdx !== null && iName) candidates.push(`${mIdx}_${iName}`);
+  if (iId) candidates.push(iId);
+  if (foodDefId && foodDefId !== iId) candidates.push(foodDefId);
 
   for (const key of candidates) {
     if (hasOwn(key)) {
@@ -191,33 +162,25 @@ export function findEatenItemEntry({
 }
 
 /**
- * Authoritative consumed-quantity resolver for a planned/solved meal item instance.
+ * Authoritative consumed-quantity resolver for a planned/solved plan item.
  * Shared by Consolidated Consumption and Intake Snapshot creation.
  *
  * Precedence:
- *  1. Matching entry in eatenItems (canonical eatenQuantity or explicit legacy quantity/number).
+ *  1. Matching entry in eatenItems (canonical { eatenQuantity }).
  *     Invalid matching entries yield 0 (never fall back to planned).
  *  2. Explicit non-negative numeric item.eatenQuantity (0 stays 0).
- *  3. Explicit legacy compatibility: item.eatenQuantity === undefined && item.isCompleted === true
- *     -> item.plannedQuantity ?? item.quantity ?? 0.
- *  4. Otherwise 0.
+ *  3. Otherwise 0.
  *
  * If `claimedKeys` (Set) is passed, any matched eatenItems key is recorded to prevent
  * double-counting during custom-food resolution or unplanned-entry collection.
  */
-export function resolveMealItemConsumedQuantity({
-  meal = null,
-  mealId = null,
-  mealIdx = null,
+export function resolveItemConsumedQuantity({
   item = null,
   ingId = null,
   eatenItems = {},
   claimedKeys = null
 } = {}) {
   const { record, matchedKey } = findEatenItemEntry({
-    meal,
-    mealId,
-    mealIdx,
     item,
     ingId,
     eatenItems
@@ -236,13 +199,6 @@ export function resolveMealItemConsumedQuantity({
     return { eatenQuantity: item.eatenQuantity, source: 'item', matchedKey: null };
   }
 
-  if (item && item.eatenQuantity === undefined && item.isCompleted === true) {
-    const planned = (typeof item.plannedQuantity === 'number' && Number.isFinite(item.plannedQuantity) && item.plannedQuantity >= 0)
-      ? item.plannedQuantity
-      : ((typeof item.quantity === 'number' && Number.isFinite(item.quantity) && item.quantity >= 0) ? item.quantity : 0);
-    return { eatenQuantity: planned, source: 'legacyCompleted', matchedKey: null };
-  }
-
   return { eatenQuantity: 0, source: 'none', matchedKey: null };
 }
 
@@ -251,12 +207,12 @@ export function resolveMealItemConsumedQuantity({
  * Shared by Consolidated Consumption and Intake Snapshot creation.
  *
  * Precedence:
- *  1. Unclaimed matching entry in eatenItems (`${cf.meal || 'custom'}_${foodDefId}` or `_${cf.id}`).
- *     Keys already claimed by a planned meal item are skipped to prevent double-counting.
+ *  1. Unclaimed matching entry in eatenItems (`foodDefId` or `cf.id`).
+ *     Keys already claimed by a planned item are skipped to prevent double-counting.
  *  2. Explicit non-negative numeric cf.amountEaten (0 stays 0).
  *  3. Explicit non-negative numeric cf.eatenQuantity (0 stays 0).
  *  4. Explicit cf.isCompleted === false -> 0.
- *  5. Legacy unnormalized custom food with no consumption fields -> loggedQty.
+ *  5. Otherwise 0.
  */
 export function resolveCustomFoodConsumedQuantity(cf, eatenItems = {}, claimedKeys = null) {
   if (!cf || typeof cf !== 'object') {
@@ -269,9 +225,8 @@ export function resolveCustomFoodConsumedQuantity(cf, eatenItems = {}, claimedKe
     : ((typeof cf.amount === 'number' && Number.isFinite(cf.amount) && cf.amount > 0) ? cf.amount : 1);
 
   if (eatenItems && typeof eatenItems === 'object' && foodDefId) {
-    const mealPrefix = cf.meal || 'custom';
-    const candidates = [`${mealPrefix}_${foodDefId}`];
-    if (cf.id && cf.id !== foodDefId) candidates.push(`${mealPrefix}_${cf.id}`);
+    const candidates = [foodDefId];
+    if (cf.id && cf.id !== foodDefId) candidates.push(cf.id);
 
     for (const key of candidates) {
       if (claimedKeys instanceof Set && claimedKeys.has(key)) continue;
@@ -317,53 +272,23 @@ export function resolveCustomFoodConsumedQuantity(cf, eatenItems = {}, claimedKe
 
   return {
     loggedQty,
-    eatenQuantity: loggedQty,
-    ratio: loggedQty > 0 ? 1 : 0,
-    source: 'legacyDefault',
+    eatenQuantity: 0,
+    ratio: 0,
+    source: 'none',
     matchedKey: null
   };
 }
 
 /**
  * Parses and returns all positive unplanned eatenItems entries that were not
- * already claimed by a planned meal item or custom food.
+ * already claimed by a planned item or custom food.
  */
 export function collectUnplannedEatenEntries({
   eatenItems = {},
   claimedKeys = null,
-  mealResults = [],
-  customFoods = [],
   knownIngredients = []
 } = {}) {
   if (!eatenItems || typeof eatenItems !== 'object') return [];
-
-  const knownMealIds = [];
-  const seenMealIds = new Set();
-  const mealNameById = new Map();
-  if (Array.isArray(mealResults)) {
-    mealResults.forEach(meal => {
-      if (meal?.id && !seenMealIds.has(meal.id)) {
-        seenMealIds.add(meal.id);
-        knownMealIds.push(meal.id);
-        if (meal.name) mealNameById.set(meal.id, meal.name);
-      }
-    });
-  }
-  if (Array.isArray(customFoods)) {
-    customFoods.forEach(cf => {
-      if (cf?.meal && !seenMealIds.has(cf.meal)) {
-        seenMealIds.add(cf.meal);
-        knownMealIds.push(cf.meal);
-      }
-    });
-  }
-  knownMealIds.sort((a, b) => b.length - a.length);
-
-  const knownIngIds = Array.isArray(knownIngredients)
-    ? Array.from(new Set(
-        knownIngredients.flatMap(i => [i?.id, i?.foodDefinitionId, i?.legacyId].filter(v => typeof v === 'string' && v))
-      )).sort((a, b) => b.length - a.length)
-    : [];
 
   const entries = [];
   Object.keys(eatenItems).forEach(key => {
@@ -371,32 +296,13 @@ export function collectUnplannedEatenEntries({
     const parsed = readValidEatenValue(eatenItems[key]);
     if (!parsed || parsed.value <= 0) return;
 
-    let mealId = null;
-    let foodDefId = null;
-    const matchedMealId = knownMealIds.find(id => key.startsWith(`${id}_`));
-    if (matchedMealId) {
-      mealId = matchedMealId;
-      foodDefId = key.slice(matchedMealId.length + 1);
-    } else {
-      const matchedIngId = knownIngIds.find(id => key.endsWith(`_${id}`));
-      if (matchedIngId) {
-        foodDefId = matchedIngId;
-        mealId = key.slice(0, key.length - matchedIngId.length - 1) || null;
-      } else {
-        const parts = key.split('_');
-        mealId = parts.length > 1 ? parts[0] : null;
-        foodDefId = parts.length > 1 ? parts.slice(1).join('_') : key;
-      }
-    }
-
+    const foodDefId = key;
     const known = Array.isArray(knownIngredients)
-      ? knownIngredients.find(i => i.id === foodDefId || i.foodDefinitionId === foodDefId || i.legacyId === foodDefId || i.name === foodDefId) || null
+      ? knownIngredients.find(i => i.id === foodDefId || i.foodDefinitionId === foodDefId || i.name === foodDefId) || null
       : null;
 
     entries.push({
       key,
-      mealId,
-      mealName: (mealId && mealNameById.get(mealId)) || mealId || 'Unplanned',
       foodDefId,
       eatenQuantity: parsed.value,
       source: parsed.source,

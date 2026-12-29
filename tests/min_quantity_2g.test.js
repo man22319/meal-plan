@@ -68,7 +68,6 @@ function makeMicroBaitState({ twoStage = false } = {}) {
   return {
     targets: { calories: 505, protein: 31, carbs: 50.5, fat: 15.2 },
     targetModes: { calories: 'exact', protein: 'exact', carbs: 'exact', fat: 'exact' },
-    meals: [{ id: 'plan', name: 'Plan', pct: 100 }],
     mealConstraints: { minIngredients: 0, maxIngredients: 10 },
     weights: { calories: 5, protein: 5, carbs: 5, fat: 5, macroReconciliation: 0.5, preference: 0 },
     penalties: { simplicity: 0.0005, quantity: 0.00001, boundaryExcess: 0.002 },
@@ -86,21 +85,19 @@ function makeMicroBaitState({ twoStage = false } = {}) {
 function assertAllActiveItemsValid(result, ingredients, label) {
   const check = validateSolutionMinQuantity(result, { ingredients });
   assert.equal(check.ok, true, `${label}: ${check.error}`);
-  for (const meal of result.mealResults) {
-    for (const item of meal.items) {
-      if (!item.isActual && !item.isLocked) {
-        assert.ok(
-          isMeaningfulSolverQuantity(item.quantity, item.unit, item.quantityMode),
-          `${label}: active solver item ${item.id} has invalid quantity ${item.quantity} ${item.unit}`
-        );
-        assert.ok(item.quantity > 0, `${label}: active item ${item.id} must not be 0`);
-      }
+  for (const item of result.items) {
+    if (!item.isActual && !item.isLocked) {
+      assert.ok(
+        isMeaningfulSolverQuantity(item.quantity, item.unit, item.quantityMode),
+        `${label}: active solver item ${item.id} has invalid quantity ${item.quantity} ${item.unit}`
+      );
+      assert.ok(item.quantity > 0, `${label}: active item ${item.id} must not be 0`);
     }
   }
 }
 
 function assertTotalsMatchItems(result, label) {
-  const items = result.mealResults.flatMap(m => m.items);
+  const items = result.items;
   for (const macro of ['calories', 'protein', 'carbs', 'fat']) {
     const sum = items.reduce((s, it) => s + (Number(it[macro]) || 0), 0);
     assert.ok(
@@ -250,7 +247,7 @@ test('solver never emits 1 g micro-quantities in single-stage or two-stage solve
     assert.equal(out.feasible, true, `twoStage=${twoStage} should be feasible`);
     assertAllActiveItemsValid(out.result, st.ingredients, `micro-bait twoStage=${twoStage}`);
     assertTotalsMatchItems(out.result, `micro-bait twoStage=${twoStage}`);
-    const tiny = out.result.mealResults[0].items.find(it => it.id === 'TINY_FIX');
+    const tiny = out.result.items.find(it => it.id === 'TINY_FIX');
     if (tiny) {
       assert.ok(tiny.quantity >= 2 - PRECISION.MIN_QTY_FEASIBILITY_TOL, `TINY_FIX must be >= 2 g, got ${tiny.quantity}`);
     }
@@ -266,7 +263,6 @@ test('complete dec19 meal plan satisfies 2 g hard constraint across single-stage
   const base = {
     targets: { ...dec19.targets },
     targetModes: { calories: 'exact', protein: 'exact', carbs: 'exact', fat: 'exact', fiber: 'min', sodium: 'max', potassium: 'min' },
-    meals: [{ id: 'plan', name: 'All Food', pct: 100 }],
     ingredients: JSON.parse(JSON.stringify(exportData.ingredients)),
     mealConstraints: JSON.parse(JSON.stringify(exportData.mealConstraints)),
     weights: JSON.parse(JSON.stringify(exportData.weights)),
@@ -299,14 +295,14 @@ test('extractResults rejects sub-2 g raw quantities and excludes 0 g with consis
   const st = makeMicroBaitState();
   // 0 g excluded cleanly
   const okZero = extractResults({ feasible: true, result: 0, x_0: 1.0, x_1: 0 }, st);
-  assert.equal(okZero.mealResults[0].items.length, 1);
-  assert.equal(okZero.mealResults[0].items[0].id, 'BASE');
+  assert.equal(okZero.items.length, 1);
+  assert.equal(okZero.items[0].id, 'BASE');
   assertTotalsMatchItems(okZero, 'extractResults zero excluded');
 
   // 2 g, 2.001 g, 5 g accepted cleanly
   for (const validG of [2, 2.001, 5]) {
     const ok = extractResults({ feasible: true, result: 0, x_0: 1.0, x_1: validG / 100 }, st);
-    const tiny = ok.mealResults[0].items.find(it => it.id === 'TINY_FIX');
+    const tiny = ok.items.find(it => it.id === 'TINY_FIX');
     assert.ok(tiny && Math.abs(tiny.quantity - validG) < 1e-9);
     assertTotalsMatchItems(ok, `extractResults ${validG}g`);
   }
@@ -417,13 +413,13 @@ test('partial consumption, eaten locks, and custom foods preserve invariant and 
 
   // Valid 100 g planned item partially eaten (99 g eaten, 1 g remaining) -> plannedQuantity=100 g is valid!
   st.eatenItems = {
-    plan_BASE: { plannedQuantity: 100, eatenQuantity: 99, lockQuantity: 99, isLocked: true, isCompleted: false },
-    plan_TINY_FIX: { plannedQuantity: 100, eatenQuantity: 0, lockQuantity: 0, isLocked: true, isCompleted: false }
+    BASE: { plannedQuantity: 100, eatenQuantity: 99, lockQuantity: 99, isLocked: true, isCompleted: false },
+    TINY_FIX: { plannedQuantity: 100, eatenQuantity: 0, lockQuantity: 0, isLocked: true, isCompleted: false }
   };
   const built = buildDietMilpModel(st);
   const res = extractResults({ feasible: true, result: 0, x_0: 0.99, x_1: 0, z_1: 1 }, built);
-  assert.equal(res.mealResults[0].items.length, 1, 'Corrupted zero lock on TINY_FIX must be excluded');
-  assert.equal(res.mealResults[0].items[0].id, 'BASE');
+  assert.equal(res.items.length, 1, 'Corrupted zero lock on TINY_FIX must be excluded');
+  assert.equal(res.items[0].id, 'BASE');
   assert.equal(res.customFoodTotals.calories, 44);
   assert.equal(res.combinedTotals.calories, res.totals.calories + 44);
   assertAllActiveItemsValid(res, st.ingredients, 'partial consumption + custom food');
@@ -448,7 +444,6 @@ test('Persistence.save, Persistence.load, and UI.renderResults enforce the 2 g i
   const prevError = StateStorage.onSaveError;
   const prevState = {
     targets: state.targets,
-    meals: state.meals,
     ingredients: state.ingredients,
     customFoods: state.customFoods,
     actuals: state.actuals,
@@ -461,7 +456,6 @@ test('Persistence.save, Persistence.load, and UI.renderResults enforce the 2 g i
     global.localStorage = makeMemoryStorage();
     const st = makeMicroBaitState();
     state.targets = st.targets;
-    state.meals = st.meals;
     state.ingredients = st.ingredients;
     state.customFoods = [];
     state.actuals = {};
@@ -478,21 +472,18 @@ test('Persistence.save, Persistence.load, and UI.renderResults enforce the 2 g i
     StateStorage.onSaveError = (err) => { reportedErr = err; };
     state.result = {
       ...validOut.result,
-      mealResults: [{
-        ...validOut.result.mealResults[0],
-        items: [{
-          id: 'TINY_FIX',
-          name: 'Sugar Fat Dust',
-          quantity: 1,
-          displayQuantity: 1,
-          plannedQuantity: 1,
-          unit: 'g',
-          servings: 0.01,
-          servingSize: 100,
-          quantityMode: 'continuous',
-          isActual: false,
-          isLocked: false
-        }]
+      items: [{
+        id: 'TINY_FIX',
+        name: 'Sugar Fat Dust',
+        quantity: 1,
+        displayQuantity: 1,
+        plannedQuantity: 1,
+        unit: 'g',
+        servings: 0.01,
+        servingSize: 100,
+        quantityMode: 'continuous',
+        isActual: false,
+        isLocked: false
       }]
     };
     assert.equal(StateStorage.save(), false, 'Invalid 1 g solution must not persist');
@@ -535,21 +526,18 @@ test('Persistence.save, Persistence.load, and UI.renderResults enforce the 2 g i
     // Persistence.load rejects corrupted 0.5 g stored solution
     global.localStorage.setItem(RESULT_KEY, JSON.stringify({
       ...validOut.result,
-      mealResults: [{
-        ...validOut.result.mealResults[0],
-        items: [{
-          id: 'TINY_FIX',
-          name: 'Sugar Fat Dust',
-          quantity: 0.5,
-          displayQuantity: 0.5,
-          plannedQuantity: 0.5,
-          unit: 'g',
-          servings: 0.005,
-          servingSize: 100,
-          quantityMode: 'continuous',
-          isActual: false,
-          isLocked: false
-        }]
+      items: [{
+        id: 'TINY_FIX',
+        name: 'Sugar Fat Dust',
+        quantity: 0.5,
+        displayQuantity: 0.5,
+        plannedQuantity: 0.5,
+        unit: 'g',
+        servings: 0.005,
+        servingSize: 100,
+        quantityMode: 'continuous',
+        isActual: false,
+        isLocked: false
       }]
     }));
     state.result = validOut.result;
@@ -615,7 +603,6 @@ test('Optimization.solve validates final solution before updating state.result',
   const prevState = {
     targets: state.targets,
     targetModes: state.targetModes,
-    meals: state.meals,
     mealConstraints: state.mealConstraints,
     weights: state.weights,
     ingredients: state.ingredients,
@@ -628,7 +615,6 @@ test('Optimization.solve validates final solution before updating state.result',
     const st = makeMicroBaitState();
     state.targets = st.targets;
     state.targetModes = st.targetModes;
-    state.meals = st.meals;
     state.mealConstraints = st.mealConstraints;
     state.weights = st.weights;
     state.ingredients = st.ingredients;

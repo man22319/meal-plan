@@ -46,12 +46,7 @@ export const TAG_ICON_KEYS = Object.freeze([
   'custom'
 ]);
 
-/** Maps obsolete or renamed tag IDs to their canonical replacements. */
-export const LEGACY_TAG_ID_MAP = Object.freeze({
-  tag_seafood: 'tag_shellfish'
-});
-
-/** Tag names & IDs removed from the dictionary and stripped cleanly on migration. */
+/** Tag names & IDs removed from the dictionary. */
 const REMOVED_TAG_NAMES = new Set(['fermented', 'ready-to-eat']);
 const REMOVED_TAG_IDS = new Set(['tag_fermented', 'tag_ready_to_eat']);
 
@@ -62,11 +57,8 @@ export function isRemovedTag(tag) {
   return REMOVED_TAG_NAMES.has(name) || REMOVED_TAG_IDS.has(id);
 }
 
-export function resolveCanonicalTagId(tagId) {
-  if (typeof tagId !== 'string') return '';
-  const trimmed = tagId.trim();
-  if (!trimmed) return '';
-  return LEGACY_TAG_ID_MAP[trimmed] || trimmed;
+function trimTagId(tagId) {
+  return typeof tagId === 'string' ? tagId.trim() : '';
 }
 
 export const TAG_COLOR_PRESETS = Object.freeze([
@@ -402,17 +394,15 @@ export function generateTagId(existingTags = []) {
 }
 
 /**
- * Validates and normalizes a tag dictionary entry.
- * Automatically migrates legacy `tag_seafood` → `tag_shellfish` and drops removed tags (e.g. Fermented).
+ * Validates and normalizes a tag dictionary entry. Drops removed tags (e.g. Fermented).
  */
 export function normalizeTagEntry(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (isRemovedTag(raw)) return null;
 
-  const rawId = typeof raw.id === 'string' ? raw.id.trim() : '';
-  if (!rawId) return null;
+  const id = trimTagId(raw.id);
+  if (!id) return null;
 
-  const id = resolveCanonicalTagId(rawId);
   const builtIn = BUILT_IN_BY_ID.get(id);
   if (builtIn) {
     return { ...builtIn };
@@ -425,9 +415,7 @@ export function normalizeTagEntry(raw) {
     ? raw.category.trim()
     : 'Custom';
   const rawIcon = typeof raw.icon === 'string' ? raw.icon.trim() : '';
-  const icon = rawIcon === 'seafood'
-    ? 'shellfish'
-    : (TAG_ICON_KEYS.includes(rawIcon) ? rawIcon : 'custom');
+  const icon = TAG_ICON_KEYS.includes(rawIcon) ? rawIcon : 'custom';
   const color = (typeof raw.color === 'string' && HEX_COLOR_RE.test(raw.color.trim()))
     ? raw.color.trim().toLowerCase()
     : '#ececec';
@@ -467,7 +455,6 @@ export function normalizeTagEntry(raw) {
 /**
  * Merges a persisted or imported tag dictionary with the initial seeded tags
  * without ever duplicating built-in or custom entries.
- * Migrates `tag_seafood` → `tag_shellfish` and removes obsolete `Fermented` entries.
  */
 export function mergeTagDictionary(savedTags) {
   const merged = createInitialTagDictionary();
@@ -489,8 +476,8 @@ export function mergeTagDictionary(savedTags) {
 }
 
 /**
- * Deduplicates, migrates legacy IDs (`tag_seafood` → `tag_shellfish`), and normalizes
- * an ingredient's tagIds array. Optionally filters against a known tag dictionary.
+ * Deduplicates and normalizes an ingredient's tagIds array.
+ * Optionally filters against a known tag dictionary.
  */
 export function normalizeTagIds(rawTagIds, dictionary = null) {
   if (!Array.isArray(rawTagIds)) return [];
@@ -500,7 +487,7 @@ export function normalizeTagIds(rawTagIds, dictionary = null) {
   const seen = new Set();
   const result = [];
   for (const rawId of rawTagIds) {
-    const id = resolveCanonicalTagId(rawId);
+    const id = trimTagId(rawId);
     if (!id || seen.has(id)) continue;
     if (validIds && !validIds.has(id)) continue;
     seen.add(id);
@@ -511,7 +498,7 @@ export function normalizeTagIds(rawTagIds, dictionary = null) {
 
 /**
  * Resolves valid tag objects assigned to an ingredient in assignment order.
- * Legacy `tag_seafood` IDs resolve cleanly to `tag_shellfish`; missing/removed IDs are skipped.
+ * Missing/removed IDs are skipped.
  */
 export function resolveIngredientTags(ingredient, dictionary = []) {
   if (!ingredient || !Array.isArray(ingredient.tagIds) || ingredient.tagIds.length === 0) {
@@ -528,7 +515,7 @@ export function resolveIngredientTags(ingredient, dictionary = []) {
   const seen = new Set();
   const resolved = [];
   for (const rawId of ingredient.tagIds) {
-    const id = resolveCanonicalTagId(rawId);
+    const id = trimTagId(rawId);
     if (!id || seen.has(id)) continue;
     const found = byId.get(id);
     if (!found) continue;
@@ -560,7 +547,7 @@ export function assignTagToIngredient(ingredient, tagId, dictionary = []) {
   if (!ingredient || typeof ingredient !== 'object') {
     return { changed: false, error: 'Invalid ingredient.' };
   }
-  const id = resolveCanonicalTagId(tagId);
+  const id = trimTagId(tagId);
   if (!id) {
     return { changed: false, error: 'Invalid tag ID.' };
   }
@@ -585,7 +572,7 @@ export function removeTagFromIngredient(ingredient, tagId) {
   if (!ingredient || typeof ingredient !== 'object') {
     return { changed: false, tagIds: [] };
   }
-  const id = resolveCanonicalTagId(tagId);
+  const id = trimTagId(tagId);
   const current = normalizeTagIds(ingredient.tagIds);
   const next = current.filter(existingId => existingId !== id);
   const changed = next.length !== current.length;
@@ -620,9 +607,7 @@ export function createCustomTag(dictionary, { name = '', category = 'Custom', ic
     ? category.trim().slice(0, 32)
     : 'Custom';
   const rawIcon = typeof icon === 'string' ? icon.trim() : '';
-  const resolvedIcon = rawIcon === 'seafood'
-    ? 'shellfish'
-    : (TAG_ICON_KEYS.includes(rawIcon) ? rawIcon : 'custom');
+  const resolvedIcon = TAG_ICON_KEYS.includes(rawIcon) ? rawIcon : 'custom';
   const resolvedColor = (typeof color === 'string' && HEX_COLOR_RE.test(color.trim()))
     ? color.trim().toLowerCase()
     : '#ececec';
@@ -665,7 +650,7 @@ export function deleteCustomTag(dictionary, ingredients, tagId) {
   if (!Array.isArray(dictionary)) {
     return { deleted: false, error: 'Tag dictionary is invalid.', removedCount: 0 };
   }
-  const id = resolveCanonicalTagId(tagId);
+  const id = trimTagId(tagId);
   const idx = dictionary.findIndex(t => t && t.id === id);
   if (idx === -1) {
     return { deleted: false, error: 'Tag not found.', removedCount: 0 };
@@ -698,10 +683,10 @@ export function deleteCustomTag(dictionary, ingredients, tagId) {
  */
 export function countIngredientsWithTag(ingredients, tagId) {
   if (!Array.isArray(ingredients) || typeof tagId !== 'string' || !tagId.trim()) return 0;
-  const id = resolveCanonicalTagId(tagId);
+  const id = trimTagId(tagId);
   let count = 0;
   for (const ing of ingredients) {
-    if (ing && Array.isArray(ing.tagIds) && ing.tagIds.some(tid => resolveCanonicalTagId(tid) === id)) {
+    if (ing && Array.isArray(ing.tagIds) && ing.tagIds.some(tid => trimTagId(tid) === id)) {
       count++;
     }
   }
@@ -709,7 +694,7 @@ export function countIngredientsWithTag(ingredients, tagId) {
 }
 
 /**
- * Deduplicates, migrates legacy IDs (`tag_seafood` → `tag_shellfish`), and strips
+ * Deduplicates and strips dangling/removed tag IDs across all ingredients against the dictionary.
  * dangling/removed tag IDs across all ingredients against the dictionary.
  * Leaves ingredients whose `tagIds` property was intentionally omitted untouched
  * unless `ensureArray` is true.
@@ -895,7 +880,7 @@ export function filterIngredients(ingredients = [], filters = {}, dictionary = [
  * Toggles a single tag ID in a selectedTagIds array.
  */
 export function toggleFilterTagId(selectedTagIds = [], tagId) {
-  const id = resolveCanonicalTagId(tagId);
+  const id = trimTagId(tagId);
   if (!id) return normalizeTagIds(selectedTagIds);
   const current = normalizeTagIds(selectedTagIds);
   if (current.includes(id)) {
@@ -928,7 +913,7 @@ export function clearFilterFamily(selectedTagIds = [], familyKey, dictionary = [
  * - Distinguishes:
  *   1) omitted `tagIds` on an imported ingredient (preserves existing ingredient's tagIds if matched; otherwise leaves `tagIds` absent!)
  *   2) explicit empty `tagIds: []` (stays explicitly untagged `[]`)
- *   3) explicit populated `tagIds: [...]` (migrates legacy IDs, deduplicates, reports unknown IDs explicitly!)
+ *   3) explicit populated `tagIds: [...]` (deduplicates, reports unknown IDs explicitly!)
  */
 export function mergeImportedTags(existingTags, importedTags) {
   const merged = mergeTagDictionary(existingTags);

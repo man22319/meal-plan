@@ -45,7 +45,7 @@ import {
   distributeConsolidatedEaten
 } from '../src/core/consumption.js';
 import {
-  resolveMealItemConsumedQuantity,
+  resolveItemConsumedQuantity,
   resolveCustomFoodConsumedQuantity
 } from '../src/core/consumptionLock.js';
 import {
@@ -152,14 +152,11 @@ function makeRice() {
   };
 }
 
-function makeItem(mealId, mealName, mealIdx, ing, qty) {
+function makeItem(ing, qty) {
   const s = qty / ing.servingSize;
   return {
     id: ing.id,
     foodDefinitionId: ing.id,
-    mealId,
-    mealName,
-    mealIdx,
     name: ing.name,
     quantity: qty,
     displayQuantity: qty,
@@ -195,10 +192,6 @@ function resetFixture() {
   const oats = makeOats();
   const rice = makeRice();
   state.ingredients = [chk, oats, rice];
-  state.meals = [
-    { id: 'meal_b', name: 'Breakfast', pct: 50 },
-    { id: 'meal_l', name: 'Lunch', pct: 50 }
-  ];
   state.customFoods = [];
   state.eatenItems = {};
   state.actuals = {};
@@ -214,64 +207,50 @@ function resetFixture() {
   };
   state.targetModes = {};
   state.result = {
-    mealResults: [
-      {
-        id: 'meal_b',
-        name: 'Breakfast',
-        items: [makeItem('meal_b', 'Breakfast', 0, oats, 80), makeItem('meal_b', 'Breakfast', 0, chk, 100)]
-      },
-      {
-        id: 'meal_l',
-        name: 'Lunch',
-        items: [makeItem('meal_l', 'Lunch', 1, chk, 200), makeItem('meal_l', 'Lunch', 1, rice, 200)]
-      }
-    ],
+    items: [makeItem(oats, 80), makeItem(chk, 200), makeItem(rice, 200)],
     totals: { calories: 0, protein: 0, carbs: 0, fat: 0 }
   };
   return { chk, oats, rice };
 }
 
-test('1. Fully consumed items across meals: per-instance count and exact 7-nutrient match', () => {
+test('1. Fully consumed plan items: exact count and 7-nutrient match', () => {
   resetFixture();
-  // Mark both Chicken instances (Breakfast 100g + Lunch 200g) and Breakfast Oats (80g) fully eaten
-  distributeConsolidatedEaten('ing_oats', 80, state.result.mealResults, state.eatenItems);
-  distributeConsolidatedEaten('ing_chicken', 300, state.result.mealResults, state.eatenItems);
+  distributeConsolidatedEaten('ing_oats', 80, state.result.items, state.eatenItems);
+  distributeConsolidatedEaten('ing_chicken', 200, state.result.items, state.eatenItems);
 
   const agg = aggregateIngredients(state.result, state.customFoods, state.eatenItems, state.ingredients);
   const cons = calculateConsumption(agg);
   const snap = createIntakeSnapshot(state, '2026-12-27', '2026-12-27T18:00:00Z');
 
-  // Consolidated groups Chicken into 1 row, snapshot preserves 2 separate meal instances + Oats = 3
-  assert.strictEqual(snap.eatenItemCount, 3);
-  assert.strictEqual(snap.items.length, 3);
+  assert.strictEqual(snap.eatenItemCount, 2);
+  assert.strictEqual(snap.items.length, 2);
   assert.ok(snap.items.every(it => it.isCompleted === true));
   assertSnapshotMatchesConsumption(snap, cons);
 });
 
 test('2. Partially consumed item (not re-optimized) scales all 7 nutrients by eatenQuantity, not plannedQuantity', () => {
   resetFixture();
-  // Eat only 80g of 200g Lunch Chicken (Breakfast Chicken 100g untouched -> distribute to Breakfast first: 100g full + 80g partial in Lunch)
-  distributeConsolidatedEaten('ing_chicken', 180, state.result.mealResults, state.eatenItems);
+  distributeConsolidatedEaten('ing_chicken', 80, state.result.items, state.eatenItems);
 
-  const lunchChk = state.result.mealResults[1].items[0];
-  assert.strictEqual(lunchChk.isCompleted, false);
-  assert.strictEqual(lunchChk.eatenQuantity, 80);
-  assert.strictEqual(lunchChk.plannedQuantity, 200);
+  const chkItem = state.result.items.find(i => i.id === 'ing_chicken');
+  assert.strictEqual(chkItem.isCompleted, false);
+  assert.strictEqual(chkItem.eatenQuantity, 80);
+  assert.strictEqual(chkItem.plannedQuantity, 200);
 
   const agg = aggregateIngredients(state.result, state.customFoods, state.eatenItems, state.ingredients);
   const cons = calculateConsumption(agg);
   const snap = createIntakeSnapshot(state, '2026-12-27', '2026-12-27T18:00:00Z');
 
-  assert.strictEqual(snap.eatenItemCount, 2, 'Both full Breakfast Chicken and partial Lunch Chicken must be included');
-  const snapLunchChk = snap.items.find(i => i.mealId === 'meal_l' && i.ingredientId === 'ing_chicken');
-  assert.ok(snapLunchChk, 'Partial Lunch Chicken must appear in snapshot');
-  assert.strictEqual(snapLunchChk.quantity, 80);
-  assert.strictEqual(snapLunchChk.plannedQuantity, 200);
-  assert.strictEqual(snapLunchChk.isCompleted, false);
-  assertApprox(snapLunchChk.nutrients.calories, 0.8 * 165, 0.01, 'partial kcal');
-  assertApprox(snapLunchChk.nutrients.protein, 0.8 * 31, 0.01, 'partial protein');
-  assertApprox(snapLunchChk.nutrients.sodium, 0.8 * 74, 0.01, 'partial sodium');
-  assertApprox(snapLunchChk.nutrients.potassium, 0.8 * 256, 0.01, 'partial potassium');
+  assert.strictEqual(snap.eatenItemCount, 1);
+  const snapChk = snap.items.find(i => i.ingredientId === 'ing_chicken');
+  assert.ok(snapChk, 'Partial Chicken must appear in snapshot');
+  assert.strictEqual(snapChk.quantity, 80);
+  assert.strictEqual(snapChk.plannedQuantity, 200);
+  assert.strictEqual(snapChk.isCompleted, false);
+  assertApprox(snapChk.nutrients.calories, 0.8 * 165, 0.01, 'partial kcal');
+  assertApprox(snapChk.nutrients.protein, 0.8 * 31, 0.01, 'partial protein');
+  assertApprox(snapChk.nutrients.sodium, 0.8 * 74, 0.01, 'partial sodium');
+  assertApprox(snapChk.nutrients.potassium, 0.8 * 256, 0.01, 'partial potassium');
   assertSnapshotMatchesConsumption(snap, cons);
 });
 
@@ -281,7 +260,6 @@ test('3. Partially consumed item followed by re-optimization remains represented
   const oats = makeOats();
   const rice = makeRice();
   state.ingredients = [chk, oats, rice];
-  state.meals = [{ id: 'plan', name: 'Daily Plan', pct: 100 }];
   state.customFoods = [];
   state.eatenItems = {};
   state.actuals = {};
@@ -300,20 +278,20 @@ test('3. Partially consumed item followed by re-optimization remains represented
   const initial = Optimization.solve({ preserveActuals: false });
   assert.ok(initial.result, 'Initial solve must succeed');
 
-  const firstItem = initial.result.mealResults[0].items.find(i => i.quantity > 10);
+  const firstItem = initial.result.items.find(i => i.quantity > 10);
   assert.ok(firstItem, 'Need a planned item > 10g');
   const plannedBefore = firstItem.quantity;
   const partialQty = Math.round((plannedBefore * 0.4) * 100) / 100;
 
   // Record partial consumption on the planned item (leaves isCompleted === false)
-  distributeConsolidatedEaten(firstItem.foodDefinitionId, partialQty, state.result.mealResults, state.eatenItems);
-  assert.strictEqual(state.eatenItems[`plan_${firstItem.id}`].isCompleted, false);
+  distributeConsolidatedEaten(firstItem.foodDefinitionId, partialQty, state.result.items, state.eatenItems);
+  assert.strictEqual(state.eatenItems[firstItem.id].isCompleted, false);
 
   // Re-optimize with partial consumption locked
   const reopt = Optimization.solve({ preserveActuals: false });
   assert.ok(reopt.result, 'Re-optimization must succeed');
 
-  const reoptItem = reopt.result.mealResults[0].items.find(i => i.id === firstItem.id);
+  const reoptItem = reopt.result.items.find(i => i.id === firstItem.id);
   assert.ok(reoptItem, 'Locked partial item must remain in re-optimized result');
   assert.strictEqual(reoptItem.isLocked, true);
   assert.strictEqual(reoptItem.isCompleted, false, 'isCompleted stays false because eaten < original plannedQuantity');
@@ -331,24 +309,24 @@ test('3. Partially consumed item followed by re-optimization remains represented
   assertSnapshotMatchesConsumption(snap, cons);
 });
 
-test('4. Unplanned eaten items: standalone and when same food is planned in another meal', () => {
+test('4. Unplanned eaten items: standalone and alongside planned items', () => {
   const { chk } = resetFixture();
-  // Remove Breakfast Chicken from plan, keep Lunch Chicken planned (200g, eat 60g)
-  state.result.mealResults[0].items = state.result.mealResults[0].items.filter(i => i.id !== 'ing_chicken');
+  // Remove Oats from plan, keep Chicken planned (200g, eat 60g)
+  state.result.items = state.result.items.filter(i => i.id !== 'ing_oats');
   state.eatenItems = {
-    meal_l_ing_chicken: { plannedQuantity: 200, eatenQuantity: 60, lockQuantity: 60, isLocked: true, isCompleted: false },
-    meal_b_ing_chicken: { plannedQuantity: 0, eatenQuantity: 50, lockQuantity: 50, isLocked: true, isCompleted: true },
-    meal_snack_ing_oats: { plannedQuantity: 0, eatenQuantity: 40, lockQuantity: 40, isLocked: true, isCompleted: true }
+    ing_chicken: { plannedQuantity: 200, eatenQuantity: 60, lockQuantity: 60, isLocked: true, isCompleted: false },
+    ing_oats: { plannedQuantity: 0, eatenQuantity: 40, lockQuantity: 40, isLocked: true, isCompleted: true }
   };
 
   const agg = aggregateIngredients(state.result, state.customFoods, state.eatenItems, state.ingredients);
   const cons = calculateConsumption(agg);
   const snap = createIntakeSnapshot(state, '2026-12-27', '2026-12-27T19:00:00Z');
 
-  // Lunch Chicken (60g) + unplanned Breakfast Chicken (50g) + unplanned Oats (40g) = 3 instances
-  assert.strictEqual(snap.eatenItemCount, 3);
+  assert.strictEqual(snap.eatenItemCount, 2);
   const chkGroup = agg.find(g => g.foodDefinitionId === chk.id);
-  assertApprox(chkGroup.consolidatedEaten, 110, 0.01, 'Chicken consolidated eaten includes unplanned Breakfast 50g + Lunch 60g');
+  assertApprox(chkGroup.consolidatedEaten, 60, 0.01);
+  const oatsGroup = agg.find(g => g.foodDefinitionId === 'ing_oats');
+  assertApprox(oatsGroup.consolidatedEaten, 40, 0.01);
   assertSnapshotMatchesConsumption(snap, cons);
 });
 
@@ -420,10 +398,8 @@ test('5. Custom foods: scaled partial consumption, zero-eaten exclusion, and unk
   assert.strictEqual(snap.totals.sodiumUnknown, false);
 });
 
-test('6. Double-counting guards: same-meal custom food & applyConsolidatedToIngredients', () => {
+test('6. Double-counting guards: custom food & applyConsolidatedToIngredients', () => {
   resetFixture();
-  // Remove second Chicken instance to keep math crystal clear: Lunch Chicken = 200g planned
-  state.result.mealResults[0].items = state.result.mealResults[0].items.filter(i => i.id !== 'ing_chicken');
 
   const cfChk = addCustomFood({
     name: 'Chicken Breast',
@@ -438,32 +414,31 @@ test('6. Double-counting guards: same-meal custom food & applyConsolidatedToIngr
     fat: 1.8,
     fiber: 0,
     sodium: 37,
-    potassium: 128,
-    meal: 'meal_l'
+    potassium: 128
   }).entry;
   recordPartialConsumption(cfChk.id, 20, state);
 
-  // Explicit eatenItems record for planned Lunch Chicken (100g)
+  // Explicit eatenItems record for planned Chicken (100g)
   state.eatenItems = {
-    meal_l_ing_chicken: { plannedQuantity: 200, eatenQuantity: 100, lockQuantity: 100, isLocked: true, isCompleted: false }
+    ing_chicken: { plannedQuantity: 200, eatenQuantity: 100, lockQuantity: 100, isLocked: true, isCompleted: false }
   };
 
-  // Must NOT reuse meal_l_ing_chicken (100g) for the custom food -> total = 100 + 20 = 120g (NOT 200g)
+  // Must NOT reuse ing_chicken (100g) for the custom food -> total = 100 + 20 = 120g (NOT 200g)
   const agg = aggregateIngredients(state.result, state.customFoods, state.eatenItems, state.ingredients);
   const cons = calculateConsumption(agg);
   const snap = createIntakeSnapshot(state, '2026-12-27', '2026-12-27T19:00:00Z');
   const chkGroup = agg.find(g => g.foodDefinitionId === 'ing_chicken');
-  assertApprox(chkGroup.consolidatedEaten, 120, 0.01, 'meal 100g + custom 20g = 120g (no double-count)');
+  assertApprox(chkGroup.consolidatedEaten, 120, 0.01, 'plan 100g + custom 20g = 120g (no double-count)');
   assertSnapshotMatchesConsumption(snap, cons);
 
-  // applyConsolidatedToIngredients(80): 80g to meal, 0g to custom food (NOT 80 + 50 = 130g)
+  // applyConsolidatedToIngredients(80): 80g to plan, 0g to custom food (NOT 80 + 50 = 130g)
   applyConsolidatedToIngredients('ing_chicken', 80);
-  assertApprox(state.eatenItems.meal_l_ing_chicken.eatenQuantity, 80, 0.01);
+  assertApprox(state.eatenItems.ing_chicken.eatenQuantity, 80, 0.01);
   assertApprox(cfChk.amountEaten, 0, 0.01);
 
-  // applyConsolidatedToIngredients(220): 200g to meal, 20g to custom food (NOT 200 + 50 = 250g)
+  // applyConsolidatedToIngredients(220): 200g to plan, 20g to custom food (NOT 200 + 50 = 250g)
   applyConsolidatedToIngredients('ing_chicken', 220);
-  assertApprox(state.eatenItems.meal_l_ing_chicken.eatenQuantity, 200, 0.01);
+  assertApprox(state.eatenItems.ing_chicken.eatenQuantity, 200, 0.01);
   assertApprox(cfChk.amountEaten, 20, 0.01);
 
   const agg2 = aggregateIngredients(state.result, state.customFoods, state.eatenItems, state.ingredients);
@@ -473,13 +448,12 @@ test('6. Double-counting guards: same-meal custom food & applyConsolidatedToIngr
   assertSnapshotMatchesConsumption(snap2, cons2);
 });
 
-test('7. Mixed fully consumed, partially consumed, uneaten, custom, and unplanned meal', () => {
+test('7. Mixed fully consumed, partially consumed, uneaten, custom, and unplanned items', () => {
   resetFixture();
-  // Oats: full (80g), Chicken: partial (150g of 300g -> 100g Breakfast full + 50g Lunch partial), Rice: uneaten (0g)
-  distributeConsolidatedEaten('ing_oats', 80, state.result.mealResults, state.eatenItems);
-  distributeConsolidatedEaten('ing_chicken', 150, state.result.mealResults, state.eatenItems);
-  // Unplanned extra oats in lunch
-  state.eatenItems.meal_l_ing_oats = { plannedQuantity: 0, eatenQuantity: 20, lockQuantity: 20, isLocked: true, isCompleted: true };
+  distributeConsolidatedEaten('ing_oats', 80, state.result.items, state.eatenItems);
+  distributeConsolidatedEaten('ing_chicken', 150, state.result.items, state.eatenItems);
+  // Unplanned extra item
+  state.eatenItems.ing_extra = { plannedQuantity: 0, eatenQuantity: 20, lockQuantity: 20, isLocked: true, isCompleted: true };
   // Partial custom food
   const cf = addCustomFood({
     name: 'Yogurt',
@@ -491,8 +465,7 @@ test('7. Mixed fully consumed, partially consumed, uneaten, custom, and unplanne
     fat: 0,
     fiber: 0,
     sodium: 70,
-    potassium: 260,
-    meal: 'meal_b'
+    potassium: 260
   }).entry;
   recordPartialConsumption(cf.id, 100, state);
 
@@ -500,14 +473,14 @@ test('7. Mixed fully consumed, partially consumed, uneaten, custom, and unplanne
   const cons = calculateConsumption(agg);
   const snap = createIntakeSnapshot(state, '2026-12-27', '2026-12-27T19:00:00Z');
 
-  // Oats(full) + Chicken_B(full) + Chicken_L(partial) + Yogurt(partial) + Oats_L(unplanned) = 5
-  assert.strictEqual(snap.eatenItemCount, 5);
+  // Oats(full) + Chicken(partial) + Yogurt(partial) + extra(unplanned) = 4
+  assert.strictEqual(snap.eatenItemCount, 4);
   assertSnapshotMatchesConsumption(snap, cons);
 });
 
 test('8. Nutrient density prefers solved item per-serving values over edited ingredient metadata', () => {
   resetFixture();
-  distributeConsolidatedEaten('ing_oats', 40, state.result.mealResults, state.eatenItems);
+  distributeConsolidatedEaten('ing_oats', 40, state.result.items, state.eatenItems);
   // Edit ingredient definition AFTER solving
   const oatsIng = state.ingredients.find(i => i.id === 'ing_oats');
   oatsIng.calories = 999;
@@ -516,7 +489,7 @@ test('8. Nutrient density prefers solved item per-serving values over edited ing
   oatsIng.potassium = 999;
 
   // Delete fiberPerServing on the solved item to verify per-nutrient fallback
-  delete state.result.mealResults[0].items[0].fiberPerServing;
+  delete state.result.items[0].fiberPerServing;
 
   const snap = createIntakeSnapshot(state, '2026-12-27', '2026-12-27T19:00:00Z');
   const oatsSnap = snap.items[0];
@@ -526,10 +499,10 @@ test('8. Nutrient density prefers solved item per-serving values over edited ing
   assertApprox(oatsSnap.nutrients.fiber, 99, 0.01, 'falls back to ingredient metadata only when item lacks value');
 });
 
-test('9. Legacy compatibility & no silent coercion of invalid/unknown consumption', () => {
+test('9. Canonical consumption contract: no legacy fallback and no silent coercion of invalid/unknown consumption', () => {
   resetFixture();
-  const [oatsItem, chkItem] = state.result.mealResults[0].items;
-  // Legacy completed item with no eatenQuantity or eatenItems record -> planned qty
+  const [oatsItem, chkItem, riceItem] = state.result.items;
+  // No legacy fallback: stale isCompleted: true without eatenQuantity or eatenItems record -> 0
   oatsItem.isCompleted = true;
   delete oatsItem.eatenQuantity;
 
@@ -539,27 +512,25 @@ test('9. Legacy compatibility & no silent coercion of invalid/unknown consumptio
 
   // Invalid eatenItems records -> must resolve to 0 (never planned qty)
   state.eatenItems = {
-    meal_l_ing_chicken: { eatenQuantity: 'invalid', plannedQuantity: 200 },
-    meal_l_ing_rice: { eatenQuantity: -10, plannedQuantity: 200 }
+    ing_chicken: { eatenQuantity: 'invalid', plannedQuantity: 200 },
+    ing_rice: { eatenQuantity: -10, plannedQuantity: 200 }
   };
 
-  assert.strictEqual(resolveMealItemConsumedQuantity({ meal: state.result.mealResults[0], item: oatsItem, eatenItems: state.eatenItems }).eatenQuantity, 80);
-  assert.strictEqual(resolveMealItemConsumedQuantity({ meal: state.result.mealResults[0], item: chkItem, eatenItems: state.eatenItems }).eatenQuantity, 0);
-  assert.strictEqual(resolveMealItemConsumedQuantity({ meal: state.result.mealResults[1], item: state.result.mealResults[1].items[0], eatenItems: state.eatenItems }).eatenQuantity, 0);
-  assert.strictEqual(resolveMealItemConsumedQuantity({ meal: state.result.mealResults[1], item: state.result.mealResults[1].items[1], eatenItems: state.eatenItems }).eatenQuantity, 0);
+  assert.strictEqual(resolveItemConsumedQuantity({ item: oatsItem, eatenItems: state.eatenItems }).eatenQuantity, 0);
+  assert.strictEqual(resolveItemConsumedQuantity({ item: chkItem, eatenItems: state.eatenItems }).eatenQuantity, 0);
+  assert.strictEqual(resolveItemConsumedQuantity({ item: riceItem, eatenItems: state.eatenItems }).eatenQuantity, 0);
 
-  // Explicit custom food isCompleted: false with no numeric eaten fields -> 0
+  // Explicit custom food isCompleted: false or missing numeric eaten fields -> 0
   assert.strictEqual(resolveCustomFoodConsumedQuantity({ id: 'cf_x', amount: 100, isCompleted: false }, {}).eatenQuantity, 0);
+  assert.strictEqual(resolveCustomFoodConsumedQuantity({ id: 'cf_y', amount: 100 }, {}).eatenQuantity, 0);
 
   const snap = createIntakeSnapshot(state, '2026-12-27', '2026-12-27T19:00:00Z');
-  assert.strictEqual(snap.eatenItemCount, 1);
-  assert.strictEqual(snap.items[0].ingredientId, 'ing_oats');
-  assert.strictEqual(snap.items[0].quantity, 80);
+  assert.strictEqual(snap.eatenItemCount, 0);
 });
 
 test('10. Repeated snapshot updates are idempotent and preserve historical immutability', () => {
   resetFixture();
-  distributeConsolidatedEaten('ing_oats', 80, state.result.mealResults, state.eatenItems);
+  distributeConsolidatedEaten('ing_oats', 80, state.result.items, state.eatenItems);
 
   const pastSnap = createIntakeSnapshot(state, '2026-12-26', '2026-12-26T20:00:00Z', { todayDate: '2026-12-27' });
   state.intakeHistory = recordIntakeSnapshot({}, pastSnap).intakeHistory;
@@ -574,7 +545,7 @@ test('10. Repeated snapshot updates are idempotent and preserve historical immut
   assert.strictEqual(Object.keys(state.intakeHistory).length, 2);
 
   // Consume more later in the day & update today's snapshot
-  distributeConsolidatedEaten('ing_chicken', 100, state.result.mealResults, state.eatenItems);
+  distributeConsolidatedEaten('ing_chicken', 100, state.result.items, state.eatenItems);
   const snap3 = createIntakeSnapshot(state, '2026-12-27', '2026-12-27T19:00:00Z');
   state.intakeHistory = recordIntakeSnapshot(state.intakeHistory, snap3).intakeHistory;
   assert.strictEqual(Object.keys(state.intakeHistory).length, 2);
@@ -589,7 +560,7 @@ test('10. Repeated snapshot updates are idempotent and preserve historical immut
 
 test('11. Daily Summary snapshot badge explicitly displays Snapshot status and recording time', () => {
   resetFixture();
-  distributeConsolidatedEaten('ing_oats', 80, state.result.mealResults, state.eatenItems);
+  distributeConsolidatedEaten('ing_oats', 80, state.result.items, state.eatenItems);
   const today = getLocalDateString();
   const recordedAt = '2026-12-27T18:30:00.000Z';
   const snap = createIntakeSnapshot(state, today, recordedAt);
@@ -652,46 +623,36 @@ function assertSnapshotInternalConsistency(snap, label = 'snapshot') {
 
 function setupThreeCustomFoodFixture() {
   resetFixture();
-  state.meals = [{ id: 'plan', name: 'Daily Plan', pct: 100 }];
   state.result = {
-    mealResults: [
+    items: [
       {
-        id: 'plan',
-        name: 'Daily Plan',
-        items: [
-          {
-            id: 'ing_opt',
-            foodDefinitionId: 'ing_opt',
-            mealId: 'plan',
-            mealName: 'Daily Plan',
-            mealIdx: 0,
-            name: 'Optimized Meal Base',
-            quantity: 100,
-            plannedQuantity: 100,
-            actualQuantity: null,
-            isActual: false,
-            isLocked: true,
-            lockQuantity: 100,
-            isCompleted: true,
-            unit: 'g',
-            servings: 1,
-            servingSize: 100,
-            calories: 1212,
-            protein: 144.2,
-            carbs: 109.1,
-            fat: 20.5,
-            fiber: 17.4,
-            sodium: 1697.9,
-            potassium: 2741.8,
-            caloriesPerServing: 1212,
-            proteinPerServing: 144.2,
-            carbsPerServing: 109.1,
-            fatPerServing: 20.5,
-            fiberPerServing: 17.4,
-            sodiumPerServing: 1697.9,
-            potassiumPerServing: 2741.8
-          }
-        ]
+        id: 'ing_opt',
+        foodDefinitionId: 'ing_opt',
+        name: 'Optimized Meal Base',
+        quantity: 100,
+        plannedQuantity: 100,
+        actualQuantity: null,
+        isActual: false,
+        isLocked: true,
+        lockQuantity: 100,
+        isCompleted: true,
+        unit: 'g',
+        servings: 1,
+        servingSize: 100,
+        calories: 1212,
+        protein: 144.2,
+        carbs: 109.1,
+        fat: 20.5,
+        fiber: 17.4,
+        sodium: 1697.9,
+        potassium: 2741.8,
+        caloriesPerServing: 1212,
+        proteinPerServing: 144.2,
+        carbsPerServing: 109.1,
+        fatPerServing: 20.5,
+        fiberPerServing: 17.4,
+        sodiumPerServing: 1697.9,
+        potassiumPerServing: 2741.8
       }
     ],
     totals: {
@@ -705,7 +666,7 @@ function setupThreeCustomFoodFixture() {
     }
   };
   state.eatenItems = {
-    plan_ing_opt: { plannedQuantity: 100, eatenQuantity: 100, lockQuantity: 100, isLocked: true, isCompleted: true }
+    ing_opt: { plannedQuantity: 100, eatenQuantity: 100, lockQuantity: 100, isLocked: true, isCompleted: true }
   };
 
   const caramels = addCustomFood({
@@ -760,7 +721,7 @@ function setupThreeCustomFoodFixture() {
 test('12. Snapshot with three unassigned custom foods (567 kcal) + 1212 kcal optimized totals 1779 kcal', () => {
   setupThreeCustomFoodFixture();
 
-  const cfTotals = summarizeCustomFoodTotals(state.customFoods, { meals: state.meals, eatenItems: state.eatenItems });
+  const cfTotals = summarizeCustomFoodTotals(state.customFoods, { eatenItems: state.eatenItems });
   assertApprox(cfTotals.calories, 567, 0.01, 'live custom food calories');
   assert.strictEqual(countConsumedCustomFoods(state.customFoods, state.eatenItems), 3);
 
@@ -790,8 +751,8 @@ test('13. Canonical semantics: zero-consumption and partial custom foods match a
 
   // Set Butter Toffee (137 kcal) to 0 eaten -> excluded from ALL actual-consumption totals
   recordPartialConsumption(toffee.id, 0, state);
-  const cfTotalsZero = summarizeCustomFoodTotals(state.customFoods, { meals: state.meals, eatenItems: state.eatenItems });
-  const cfAggZero = aggregateCustomFoods(null, state.customFoods, { eatenItems: state.eatenItems });
+  const cfTotalsZero = summarizeCustomFoodTotals(state.customFoods, { eatenItems: state.eatenItems });
+  const cfAggZero = aggregateCustomFoods(state.customFoods, { eatenItems: state.eatenItems });
   assertApprox(cfTotalsZero.calories, 430, 0.01, 'Daily Summary custom calories exclude 0-eaten food');
   assertApprox(cfAggZero.calories.known, 430, 0.01, 'aggregateCustomFoods excludes 0-eaten food');
   assertApprox(cfTotalsZero.sodium, 540, 0.01, 'sodium excludes 0-eaten food');
@@ -806,7 +767,7 @@ test('13. Canonical semantics: zero-consumption and partial custom foods match a
   // Set Butter Toffee to partial (1 / 2 servings = 50% = 68.5 kcal) and Pretzels to 0.5 / 1 (65 kcal)
   recordPartialConsumption(toffee.id, 1, state);
   recordPartialConsumption(pretzels.id, 0.5, state);
-  const cfTotalsPartial = summarizeCustomFoodTotals(state.customFoods, { meals: state.meals, eatenItems: state.eatenItems });
+  const cfTotalsPartial = summarizeCustomFoodTotals(state.customFoods, { eatenItems: state.eatenItems });
   assertApprox(cfTotalsPartial.calories, 300 + 65 + 68.5, 0.01, 'partial custom calories');
   assertApprox(cfTotalsPartial.protein, 2 + 1 + 0.9, 0.01, 'partial custom protein');
   assertApprox(cfTotalsPartial.carbs, 30 + 10 + 10.15, 0.01, 'partial custom carbs');
@@ -825,7 +786,7 @@ test('13. Canonical semantics: zero-consumption and partial custom foods match a
   recordPartialConsumption(pretzels.id, 0, state);
   const caramels = state.customFoods[0];
   recordPartialConsumption(caramels.id, 0, state);
-  const allZero = summarizeCustomFoodTotals(state.customFoods, { meals: state.meals, eatenItems: state.eatenItems });
+  const allZero = summarizeCustomFoodTotals(state.customFoods, { eatenItems: state.eatenItems });
   assert.strictEqual(allZero.calories, 0);
   assert.strictEqual(allZero.fiber, 0);
   assert.strictEqual(allZero.sodium, 0);

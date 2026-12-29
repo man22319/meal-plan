@@ -81,10 +81,6 @@ export const PRECISION = Object.freeze({
   F1_SOLVER_TIMEOUT_MS: 3000,
 
   /**
-   * Validation tolerance for meal percentage sum (e.g. 33.33 + 33.33 + 33.34 = 100).
-   */
-  MEAL_PCT_SUM_TOLERANCE: 1e-2, // 0.01%
-  /**
    * Hard minimum ingredient quantity for included solver-generated ingredients (2 g or 2 mL).
    * Enforced as a strict MILP semi-continuous constraint: x_i = 0 OR x_i >= 2.
    * No positive quantity below 2 g (e.g., 0.001 g, 0.5 g, 1 g, 1.5 g, 1.999 g) is valid.

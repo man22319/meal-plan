@@ -521,7 +521,6 @@ export function buildCustomFoodPayloadFromForm({
   unit = '',
   quantityMode = null,
   servingSize = null,
-  meal = null,
   nutrients = {}
 } = {}) {
   const errors = [];
@@ -551,8 +550,7 @@ export function buildCustomFoodPayloadFromForm({
     unit: trimmedUnit,
     quantityMode: resolvedMode,
     confidence: {},
-    ranges: {},
-    meal: meal || null
+    ranges: {}
   };
   if (typeof servingSize === 'number' && Number.isFinite(servingSize) && servingSize > 0) {
     payload.servingSize = servingSize;
@@ -614,7 +612,6 @@ export function addCustomFood(food) {
     potassium: norm.potassium ?? null,
     confidence: norm.confidence,
     ranges: norm.ranges,
-    meal: norm.meal || null,
     foodDefId: norm.foodDefId || norm.foodDefinitionId || null,
     foodDefinitionId: norm.foodDefinitionId || norm.foodDefId || null,
     servings: typeof norm.servings === 'number' ? norm.servings : null,
@@ -710,7 +707,6 @@ export function updateCustomFood(id, patch) {
   existing.potassium = norm.potassium ?? null;
   existing.confidence = norm.confidence;
   existing.ranges = norm.ranges;
-  existing.meal = norm.meal || null;
   if (norm.foodDefId !== undefined) existing.foodDefId = norm.foodDefId;
   if (norm.foodDefinitionId !== undefined) existing.foodDefinitionId = norm.foodDefinitionId;
   if (norm.servings !== undefined) existing.servings = norm.servings;
@@ -1198,7 +1194,6 @@ export function createCustomFoodFromIngredient(foodDefId, actualQuantity, unit, 
       potassium: potassium !== null ? 'known' : 'unknown'
     },
     ranges: scaledRanges,
-    meal: null,
     lockQuantity: physicalAmount > 0 ? physicalAmount : null,
     isLocked: physicalAmount > 0,
     isCompleted: true,
@@ -1217,49 +1212,6 @@ export function createCustomFoodFromIngredient(foodDefId, actualQuantity, unit, 
 // ── Aggregation ─────────────────────────────
 
 /**
- * Returns true if a custom food entry is assigned to the given meal reference.
- */
-export function isCustomFoodInMeal(cf, mealRef, meals = state.meals) {
-  if (!cf || typeof cf !== 'object' || !mealRef) return false;
-  // Single plan: every custom food belongs to it, whatever older data recorded.
-  if (Array.isArray(meals) && meals.length === 1) return true;
-  if (!cf.meal) return false;
-  if (typeof cf.meal === 'string' && cf.meal.trim().toLowerCase() === 'unassigned') return false;
-
-  const mealsList = Array.isArray(meals) ? meals : [];
-  const targetId = typeof mealRef === 'object' ? mealRef.id : mealRef;
-  const targetName = typeof mealRef === 'object' ? mealRef.name : null;
-
-  if ((targetId && cf.meal === targetId) || (targetName && cf.meal === targetName)) {
-    return true;
-  }
-
-  const cfResolved = resolveMeal(cf.meal, mealsList);
-  if (!cfResolved) return false;
-
-  if (targetId && (cfResolved.id === targetId || cfResolved.name === targetId)) return true;
-  if (targetName && (cfResolved.id === targetName || cfResolved.name === targetName)) return true;
-
-  if (typeof mealRef === 'string') {
-    const targetResolved = resolveMeal(mealRef, mealsList);
-    if (targetResolved && (cfResolved.id === targetResolved.id || cfResolved.name === targetResolved.name)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Returns custom food entries assigned to the specified meal.
- */
-export function getCustomFoodsForMeal(mealRef, customFoods = null, meals = null) {
-  const foods = Array.isArray(customFoods) ? customFoods : (state.customFoods || []);
-  if (!mealRef) return [];
-  const mealsList = Array.isArray(meals) ? meals : state.meals;
-  return foods.filter(cf => isCustomFoodInMeal(cf, mealRef, mealsList));
-}
-
-/**
  * Aggregates custom food nutrition.
  *
  * Canonical modes:
@@ -1268,23 +1220,20 @@ export function getCustomFoodsForMeal(mealRef, customFoods = null, meals = null)
  *   excludes zero-consumption entries (`eatenQuantity <= 0`) and scales all 7
  *   nutrients by `eatenQuantity / amountLogged`. Matches snapshots exactly.
  * - `usePlanning: true`: Planning values (unscaled, includes all entries) for
- *   solver target budgeting (`getRemainingTargets`, `getRemainingMealTarget`, etc.).
+ *   solver target budgeting (`getRemainingTargets`).
  * - `useLogged: true`: Full logged/recorded values (unscaled, includes all entries)
  *   solely for preserving existing solver `total_error` constraint semantics.
  *
- * Per-macro returns: { total: number, known: number, hasUnknown: boolean, hasKnown: boolean }
- * (`known` is an alias to `total` for backward compatibility).
+ * Per-macro returns: { total: number, known: number, hasUnknown: boolean, hasKnown: boolean }.
  *
- * @param {string|object|null} mealFilter - if provided, only include custom foods assigned to this meal
  * @param {Array} customFoods - optional custom foods array (defaults to state.customFoods)
- * @param {object} options - { usePlanning?: boolean, useLogged?: boolean, meals?: Array, eatenItems?: Object, claimedKeys?: Set }
+ * @param {object} options - { usePlanning?: boolean, useLogged?: boolean, eatenItems?: Object, claimedKeys?: Set }
  */
-export function aggregateCustomFoods(mealFilter = null, customFoods = null, options = {}) {
+export function aggregateCustomFoods(customFoods = null, options = {}) {
   const usePlanning = Boolean(options && options.usePlanning);
   const useLogged = Boolean(options && options.useLogged);
   const useActualConsumption = !usePlanning && !useLogged;
-  const foods = customFoods || state.customFoods;
-  const mealsList = options?.meals || state.meals;
+  const foods = Array.isArray(customFoods) ? customFoods : (state.customFoods || []);
   const eatenItems = options?.eatenItems !== undefined ? options.eatenItems : (state.eatenItems || {});
   const claimedKeys = options?.claimedKeys ?? null;
   const result = {};
@@ -1292,11 +1241,7 @@ export function aggregateCustomFoods(mealFilter = null, customFoods = null, opti
     result[m] = { total: 0, known: 0, hasUnknown: false, hasKnown: false };
   });
 
-  const filtered = mealFilter
-    ? getCustomFoodsForMeal(mealFilter, foods, mealsList)
-    : foods;
-
-  filtered.forEach(cf => {
+  foods.forEach(cf => {
     let ratio = 1;
     if (useActualConsumption) {
       const resolved = resolveCustomFoodConsumedQuantity(cf, eatenItems, claimedKeys);
@@ -1360,17 +1305,12 @@ export function countConsumedCustomFoods(customFoods = null, eatenItems = null) 
  */
 export function summarizeCustomFoodTotals(customFoods = null, options = {}) {
   const foods = Array.isArray(customFoods) ? customFoods : (state.customFoods || []);
-  const mealFilter = options?.mealFilter ?? null;
-  const mealsList = options?.meals || state.meals;
   const eatenItems = options?.eatenItems !== undefined ? options.eatenItems : (state.eatenItems || {});
-  const filtered = mealFilter
-    ? getCustomFoodsForMeal(mealFilter, foods, mealsList)
-    : foods;
-  const agg = aggregateCustomFoods(null, filtered, options);
+  const agg = aggregateCustomFoods(foods, options);
   const useFullCount = Boolean(options?.usePlanning || options?.useLogged);
   const activeCount = useFullCount
-    ? filtered.length
-    : countConsumedCustomFoods(filtered, eatenItems);
+    ? foods.length
+    : countConsumedCustomFoods(foods, eatenItems);
   const totals = {};
 
   NUTRIENTS.forEach(k => {
@@ -1424,43 +1364,44 @@ export function combineNutrientTotals(optimizedTotals, customFoodTotals, optCoun
 }
 
 /**
- * Canonical meal-level nutrient aggregator for solver results, UI, and formatters.
+ * Canonical plan-level nutrient aggregator for solver results, UI, and formatters.
  * Resolves optimized-only totals, custom-food totals, combined totals, and aligned targets.
  */
-export function resolveMealTotals(meal, customFoods = null, meals = null, options = {}) {
-  const mealsList = Array.isArray(meals) ? meals : state.meals;
+export function resolvePlanTotals(planResult, customFoods = null, options = {}) {
   const foods = Array.isArray(customFoods) ? customFoods : (state.customFoods || []);
   const eatenItems = options?.eatenItems !== undefined ? options.eatenItems : (state.eatenItems || {});
-  const assignedCustom = meal ? getCustomFoodsForMeal(meal, foods, mealsList) : [];
-  const customFoodTotals = summarizeCustomFoodTotals(assignedCustom, { meals: mealsList, eatenItems });
-  const activeCfCount = countConsumedCustomFoods(assignedCustom, eatenItems);
+  const customFoodTotals = summarizeCustomFoodTotals(foods, { eatenItems });
+  const activeCfCount = countConsumedCustomFoods(foods, eatenItems);
 
-  const items = Array.isArray(meal?.items) ? meal.items : [];
+  const items = Array.isArray(planResult?.items) ? planResult.items : [];
   let optimizedTotals;
   let optCount;
 
-  if (meal?.optimizedTotals && typeof meal.optimizedTotals === 'object') {
-    optimizedTotals = meal.optimizedTotals;
+  const targetCalories = typeof planResult?.targetCalories === 'number' && Number.isFinite(planResult.targetCalories)
+    ? planResult.targetCalories
+    : null;
+  const computeRemainingCal = () => {
+    if (targetCalories === null) return null;
+    if (!(targetCalories > 0)) return 0;
+    const calAgg = aggregateCustomFoods(foods, { usePlanning: true }).calories;
+    return calAgg.hasUnknown ? targetCalories : targetCalories - calAgg.total;
+  };
+
+  if (planResult?.optimizedTotals && typeof planResult.optimizedTotals === 'object') {
+    optimizedTotals = planResult.optimizedTotals;
     optCount = items.length;
-  } else if (meal?.combinedTotals && typeof meal.combinedTotals === 'object') {
-    const targetCalories = typeof meal?.targetCalories === 'number' && Number.isFinite(meal.targetCalories)
-      ? meal.targetCalories
-      : null;
-    const remainingTargetCalories = typeof meal?.remainingTargetCalories === 'number' && Number.isFinite(meal.remainingTargetCalories)
-      ? meal.remainingTargetCalories
-      : (targetCalories !== null
-        ? (targetCalories > 0
-          ? getRemainingMealTarget(meal, targetCalories, assignedCustom, { meals: mealsList }).value
-          : 0)
-        : null);
-    const calDeviation = (targetCalories !== null && typeof meal.combinedTotals.calories === 'number')
-      ? meal.combinedTotals.calories - targetCalories
+  } else if (planResult?.combinedTotals && typeof planResult.combinedTotals === 'object') {
+    const remainingTargetCalories = typeof planResult?.remainingTargetCalories === 'number' && Number.isFinite(planResult.remainingTargetCalories)
+      ? planResult.remainingTargetCalories
+      : computeRemainingCal();
+    const calDeviation = (targetCalories !== null && typeof planResult.combinedTotals.calories === 'number')
+      ? planResult.combinedTotals.calories - targetCalories
       : null;
     return {
-      assignedCustom,
+      assignedCustom: foods,
       optimizedTotals: aggregateNutrientFields([], NUTRIENTS),
-      customFoodTotals: meal.customFoodTotals || customFoodTotals,
-      combinedTotals: meal.combinedTotals,
+      customFoodTotals: planResult.customFoodTotals || customFoodTotals,
+      combinedTotals: planResult.combinedTotals,
       targetCalories,
       remainingTargetCalories,
       calDeviation,
@@ -1469,12 +1410,12 @@ export function resolveMealTotals(meal, customFoods = null, meals = null, option
   } else if (items.length > 0 && items.some(it => typeof it?.calories === 'number')) {
     optimizedTotals = aggregateNutrientFields(items, NUTRIENTS);
     optCount = items.length;
-  } else if (meal && (typeof meal.calories === 'number' || typeof meal.protein === 'number' || typeof meal.carbs === 'number' || typeof meal.fat === 'number')) {
+  } else if (planResult && (typeof planResult.calories === 'number' || typeof planResult.protein === 'number' || typeof planResult.carbs === 'number' || typeof planResult.fat === 'number')) {
     optimizedTotals = {};
     NUTRIENTS.forEach(k => {
-      const val = meal[k];
+      const val = planResult[k];
       optimizedTotals[k] = typeof val === 'number' && Number.isFinite(val) ? val : null;
-      optimizedTotals[`${k}Unknown`] = Boolean(meal[`${k}Unknown`]);
+      optimizedTotals[`${k}Unknown`] = Boolean(planResult[`${k}Unknown`]);
     });
     optCount = (items.length > 0 || NUTRIENTS.some(k => typeof optimizedTotals[k] === 'number')) ? 1 : 0;
   } else {
@@ -1489,14 +1430,7 @@ export function resolveMealTotals(meal, customFoods = null, meals = null, option
     activeCfCount
   );
 
-  const targetCalories = typeof meal?.targetCalories === 'number' && Number.isFinite(meal.targetCalories)
-    ? meal.targetCalories
-    : null;
-  const remainingTargetCalories = targetCalories !== null
-    ? (targetCalories > 0
-      ? getRemainingMealTarget(meal, targetCalories, assignedCustom, { meals: mealsList }).value
-      : 0)
-    : null;
+  const remainingTargetCalories = computeRemainingCal();
 
   const calDeviation = (targetCalories !== null && typeof combinedTotals.calories === 'number')
     ? combinedTotals.calories - targetCalories
@@ -1506,7 +1440,7 @@ export function resolveMealTotals(meal, customFoods = null, meals = null, option
     : null;
 
   return {
-    assignedCustom,
+    assignedCustom: foods,
     optimizedTotals,
     customFoodTotals,
     combinedTotals,
@@ -1528,7 +1462,7 @@ export function resolveMealTotals(meal, customFoods = null, meals = null, option
  * @returns {{ [macro]: { value: number, known: boolean, consumed: number } }}
  */
 export function getRemainingTargets(targets, customFoods = null) {
-  const agg = aggregateCustomFoods(null, customFoods, { usePlanning: true });
+  const agg = aggregateCustomFoods(customFoods, { usePlanning: true });
   const result = {};
 
   MACROS.forEach(m => {
@@ -1553,28 +1487,12 @@ export function getRemainingTargets(targets, customFoods = null) {
 }
 
 /**
- * Computes remaining meal-level calorie allocation after subtracting
- * planning custom foods assigned to that meal.
- *
- * @returns {{ value: number, consumed: number, known: boolean }}
- */
-export function getRemainingMealTarget(mealId, mealCalTarget, customFoods = null, options = {}) {
-  const agg = aggregateCustomFoods(mealId, customFoods, { ...options, usePlanning: true });
-  const calAgg = agg.calories;
-
-  if (calAgg.hasUnknown) {
-    return { value: mealCalTarget, consumed: calAgg.total, known: false };
-  }
-  return { value: mealCalTarget - calAgg.total, consumed: calAgg.total, known: true };
-}
-
-/**
  * Detects macro dimensions where planning custom food totals exceed daily targets.
  *
  * @returns {Array<{ macro: string, target: number, consumed: number, deficit: number }>}
  */
 export function detectInfeasibleDimensions(targets, customFoods = null) {
-  const agg = aggregateCustomFoods(null, customFoods, { usePlanning: true });
+  const agg = aggregateCustomFoods(customFoods, { usePlanning: true });
   const issues = [];
 
   MACROS.forEach(m => {
@@ -1621,28 +1539,4 @@ export function isValidCustomFoodEntry(cf) {
   }
 
   return true;
-}
-
-/**
- * Canonical meal resolver for custom foods.
- * Resolves a meal reference string (id or name) against the meals list.
- * Returns { id: string, name: string } if resolved, or null if unassigned.
- */
-export function resolveMeal(mealRef, meals = state.meals) {
-  if (!mealRef || typeof mealRef !== 'string') return null;
-  const trimmed = mealRef.trim();
-  if (trimmed === '' || trimmed.toLowerCase() === 'unassigned') return null;
-
-  const mealList = Array.isArray(meals) ? meals : [];
-  const found = mealList.find(m =>
-    m.id === trimmed ||
-    m.name === trimmed ||
-    (typeof m.name === 'string' && m.name.toLowerCase() === trimmed.toLowerCase())
-  );
-
-  if (found) {
-    return { id: found.id, name: found.name };
-  }
-
-  return { id: trimmed, name: trimmed };
 }

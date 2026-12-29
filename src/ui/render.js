@@ -22,7 +22,7 @@ import {
   updateMeasuredFoodPreview,
   renderMeasuredFoodSection
 } from './customFoodsSection.js';
-import { resolveMealTotals } from '../core/customFoods.js';
+import { resolvePlanTotals } from '../core/customFoods.js';
 import {
   QUANTITY_MODES,
   resolveFoodQuantityMode,
@@ -636,7 +636,7 @@ export const UI = {
         const removed = state.ingredients.splice(delIdx, 1)[0];
         if (removed) {
           clearIngredientAppraisalState(removed.id);
-          const matchKey = (key) => Boolean(removed.id && key.endsWith(`_${removed.id}`));
+          const matchKey = (key) => Boolean(removed.id && key === removed.id);
 
           if (state.eatenItems) {
             Object.keys(state.eatenItems).forEach(key => {
@@ -849,11 +849,11 @@ export const UI = {
         return;
       }
 
-      const { mealId, ingId, plannedQuantity, quantityMode, servingSize } = UI.currentModalContext;
+      const { ingId, plannedQuantity, quantityMode, servingSize } = UI.currentModalContext;
       const submitPhysical = (quantityMode === QUANTITY_MODES.DISCRETE && servingSize > 0)
         ? val * servingSize
         : val;
-      const outcome = Optimization.recordActual(mealId, ingId, submitPhysical, plannedQuantity);
+      const outcome = Optimization.recordActual(ingId, submitPhysical, plannedQuantity);
       if (outcome.errors && outcome.errors.length > 0) {
         UI.showErrors(outcome.errors);
       } else {
@@ -876,8 +876,8 @@ export const UI = {
 
     clearBtn?.addEventListener('click', () => {
       if (!UI.currentModalContext) return;
-      const { mealId, ingId } = UI.currentModalContext;
-      const outcome = Optimization.clearActual(mealId, ingId);
+      const { ingId } = UI.currentModalContext;
+      const outcome = Optimization.clearActual(ingId);
       if (outcome.errors && outcome.errors.length > 0) {
         UI.showErrors(outcome.errors);
       } else {
@@ -895,9 +895,6 @@ export const UI = {
     UI.currentModalContext = context;
     const backdrop = document.getElementById('actual-modal-backdrop');
     if (!backdrop) return;
-
-    const mealTag = document.getElementById('modal-meal-name');
-    if (mealTag) mealTag.textContent = context.mealName || 'MEAL';
 
     const ingTitle = document.getElementById('modal-ingredient-title');
     if (ingTitle) ingTitle.textContent = context.ingName || 'INGREDIENT';
@@ -973,9 +970,9 @@ export const UI = {
     const activeIngs = (state.ingredients || []).filter(i => resolveAvailability(i.availability) !== 'out');
     const lockedCount = Object.keys(state.actuals || {}).length;
     const eatenCount = Object.keys(state.eatenItems || {}).length;
-    lines.push(`Model Dimensions: ${state.meals?.length || 0} meals, ${activeIngs.length} active ingredients (${(state.ingredients || []).length} total)`);
+    lines.push(`Model Dimensions: ${activeIngs.length} active ingredients (${(state.ingredients || []).length} total)`);
     lines.push(`Active Locks: ${lockedCount} actual portions locked, ${eatenCount} items marked eaten`);
-    lines.push(`Meal Constraints: [${state.mealConstraints?.minIngredients ?? 1}, ${state.mealConstraints?.maxIngredients ?? 4}] ingredients per meal`);
+    lines.push(`Plan Constraints: [${state.mealConstraints?.minIngredients ?? 1}, ${state.mealConstraints?.maxIngredients ?? 4}] ingredients`);
 
     // Target Deviations (all 7 nutrients)
     const dispTotals = r.combinedTotals || r.totals;
@@ -998,27 +995,25 @@ export const UI = {
       });
     }
 
-    // Meal Allocation Breakdown
-    if (r.mealResults && r.mealResults.length > 0) {
+    // Plan Allocation Breakdown
+    if (Array.isArray(r.items) && r.items.length > 0) {
       lines.push(`---`);
-      lines.push(`Meal Allocations:`);
-      r.mealResults.forEach((m, idx) => {
-        const resolved = resolveMealTotals(m, state.customFoods, state.meals);
-        const optNames = (m.items || []).map(it => {
-          const desc = describeFoodQuantity(it, { knownIngredients: state.ingredients });
-          return `${it.name} (${desc.text})`;
-        });
-        const cfNames = resolved.assignedCustom.map(cf => {
-          const desc = describeFoodQuantity(cf, { knownIngredients: state.ingredients, physicalFormatter: formatQuantity });
-          return `Custom: ${cf.name} (${desc.text})`;
-        });
-        const allNames = [...optNames, ...cfNames].join(', ');
-        const mealCal = typeof resolved.combinedTotals.calories === 'number'
-          ? `${resolved.combinedTotals.caloriesUnknown ? '≥' : ''}${Math.round(resolved.combinedTotals.calories)}`
-          : '—';
-        const mealTgt = Math.round(resolved.targetCalories ?? m.targetCalories ?? 0);
-        lines.push(`  #${idx + 1} ${m.name} (${m.pct}%): ${mealCal}/${mealTgt} kcal [${allNames || 'None'}]`);
+      lines.push(`Plan Allocations:`);
+      const resolved = resolvePlanTotals(r, state.customFoods);
+      const optNames = r.items.map(it => {
+        const desc = describeFoodQuantity(it, { knownIngredients: state.ingredients });
+        return `${it.name} (${desc.text})`;
       });
+      const cfNames = resolved.assignedCustom.map(cf => {
+        const desc = describeFoodQuantity(cf, { knownIngredients: state.ingredients, physicalFormatter: formatQuantity });
+        return `Custom: ${cf.name} (${desc.text})`;
+      });
+      const allNames = [...optNames, ...cfNames].join(', ');
+      const planCal = typeof resolved.combinedTotals.calories === 'number'
+        ? `${resolved.combinedTotals.caloriesUnknown ? '≥' : ''}${Math.round(resolved.combinedTotals.calories)}`
+        : '—';
+      const planTgt = Math.round(resolved.targetCalories ?? r.targetCalories ?? 0);
+      lines.push(`  Plan: ${planCal}/${planTgt} kcal [${allNames || 'None'}]`);
     }
 
     // Weights & Penalties

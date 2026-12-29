@@ -12,7 +12,6 @@ import {
   calculateMovingAverage,
   calculateWeightChange,
   calculateWeightTrend,
-  calculateAverageIntake,
   calculateIntakeStats,
   getCombinedHistoryRows,
   getAlignedComparisonWindows,
@@ -127,10 +126,10 @@ console.log('══════════════════════�
     }
   };
 
-  const avgIntake = calculateAverageIntake(intakeHistory, 7, '2026-08-25');
-  assert('Intake averages count matches', avgIntake.count === 2);
-  assert('Average calories correct', avgIntake.calories === 2350);
-  assert('Average protein correct', avgIntake.protein === 155);
+  const intakeStats = calculateIntakeStats(intakeHistory, 7, '2026-08-25');
+  assert('Intake averages count matches', intakeStats.calories.n === 2);
+  assert('Average calories correct', intakeStats.calories.mean === 2350);
+  assert('Average protein correct', intakeStats.protein.mean === 155);
 }
 
 // ── TEST 6: Combined Outer Join Rows (Weight ∪ Intake) ──

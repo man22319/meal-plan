@@ -56,21 +56,21 @@ console.log('══════════════════════�
   const solveOutcome = Optimization.solve({ preserveActuals: false });
   assert('Step 1: Initial solve successful', Boolean(solveOutcome.result));
 
-  // 2. Adjust portion: Chicken in Breakfast to 130g and mark eaten
-  Optimization.recordActual('meal_breakfast', 'ing_chicken', 130, 100);
-  markIngredientEaten('meal_breakfast', 'ing_chicken');
+  // 2. Adjust portion: Chicken to 130g and mark eaten
+  Optimization.recordActual('ing_chicken', 130, 100);
+  markIngredientEaten('ing_chicken');
 
   // Verify state before snapshot
-  const initialBreakfastChicken = state.result.mealResults[0].items.find(i => i.name === 'Chicken');
-  assert('Step 2: Chicken actual portion recorded as 130g', initialBreakfastChicken?.quantity === 130);
+  const initialChicken = state.result.items.find(i => i.name === 'Chicken');
+  assert('Step 2: Chicken actual portion recorded as 130g', initialChicken?.quantity === 130);
 
   // 3. Create intake snapshot for 2026-08-25
   const snapshotDate = '2026-08-25';
   const snapshot1 = createIntakeSnapshot(state, snapshotDate, '2026-08-25T12:00:00Z');
   assert('Step 3: Snapshot created with items', snapshot1 && snapshot1.items.length > 0);
 
-  const snapChicken = snapshot1.items.find(i => i.mealName === 'Breakfast' && i.ingredientName === 'Chicken');
-  assert('Step 3: Snapshot contains Breakfast Chicken at 130g', snapChicken?.quantity === 130);
+  const snapChicken = snapshot1.items.find(i => i.ingredientName === 'Chicken');
+  assert('Step 3: Snapshot contains Chicken at 130g', snapChicken?.quantity === 130);
 
   const originalCalories = snapChicken.nutrients.calories;
   const originalProtein = snapChicken.nutrients.protein;
@@ -86,7 +86,7 @@ console.log('══════════════════════�
   chickenIng.calories = 300; // was 165
   chickenIng.protein = 50;   // was 31
 
-  // 5. Change solver target and re-solve with different meal splits
+  // 5. Change solver target and re-solve
   state.targets.calories = 3000;
   state.targets.protein = 200;
   Optimization.clearAllActuals();
@@ -100,7 +100,7 @@ console.log('══════════════════════�
   const historicalRecord = state.intakeHistory[snapshotDate];
   assert('Step 7: Historical record exists for 2026-08-25', Boolean(historicalRecord));
 
-  const histChicken = historicalRecord.items.find(i => i.mealName === 'Breakfast' && i.ingredientName === 'Chicken');
+  const histChicken = historicalRecord.items.find(i => i.ingredientName === 'Chicken');
   assert('Step 7: Historical Chicken portion remains strictly 130g', histChicken?.quantity === 130);
   assert('Step 7: Historical Chicken calories unaffected by later ingredient edits', histChicken?.nutrients.calories === originalCalories, `Expected ${originalCalories}, got ${histChicken?.nutrients.calories}`);
   assert('Step 7: Historical Chicken protein unaffected by later ingredient edits', histChicken?.nutrients.protein === originalProtein, `Expected ${originalProtein}, got ${histChicken?.nutrients.protein}`);

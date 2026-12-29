@@ -3,7 +3,6 @@
 // ══════════════════════════════════════════
 
 import { getLocalDateString, parseDateToMs } from './stats.js';
-import { resolveMeal } from './customFoods.js';
 import { findIngredientById } from './state.js';
 import {
   ALL_NUTRIENTS,
@@ -15,7 +14,7 @@ import {
 } from './nutrients.js';
 import { convertQuantity } from './units.js';
 import {
-  resolveMealItemConsumedQuantity,
+  resolveItemConsumedQuantity,
   resolveCustomFoodConsumedQuantity,
   collectUnplannedEatenEntries
 } from './consumptionLock.js';
@@ -123,144 +122,92 @@ export function computeScaledAdditionalNutrient(item, nutrientKey, ing = null, {
   return round ? round2(scaled) : scaled;
 }
 
-/**
- * Aggregates snapshot items into meal-level nutrient totals using the canonical
- * missing-value-safe aggregation rules.
- */
-export function aggregateSnapshotMealTotals(items = []) {
-  if (!Array.isArray(items) || items.length === 0) {
-    return {};
-  }
-
-  const groups = new Map();
-  items.forEach(item => {
-    if (!item || typeof item !== 'object') return;
-    const mealId = item.mealId ?? null;
-    // 'Unassigned' survives only in snapshots saved before the single plan.
-    const mealName = item.mealName && item.mealName !== 'Unassigned' ? item.mealName : 'Plan';
-    const mealKey = mealId || mealName;
-
-    let group = groups.get(mealKey);
-    if (!group) {
-      group = { mealId, mealName, items: [] };
-      groups.set(mealKey, group);
-    }
-    group.items.push(item);
-  });
-
-  const mealTotals = {};
-  groups.forEach((group, mealKey) => {
-    const agg = aggregateNutrientFields(group.items, TRACKED_NUTRIENTS, {
-      getValue: (it, k) => it?.nutrients?.[k],
-      roundDecimals: 2
-    });
-    mealTotals[mealKey] = {
-      mealId: group.mealId,
-      mealName: group.mealName,
-      itemCount: group.items.length,
-      ...agg
-    };
-  });
-
-  return mealTotals;
-}
-
 function collectEatenIngredients(stateObj, claimedKeys = new Set()) {
-  if (!stateObj?.result?.mealResults || !Array.isArray(stateObj.result.mealResults)) {
+  if (!Array.isArray(stateObj?.result?.items)) {
     return [];
   }
   const eatenItems = stateObj.eatenItems || {};
   const items = [];
-  stateObj.result.mealResults.forEach((meal, mealIdx) => {
-    if (!meal.items || !Array.isArray(meal.items)) return;
+  stateObj.result.items.forEach(item => {
+    const ingId = item.id || item.foodDefinitionId;
+    const resolved = resolveItemConsumedQuantity({
+      item,
+      ingId,
+      eatenItems,
+      claimedKeys
+    });
+    const eatenQty = resolved.eatenQuantity;
+    // Include every item with positive recorded consumption, regardless of isCompleted
+    if (!(eatenQty > 0)) return;
 
-    meal.items.forEach(item => {
-      const mealId = item.mealId || meal.id || null;
-      const ingId = item.id || item.foodDefinitionId;
-      const resolved = resolveMealItemConsumedQuantity({
-        meal,
-        mealId,
-        mealIdx,
-        item,
-        ingId,
-        eatenItems,
-        claimedKeys
-      });
-      const eatenQty = resolved.eatenQuantity;
-      // Include every item with positive recorded consumption, regardless of isCompleted
-      if (!(eatenQty > 0)) return;
+    // Look up current ingredient metadata only as fallback when solved item lacks values
+    const ing = findIngredientForLogItem(item, stateObj.ingredients || []);
+    const ingMeta = ing || {};
+    const servingSize = (typeof item.servingSize === 'number' && Number.isFinite(item.servingSize) && item.servingSize > 0)
+      ? item.servingSize
+      : ((typeof ingMeta.servingSize === 'number' && Number.isFinite(ingMeta.servingSize) && ingMeta.servingSize > 0)
+        ? ingMeta.servingSize
+        : 100);
+    const servings = eatenQty / servingSize;
 
-      // Look up current ingredient metadata only as fallback when solved item lacks values
-      const ing = findIngredientForLogItem(item, stateObj.ingredients || []);
-      const ingMeta = ing || {};
-      const servingSize = (typeof item.servingSize === 'number' && Number.isFinite(item.servingSize) && item.servingSize > 0)
-        ? item.servingSize
-        : ((typeof ingMeta.servingSize === 'number' && Number.isFinite(ingMeta.servingSize) && ingMeta.servingSize > 0)
-          ? ingMeta.servingSize
-          : 100);
-      const servings = eatenQty / servingSize;
+    const resolvePrimaryPerServing = (key) => {
+      const itemVal = item?.[`${key}PerServing`];
+      if (typeof itemVal === 'number' && Number.isFinite(itemVal)) return itemVal;
+      const ingVal = ingMeta?.[key];
+      if (typeof ingVal === 'number' && Number.isFinite(ingVal)) return ingVal;
+      return 0;
+    };
 
-      const resolvePrimaryPerServing = (key) => {
-        const itemVal = item?.[`${key}PerServing`];
-        if (typeof itemVal === 'number' && Number.isFinite(itemVal)) return itemVal;
-        const ingVal = ingMeta?.[key];
-        if (typeof ingVal === 'number' && Number.isFinite(ingVal)) return ingVal;
-        return 0;
-      };
+    const calPerServ = resolvePrimaryPerServing('calories');
+    const proPerServ = resolvePrimaryPerServing('protein');
+    const carbPerServ = resolvePrimaryPerServing('carbs');
+    const fatPerServ = resolvePrimaryPerServing('fat');
 
-      const calPerServ = resolvePrimaryPerServing('calories');
-      const proPerServ = resolvePrimaryPerServing('protein');
-      const carbPerServ = resolvePrimaryPerServing('carbs');
-      const fatPerServ = resolvePrimaryPerServing('fat');
+    const scaledItemRef = { ...item, quantity: eatenQty, servings, servingSize };
+    const resolveAdditional = (key) => {
+      const itemPerServ = parseOptionalNutrient(item?.[`${key}PerServing`]);
+      if (itemPerServ !== null) {
+        return round2(scaleNutrientByServings(itemPerServ, servings));
+      }
+      return computeScaledAdditionalNutrient(scaledItemRef, key, ing);
+    };
 
-      const scaledItemRef = { ...item, quantity: eatenQty, servings, servingSize };
-      const resolveAdditional = (key) => {
-        const itemPerServ = parseOptionalNutrient(item?.[`${key}PerServing`]);
-        if (itemPerServ !== null) {
-          return round2(scaleNutrientByServings(itemPerServ, servings));
-        }
-        return computeScaledAdditionalNutrient(scaledItemRef, key, ing);
-      };
+    const itemCalories = servings * calPerServ;
+    const itemProtein = servings * proPerServ;
+    const itemCarbs = servings * carbPerServ;
+    const itemFat = servings * fatPerServ;
+    const itemFiber = resolveAdditional('fiber');
+    const itemSodium = resolveAdditional('sodium');
+    const itemPotassium = resolveAdditional('potassium');
 
-      const itemCalories = servings * calPerServ;
-      const itemProtein = servings * proPerServ;
-      const itemCarbs = servings * carbPerServ;
-      const itemFat = servings * fatPerServ;
-      const itemFiber = resolveAdditional('fiber');
-      const itemSodium = resolveAdditional('sodium');
-      const itemPotassium = resolveAdditional('potassium');
+    const plannedQty = (typeof item.plannedQuantity === 'number' && Number.isFinite(item.plannedQuantity) && item.plannedQuantity >= 0)
+      ? item.plannedQuantity
+      : ((typeof item.quantity === 'number' && Number.isFinite(item.quantity) && item.quantity >= 0) ? item.quantity : eatenQty);
+    const isCompleted = plannedQty > 0
+      ? (plannedQty - eatenQty) < 1e-6
+      : (eatenQty > 0);
 
-      const plannedQty = (typeof item.plannedQuantity === 'number' && Number.isFinite(item.plannedQuantity) && item.plannedQuantity >= 0)
-        ? item.plannedQuantity
-        : ((typeof item.quantity === 'number' && Number.isFinite(item.quantity) && item.quantity >= 0) ? item.quantity : eatenQty);
-      const isCompleted = plannedQty > 0
-        ? (plannedQty - eatenQty) < 1e-6
-        : (eatenQty > 0);
-
-      items.push({
-        mealId: mealId || `meal_${mealIdx}`,
-        mealName: meal.name,
-        ingredientId: item.id || `ing_${item.name}`,
-        ...(item.foodDefinitionId || ing?.id ? { foodDefinitionId: item.foodDefinitionId || ing.id } : {}),
-        ingredientName: item.name,
-        quantity: eatenQty,
-        plannedQuantity: plannedQty,
-        eatenQuantity: eatenQty,
-        unit: item.unit || ingMeta.unit || 'g',
-        servings: Number(servings.toFixed(4)),
-        isCompleted,
-        isActual: Boolean(item.isActual),
-        isCustomFood: false,
-        nutrients: {
-          calories: Math.round(itemCalories * 100) / 100,
-          protein: Math.round(itemProtein * 100) / 100,
-          carbs: Math.round(itemCarbs * 100) / 100,
-          fiber: itemFiber,
-          fat: Math.round(itemFat * 100) / 100,
-          sodium: itemSodium,
-          potassium: itemPotassium
-        }
-      });
+    items.push({
+      ingredientId: item.id || `ing_${item.name}`,
+      ...(item.foodDefinitionId || ing?.id ? { foodDefinitionId: item.foodDefinitionId || ing.id } : {}),
+      ingredientName: item.name,
+      quantity: eatenQty,
+      plannedQuantity: plannedQty,
+      eatenQuantity: eatenQty,
+      unit: item.unit || ingMeta.unit || 'g',
+      servings: Number(servings.toFixed(4)),
+      isCompleted,
+      isActual: Boolean(item.isActual),
+      isCustomFood: false,
+      nutrients: {
+        calories: Math.round(itemCalories * 100) / 100,
+        protein: Math.round(itemProtein * 100) / 100,
+        carbs: Math.round(itemCarbs * 100) / 100,
+        fiber: itemFiber,
+        fat: Math.round(itemFat * 100) / 100,
+        sodium: itemSodium,
+        potassium: itemPotassium
+      }
     });
   });
   return items;
@@ -278,10 +225,6 @@ function collectCustomFoods(stateObj, claimedKeys = new Set()) {
     // Exclude zero-consumption custom foods from snapshots and eaten-item counts
     if (!(eatenQuantity > 0)) return;
 
-    const planRef = stateObj.meals?.length === 1 ? stateObj.meals[0].id : cf.meal;
-    const resolvedMeal = resolveMeal(planRef, stateObj.meals);
-    const mealId = resolvedMeal ? resolvedMeal.id : null;
-    const mealName = resolvedMeal ? resolvedMeal.name : 'Plan';
     const foodDefId = cf.foodDefinitionId || cf.foodDefId || null;
 
     const baseServings = (typeof cf.servings === 'number' && Number.isFinite(cf.servings) && cf.servings > 0)
@@ -301,8 +244,6 @@ function collectCustomFoods(stateObj, claimedKeys = new Set()) {
     };
 
     items.push({
-      mealId,
-      mealName,
       ingredientId: cf.id,
       customFoodId: cf.id,
       ...(foodDefId ? { foodDefinitionId: foodDefId } : {}),
@@ -334,8 +275,6 @@ function collectUnplannedIngredients(stateObj, claimedKeys = new Set()) {
   const entries = collectUnplannedEatenEntries({
     eatenItems: stateObj?.eatenItems || {},
     claimedKeys,
-    mealResults: stateObj?.result?.mealResults || [],
-    customFoods: stateObj?.customFoods || [],
     knownIngredients: stateObj?.ingredients || []
   });
 
@@ -356,8 +295,6 @@ function collectUnplannedIngredients(stateObj, claimedKeys = new Set()) {
 
     const scaledItemRef = { quantity: eatenQty, servings, servingSize, unit };
     return {
-      mealId: entry.mealId,
-      mealName: entry.mealName,
       ingredientId: entry.foodDefId,
       foodDefinitionId: ing?.id || entry.foodDefId,
       ingredientName: ingMeta.name || entry.foodDefId,
@@ -385,7 +322,7 @@ function collectUnplannedIngredients(stateObj, claimedKeys = new Set()) {
 
 /**
  * Creates an immutable snapshot from the current consumed nutrition state.
- * Includes every planned meal item with positive consumed quantity (regardless of isCompleted),
+ * Includes every planned item with positive consumed quantity (regardless of isCompleted),
  * custom foods scaled by actual consumed ratio (excluding zero-consumption entries),
  * and any unclaimed unplanned eaten entries from state.eatenItems.
  *
@@ -410,7 +347,7 @@ export function createIntakeSnapshot(stateObj, dateStr = null, recordedAtStr = n
   const unplannedItems = collectUnplannedIngredients(stateObj, claimedKeys);
   const items = [...eatenIngredients, ...customFoodItems, ...unplannedItems];
 
-  const hasSolverResult = Boolean(stateObj?.result?.mealResults && Array.isArray(stateObj.result.mealResults));
+  const hasSolverResult = Array.isArray(stateObj?.result?.items);
   const hasCustomFoods = Array.isArray(stateObj?.customFoods) && stateObj.customFoods.length > 0;
   const hasEatenItems = Boolean(stateObj?.eatenItems && typeof stateObj.eatenItems === 'object' && Object.keys(stateObj.eatenItems).length > 0);
 
@@ -423,7 +360,6 @@ export function createIntakeSnapshot(stateObj, dateStr = null, recordedAtStr = n
     getValue: (it, k) => it?.nutrients?.[k],
     roundDecimals: 2
   });
-  const mealTotals = aggregateSnapshotMealTotals(items);
 
   return {
     date,
@@ -432,7 +368,6 @@ export function createIntakeSnapshot(stateObj, dateStr = null, recordedAtStr = n
     targets: stateObj?.targets ? { ...stateObj.targets } : null,
     eatenItemCount: items.length,
     items,
-    mealTotals,
     totals
   };
 }
@@ -454,8 +389,7 @@ function buildSnapshotItemSignatureMap(items = []) {
     if (!item || typeof item !== 'object') return;
     const kind = item.isCustomFood ? 'cf' : (item.unplanned ? 'unp' : 'ing');
     const id = item.customFoodId || item.ingredientId || item.foodDefinitionId || '';
-    const mealKey = item.mealId || item.mealName || '';
-    const key = `${kind}:${id}:${mealKey}`;
+    const key = `${kind}:${id}`;
     const list = map.get(key) || [];
     list.push({
       quantity: typeof item.eatenQuantity === 'number'
@@ -706,15 +640,6 @@ function shallowEqualRecord(a, b) {
   return keysA.every(k => a[k] === b[k]);
 }
 
-function mealTotalsEqual(a, b) {
-  if (a === b) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
-  if (keysA.length !== keysB.length) return false;
-  return keysA.every(k => shallowEqualRecord(a[k], b[k]));
-}
-
 /**
  * Retroactively calculates sodium, fiber, and potassium for a single historical
  * food-log snapshot using the existing food database and ingredient-level data.
@@ -743,35 +668,6 @@ export function recalculateSnapshotNutrients(snapshot, ingredients = [], { custo
     });
   }
 
-  let updatedMeals = snapshot.meals;
-  if (Array.isArray(snapshot.meals)) {
-    updatedMeals = snapshot.meals.map(meal => {
-      if (!meal || typeof meal !== 'object') return meal;
-      const mealItems = Array.isArray(meal.items)
-        ? meal.items.map(it => {
-            if (!it || typeof it !== 'object') return it;
-            const res = resolveItemAdditionalNutrients(it, ingredients, customFoods, { force });
-            if (res.changed) changed = true;
-            if (!Array.isArray(snapshot.items) && res.unavailableItem) {
-              unavailableItems.push(res.unavailableItem);
-            }
-            return res.item;
-          })
-        : meal.items;
-
-      if (Array.isArray(mealItems)) {
-        const mealMicros = aggregateNutrientFields(mealItems, ADDITIONAL_NUTRIENTS, {
-          getValue: (it, k) => it?.nutrients?.[k] ?? it?.[k],
-          roundDecimals: 2
-        });
-        const nextMeal = { ...meal, items: mealItems, ...mealMicros };
-        if (!shallowEqualRecord(meal, nextMeal)) changed = true;
-        return nextMeal;
-      }
-      return meal;
-    });
-  }
-
   const origTotals = (snapshot.totals && typeof snapshot.totals === 'object') ? snapshot.totals : {};
   const nextTotals = { ...origTotals };
 
@@ -781,31 +677,10 @@ export function recalculateSnapshotNutrients(snapshot, ingredients = [], { custo
       roundDecimals: 2
     });
     Object.assign(nextTotals, microTotals);
-  } else {
-    // Legacy totals-only snapshot without items list: preserve known numbers, keep missing explicitly unknown
-    ADDITIONAL_NUTRIENTS.forEach(k => {
-      const existing = parseOptionalNutrient(origTotals[k]);
-      if (existing !== null) {
-        nextTotals[k] = existing;
-        nextTotals[`${k}Unknown`] = Boolean(origTotals[`${k}Unknown`]);
-      } else {
-        nextTotals[k] = null;
-        nextTotals[`${k}Unknown`] = true;
-      }
-    });
   }
 
   if (!shallowEqualRecord(origTotals, nextTotals)) {
     changed = true;
-  }
-
-  let nextMealTotals = snapshot.mealTotals;
-  if (Array.isArray(updatedItems)) {
-    const computedMealTotals = aggregateSnapshotMealTotals(updatedItems);
-    if (!mealTotalsEqual(snapshot.mealTotals, computedMealTotals)) {
-      changed = true;
-    }
-    nextMealTotals = computedMealTotals;
   }
 
   const missingDailyNutrients = ADDITIONAL_NUTRIENTS.filter(
@@ -814,9 +689,7 @@ export function recalculateSnapshotNutrients(snapshot, ingredients = [], { custo
   let unavailable = null;
   if (missingDailyNutrients.length > 0 || unavailableItems.length > 0) {
     const allNull = ADDITIONAL_NUTRIENTS.every(k => nextTotals[k] === null);
-    const reason = !Array.isArray(updatedItems)
-      ? 'no_item_breakdown'
-      : (allNull ? 'all_items_unavailable' : 'partial_items_unavailable');
+    const reason = allNull ? 'all_items_unavailable' : 'partial_items_unavailable';
     unavailable = {
       date: snapshot.date || null,
       status: allNull ? 'unavailable' : 'partial',
@@ -833,8 +706,6 @@ export function recalculateSnapshotNutrients(snapshot, ingredients = [], { custo
   const updatedSnapshot = {
     ...snapshot,
     ...(Array.isArray(updatedItems) ? { items: updatedItems } : {}),
-    ...(Array.isArray(updatedMeals) ? { meals: updatedMeals } : {}),
-    ...(nextMealTotals !== undefined ? { mealTotals: nextMealTotals } : {}),
     totals: nextTotals
   };
 

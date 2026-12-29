@@ -32,7 +32,7 @@ if (typeof global.localStorage === 'undefined') {
 import {
   state,
   DEFAULT_TARGETS,
-  DEFAULT_MEALS,
+  DEFAULT_TARGET_MODES,
   DEFAULT_INGREDIENTS,
   DEFAULT_MAX_TOTAL_ERROR,
   ensureIngredientId
@@ -73,7 +73,6 @@ function resetTestState() {
     sodium: 'max',
     potassium: 'min'
   };
-  state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
   state.ingredients = JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS));
   // Single-plan baseline: scale default per-meal caps to cover daily targets
   state.ingredients.forEach(ing => {
@@ -85,10 +84,9 @@ function resetTestState() {
   state.customFoods = [];
   state.actuals = {};
   state.eatenItems = {};
-  state.ateSoFar = {};
   state.result = null;
   state.maxTotalError = DEFAULT_MAX_TOTAL_ERROR;
-  state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5, preference: 0.1 };
+  state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, macroReconciliation: 0.5, preference: 0.1 };
   state.penalties = { simplicity: 0.0005, quantity: 0.00001, boundaryExcess: 0.002, availabilityLow: 0.0005, availabilityLimited: 0.002 };
   state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
 }
@@ -179,7 +177,7 @@ export function runMaxConsumptionTestSuite() {
     assert.ok(res.totalError <= 3.0, `Expected error <= 3.0%, got ${res.totalError}`);
     assert.ok(Math.abs(res.equivalentServings - (res.maxQuantity / 50)) < 1e-6);
     assert.ok(res.rawMaxQuantity >= res.maxQuantity - 0.1);
-    assert.ok(res.optimizedResult && res.optimizedResult.mealResults.length === 1);
+    assert.ok(res.optimizedResult && Array.isArray(res.optimizedResult.items));
     assert.ok(res.limitingConstraints.length > 0);
     assert.ok(Array.isArray(res.perNutrientBreakdown) && res.perNutrientBreakdown.length === 7, 'Must include all 7 dimensions in breakdown');
     assert.ok(res.stageCertification && res.stageCertification.stageA && res.stageCertification.stageB);
@@ -232,7 +230,6 @@ export function runMaxConsumptionTestSuite() {
   try {
     resetTestState();
     state.targets = { calories: 593, protein: 30, carbs: 50, fat: 20 };
-    state.meals = [{ id: 'm1', name: 'Meal 1', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 3 };
     state.ingredients = [
       { id: 'CHCK', name: 'Chicken', servingSize: 100, unit: 'g', calories: 100, protein: 28, carbs: 0, fat: 0, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
@@ -620,7 +617,7 @@ export function runMaxConsumptionTestSuite() {
       assert.strictEqual(verifyMax.requestedCheck.usedProductionSolver, true);
       // Verify exact agreement with a direct production solveModel() at unsafeCheck.maxQuantity
       const cloned = JSON.parse(JSON.stringify(state));
-      cloned.actuals = { [`${cloned.meals[0].id}_${chickenId}`]: { actualQuantity: unsafeCheck.maxQuantity, unit: 'g', isActual: true } };
+      cloned.actuals = { [chickenId]: { actualQuantity: unsafeCheck.maxQuantity, unit: 'g', isActual: true } };
       const prodOutcome = solveModel(cloned, { validate: false });
       assert.ok(prodOutcome.feasible);
       const prodErr = calculateTotalError(prodOutcome.result);
@@ -733,7 +730,6 @@ export function runMaxConsumptionTestSuite() {
     // Non-monotonic curve: checking 10 g of Twix fails threshold, while checking 102 g succeeds
     resetTestState();
     state.targets = { calories: 593, protein: 30, carbs: 50, fat: 20 };
-    state.meals = [{ id: 'm1', name: 'Meal 1', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 3 };
     state.ingredients = [
       { id: 'CHCK', name: 'Chicken', servingSize: 100, unit: 'g', calories: 100, protein: 28, carbs: 0, fat: 0, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
@@ -835,7 +831,6 @@ export function runMaxConsumptionTestSuite() {
   try {
     resetTestState();
     state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 66.6667, sodium: 2000 };
-    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
     state.ingredients = [
       { id: 'BASE', name: 'Balanced Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 3, sodium: 100, potassium: 400, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
@@ -862,7 +857,6 @@ export function runMaxConsumptionTestSuite() {
   try {
     resetTestState();
     state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 66.6667, fiber: 30 };
-    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
     state.ingredients = [
       { id: 'HIFB', name: 'High Fiber Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 5, sodium: 0, potassium: 0, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
@@ -888,7 +882,6 @@ export function runMaxConsumptionTestSuite() {
   try {
     resetTestState();
     state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 66.6667, potassium: 3000 };
-    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
     state.ingredients = [
       { id: 'HIK1', name: 'High K Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 0, sodium: 0, potassium: 400, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
@@ -909,7 +902,6 @@ export function runMaxConsumptionTestSuite() {
   try {
     resetTestState();
     state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 66.6667, fiber: 25, sodium: 2000, potassium: 3000 };
-    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
     state.ingredients = [
       { id: 'BAL1', name: 'Complete Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, fiber: 3, sodium: 100, potassium: 350, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
@@ -938,7 +930,6 @@ export function runMaxConsumptionTestSuite() {
   try {
     resetTestState();
     state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 66.6667, fiber: 25, sodium: 2300, potassium: 3000 };
-    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
     state.ingredients = [
       // Low fiber, low K base -> error at q=0 is large!
@@ -967,7 +958,6 @@ export function runMaxConsumptionTestSuite() {
   try {
     resetTestState();
     state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 66.6667, sodium: 2000 };
-    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
     state.ingredients = [
       { id: 'KNO1', name: 'Known Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6.6667, sodium: 100, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
@@ -990,7 +980,6 @@ export function runMaxConsumptionTestSuite() {
   try {
     resetTestState();
     state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60, sodium: 1500 };
-    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 5 };
     state.ingredients = [
       // Identical macros, LOW sodium
@@ -1064,7 +1053,7 @@ export function runMaxConsumptionTestSuite() {
     const prodBaseErr = calculateTotalError(prodBase.result);
 
     const lockedData = JSON.parse(JSON.stringify(realData));
-    lockedData.actuals = { plan_6ZCT: { actualQuantity: 112, unit: 'g', isActual: true } };
+    lockedData.actuals = { '6ZCT': { actualQuantity: 112, unit: 'g', isActual: true } };
     const prodProposed = solveModel(lockedData, { validate: false });
     assert.ok(prodProposed.feasible);
     const prodProposedErr = calculateTotalError(prodProposed.result);
@@ -1104,7 +1093,7 @@ export function runMaxConsumptionTestSuite() {
 
     // Verify UI renders post-optimization comparison and no bogus Unknown tags
     const prevStateSnap = {
-      targets: state.targets, targetModes: state.targetModes, meals: state.meals,
+      targets: state.targets, targetModes: state.targetModes,
       ingredients: state.ingredients, mealConstraints: state.mealConstraints,
       weights: state.weights, penalties: state.penalties, maxTotalError: state.maxTotalError,
       micronutrientOptimization: state.micronutrientOptimization,
@@ -1113,7 +1102,6 @@ export function runMaxConsumptionTestSuite() {
     Object.assign(state, {
       targets: JSON.parse(JSON.stringify(realData.targets)),
       targetModes: JSON.parse(JSON.stringify(realData.targetModes)),
-      meals: JSON.parse(JSON.stringify(realData.meals)),
       ingredients: JSON.parse(JSON.stringify(realData.ingredients)),
       mealConstraints: JSON.parse(JSON.stringify(realData.mealConstraints)),
       weights: JSON.parse(JSON.stringify(realData.weights)),
@@ -1164,7 +1152,6 @@ export function runMaxConsumptionTestSuite() {
     clearMscPredictionCache();
     resetTestState();
     state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60 };
-    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
     state.ingredients = [
       { id: 'BALF', name: 'Balanced Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
@@ -1187,7 +1174,6 @@ export function runMaxConsumptionTestSuite() {
     clearMscPredictionCache();
     resetTestState();
     state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60 };
-    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
     state.ingredients = [
       { id: 'BASE', name: 'Balanced Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
@@ -1211,7 +1197,6 @@ export function runMaxConsumptionTestSuite() {
     clearMscPredictionCache();
     resetTestState();
     state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60 };
-    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
     state.ingredients = [
       { id: 'GOOD', name: 'Balanced Food', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
@@ -1424,7 +1409,7 @@ export function runMaxConsumptionTestSuite() {
       assert.ok(bv && bv.atMax && bv.atMax.compatible && bv.atMax.totalError <= tau + 1e-6);
       assert.ok(bv.aboveMax && !bv.aboveMax.compatible && bv.aboveMax.totalError > tau - 1e-6);
       const locked = JSON.parse(JSON.stringify(realData));
-      locked.actuals = { plan_6ZCT: { actualQuantity: msc.maxQuantity, unit: 'g', isActual: true } };
+      locked.actuals = { '6ZCT': { actualQuantity: msc.maxQuantity, unit: 'g', isActual: true } };
       const prod = solveModel(locked, { validate: false });
       assert.ok(prod.feasible);
       assert.ok(Math.abs(calculateTotalError(prod.result) - bv.atMax.totalError) < 1e-6);
@@ -1459,7 +1444,6 @@ export function runMaxConsumptionTestSuite() {
     clearMscPredictionCache();
     resetTestState();
     state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60 };
-    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
     state.ingredients = [
       { id: 'DBAS', name: 'Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
@@ -1468,7 +1452,7 @@ export function runMaxConsumptionTestSuite() {
     // Inject a deterministic mock solver that rejects servings 5 and 4 as EXCEEDS_THRESHOLD, passes 3
     const realSolve = solveModel;
     const mockSolve = (sObj, opts) => {
-      const lockedQty = sObj?.actuals?.plan_DITG?.actualQuantity;
+      const lockedQty = sObj?.actuals?.DITG?.actualQuantity;
       const out = realSolve(sObj, opts);
       if (lockedQty === 500 || lockedQty === 400) {
         // Force a valid feasible solution with error > threshold
@@ -1504,7 +1488,6 @@ export function runMaxConsumptionTestSuite() {
     clearMscPredictionCache();
     resetTestState();
     state.targets = { calories: 2000, protein: 150, carbs: 200, fat: 60 };
-    state.meals = [{ id: 'plan', name: 'Plan', pct: 100 }];
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
     state.ingredients = [
       { id: 'TBAS', name: 'Base', servingSize: 100, unit: 'g', calories: 200, protein: 15, carbs: 20, fat: 6, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
@@ -1512,7 +1495,7 @@ export function runMaxConsumptionTestSuite() {
     ];
     const realSolve = solveModel;
     const timeoutAtTopSolve = (sObj, opts) => {
-      if (sObj?.actuals?.plan_TITM?.actualQuantity === 500) {
+      if (sObj?.actuals?.TITM?.actualQuantity === 500) {
         return {
           feasible: false,
           hasFeasibleIncumbent: false,
@@ -1543,7 +1526,7 @@ export function runMaxConsumptionTestSuite() {
     clearMscPredictionCache();
     const realData = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../ingredients.json'), 'utf8'));
     const prevStateSnap = {
-      targets: state.targets, targetModes: state.targetModes, meals: state.meals,
+      targets: state.targets, targetModes: state.targetModes,
       ingredients: state.ingredients, mealConstraints: state.mealConstraints,
       weights: state.weights, penalties: state.penalties, maxTotalError: state.maxTotalError,
       micronutrientOptimization: state.micronutrientOptimization,
@@ -1552,7 +1535,6 @@ export function runMaxConsumptionTestSuite() {
     Object.assign(state, {
       targets: JSON.parse(JSON.stringify(realData.targets)),
       targetModes: JSON.parse(JSON.stringify(realData.targetModes)),
-      meals: JSON.parse(JSON.stringify(realData.meals)),
       ingredients: JSON.parse(JSON.stringify(realData.ingredients)),
       mealConstraints: JSON.parse(JSON.stringify(realData.mealConstraints)),
       weights: JSON.parse(JSON.stringify(realData.weights)),
@@ -1596,6 +1578,40 @@ export function runMaxConsumptionTestSuite() {
     logPass('MC-38', 'UI renders theoretical vs prod max, certification, resolution & boundary verification');
   } catch (e) {
     logFail('MC-38', 'UI dual-maxima & certification display', e.message);
+  }
+
+  // [MC-39] Target-excluded model accurately counts s_target toward minIngredients / maxIngredients
+  try {
+    const twoIngState = {
+      targets: { calories: 500, protein: 40, carbs: 40, fat: 15 },
+      targetModes: { ...DEFAULT_TARGET_MODES },
+      mealConstraints: { minIngredients: 2, maxIngredients: 2 },
+      weights: { calories: 1, protein: 1, carbs: 1, fat: 1, macroReconciliation: 0, preference: 0 },
+      penalties: { simplicity: 0, quantity: 0, boundaryExcess: 0 },
+      maxTotalError: 0.25,
+      adaptiveSeverityEnabled: false,
+      customFoods: [],
+      actuals: {},
+      eatenItems: {},
+      ingredients: [
+        { id: 'A', name: 'A', servingSize: 100, unit: 'g', calories: 250, protein: 20, carbs: 20, fat: 7.5, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
+        { id: 'B', name: 'B', servingSize: 100, unit: 'g', calories: 250, protein: 20, carbs: 20, fat: 7.5, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' }
+      ]
+    };
+    const mscMin2 = findMaxIngredientConsumption('A', { threshold: 5 }, twoIngState);
+    assert.strictEqual(mscMin2.status, 'FEASIBLE', 'minIngredients=2 on 2 ingredients must stay feasible when target counts toward ing_min');
+    assert.ok(mscMin2.maxQuantity > 199 && mscMin2.maxQuantity < 202, `Expected maxQuantity near 200.5g, got ${mscMin2.maxQuantity}`);
+    assert.ok(mscMin2.totalError <= 5.01, `Expected totalError <= 5%, got ${mscMin2.totalError}`);
+
+    const max1State = JSON.parse(JSON.stringify(twoIngState));
+    max1State.mealConstraints = { minIngredients: 1, maxIngredients: 1 };
+    const mscMax1 = findMaxIngredientConsumption('A', { threshold: 5 }, max1State);
+    assert.strictEqual(mscMax1.status, 'FEASIBLE');
+    assert.ok(mscMax1.maxQuantity > 201 && mscMax1.maxQuantity < 204, `Expected A alone capped near 202.5g under maxIngredients=1, got ${mscMax1.maxQuantity}`);
+    assert.ok(mscMax1.totalError <= 5.01, `Expected totalError <= 5%, got ${mscMax1.totalError}`);
+    logPass('MC-39', 'Target-excluded model links s_target/z_target to ing_min and ing_max');
+  } catch (e) {
+    logFail('MC-39', 'Target-excluded model ing_min/ing_max linkage', e.message);
   }
 
   resetTestState();

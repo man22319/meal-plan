@@ -38,7 +38,6 @@ import {
   findIngredientById,
   isCrockfordBase32Id,
   DEFAULT_TARGETS,
-  DEFAULT_MEALS,
   DEFAULT_INGREDIENTS
 } from '../src/core/state.js';
 import {
@@ -64,14 +63,12 @@ export function runMeasuredFoodsTestSuite() {
   function resetTestState() {
     global.localStorage.clear();
     state.targets = JSON.parse(JSON.stringify(DEFAULT_TARGETS));
-    state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
     state.ingredients = JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS));
     state.customFoods = [];
     state.actuals = {};
     state.eatenItems = {};
-    state.ateSoFar = {};
     state.result = null;
-    state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, mealAllocation: 0.2, macroReconciliation: 0.5 };
+    state.weights = { calories: 1.0, protein: 1.0, carbs: 0.5, fat: 0.5, macroReconciliation: 0.5 };
     state.penalties = { simplicity: 0.0005, quantity: 0.00001, boundaryExcess: 0.002, availabilityLow: 0.0005, availabilityLimited: 0.002 };
     state.mealConstraints = { minIngredients: 1, maxIngredients: 4 };
   }
@@ -123,17 +120,14 @@ export function runMeasuredFoodsTestSuite() {
     // Calling again does not regenerate
     assert.strictEqual(ensureIngredientId(ingWithoutId), assignedId, 'Subsequent call must return same ID');
 
-    // 1.5 Legacy/fixture IDs preserved internally, while auto-generated legacy IDs migrated
-    const legacyIng = { id: 'ing_chicken', name: 'Chicken' };
-    assert.strictEqual(ensureIngredientId(legacyIng), 'ing_chicken', 'Legacy fixture ID must be preserved');
+    // 1.5 Existing IDs are preserved immutably without legacyId migration
+    const existingIng = { id: 'ing_chicken', name: 'Chicken' };
+    assert.strictEqual(ensureIngredientId(existingIng), 'ing_chicken', 'Existing ID must be preserved');
 
-    const legacyGeneratedIng = { id: 'ing_0_ywu7fx_mtkvm4og', name: 'Tyson Chicken Breast' };
-    const migratedId = ensureIngredientId(legacyGeneratedIng);
-    assert.strictEqual(migratedId.length, 4, 'Legacy auto-generated ID must be migrated to 4-character Base32');
-    assert.ok(isCrockfordBase32Id(migratedId), 'Migrated ID must be valid Crockford Base32');
-    assert.strictEqual(legacyGeneratedIng.legacyId, 'ing_0_ywu7fx_mtkvm4og', 'Original legacy ID preserved in legacyId');
-    assert.strictEqual(findIngredientById('ing_0_ywu7fx_mtkvm4og', [legacyGeneratedIng])?.name, 'Tyson Chicken Breast');
-    assert.strictEqual(findIngredientById(migratedId, [legacyGeneratedIng])?.name, 'Tyson Chicken Breast');
+    const nonBase32Ing = { id: 'ing_0_ywu7fx_mtkvm4og', name: 'Tyson Chicken Breast' };
+    assert.strictEqual(ensureIngredientId(nonBase32Ing), 'ing_0_ywu7fx_mtkvm4og', 'Existing ID preserved without migration');
+    assert.strictEqual(nonBase32Ing.legacyId, undefined, 'No legacyId field created');
+    assert.strictEqual(findIngredientById('ing_0_ywu7fx_mtkvm4og', [nonBase32Ing])?.name, 'Tyson Chicken Breast');
 
     // 1.6 Case-insensitive exact lookup
     state.ingredients.push({ id: '7F9K', name: 'Texas Toast', servingSize: 28, unit: 'g', calories: 80, protein: 2, carbs: 13, fat: 2 });
@@ -454,10 +448,10 @@ export function runMeasuredFoodsTestSuite() {
   {
     resetTestState();
     state.ingredients = [
-      { id: '1234', name: 'Texas Toast', servingSize: 28, unit: 'g', calories: 80, protein: 2, carbs: 13, fat: 2, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
-      { id: 'CHCK', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
-      { id: 'YUCA', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fat: 0, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
-      { id: 'MILK', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fat: 8, minServings: 0, maxServings: 2, quantityMode: 'continuous', availability: 'normal' }
+      { id: '1234', name: 'Texas Toast', servingSize: 28, unit: 'g', calories: 80, protein: 2, carbs: 13, fat: 2, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      { id: 'CHCK', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      { id: 'YUCA', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fat: 0, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      { id: 'MILK', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fat: 8, minServings: 0, maxServings: 6, quantityMode: 'continuous', availability: 'normal' }
     ];
 
     // Log 34 g Texas Toast
@@ -487,18 +481,15 @@ export function runMeasuredFoodsTestSuite() {
 
     // 5. The solver did not re-optimize Texas Toast or allocate additional uneaten servings
     let totalSolverToast = 0;
-    r.mealResults.forEach(meal => {
-      meal.items.forEach(item => {
-        if (item.foodDefinitionId === '1234' || item.id === '1234') {
-          totalSolverToast += (item.plannedQuantity ?? item.quantity ?? 0);
-        }
-      });
+    r.items.forEach(item => {
+      if (item.foodDefinitionId === '1234' || item.id === '1234') {
+        totalSolverToast += (item.plannedQuantity ?? item.quantity ?? 0);
+      }
     });
     assert.strictEqual(totalSolverToast, 0, 'Solver must not allocate additional planned servings of Texas Toast');
 
     // 6. Non-eaten foods remain eligible and are allocated around the fixed quantity
-    const totalAllocatedItems = r.mealResults.reduce((sum, m) => sum + m.items.length, 0);
-    assert.ok(totalAllocatedItems > 0, 'Non-eaten foods must be allocated in meals');
+    assert.ok(r.items.length > 0, 'Non-eaten foods must be allocated in the plan');
 
     // 7. Combined totals reflect target (~2335 kcal)
     assert.ok(approxEqual(r.combinedTotals.calories, 2335, 60), `Combined calories ${r.combinedTotals.calories} should equal target 2335`);
@@ -562,15 +553,8 @@ export function runMeasuredFoodsTestSuite() {
       return null;
     };
     state.result = {
-      mealResults: [
-        {
-          id: 'meal_0',
-          name: 'Breakfast',
-          pct: 40,
-          items: [
-            { id: '7F9K', name: 'Texas Toast', servings: 1.0, quantity: 28, unit: 'g', plannedQuantity: 28, calories: 80, protein: 2, carbs: 13, fat: 2 }
-          ]
-        }
+      items: [
+        { id: '7F9K', name: 'Texas Toast', servings: 1.0, quantity: 28, unit: 'g', plannedQuantity: 28, calories: 80, protein: 2, carbs: 13, fat: 2 }
       ],
       totals: { calories: 80, protein: 2, carbs: 13, fat: 2 },
       deviations: { calories: { absolute: 0, percentage: 0 }, protein: { absolute: 0, percentage: 0 }, carbs: { absolute: 0, percentage: 0 }, fat: { absolute: 0, percentage: 0 } }

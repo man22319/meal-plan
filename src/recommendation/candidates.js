@@ -136,10 +136,10 @@ export function generateCandidates(state, options = {}) {
   // Materiality threshold: distinguish actionable gaps from numerical noise
   const hasDeficit = Object.values(residualDeficit).some(v => v > PRECISION.MACRO_MATERIALITY_EPS);
   const hasExcess = Object.values(residualDeficit).some(v => v < -PRECISION.MACRO_MATERIALITY_EPS);
-  const hasMealDeviations = baselineSolve?.result?.mealResults?.some(m => Math.abs(m.calDeviation || 0) > 0.5) ?? false;
+  const hasPlanDeviation = Math.abs(baselineSolve?.result?.calDeviation || 0) > 0.5;
   const baselineStage1 = baselineSolve?.objectives?.stage1;
   const hasObjectiveOpportunity = (typeof baselineStage1 === 'number' && Number.isFinite(baselineStage1) ? baselineStage1 : Infinity) > PRECISION.OBJECTIVE_EPS;
-  const isImprovable = !baselineSolve || !baselineSolve.feasible || hasDeficit || hasExcess || hasMealDeviations || hasObjectiveOpportunity;
+  const isImprovable = !baselineSolve || !baselineSolve.feasible || hasDeficit || hasExcess || hasPlanDeviation || hasObjectiveOpportunity;
 
   const includeRestock = options.includeRestock ?? (options.planOnly ? false : true);
   const includePoolAdditions = options.includePoolAdditions ?? (options.planOnly ? false : true);
@@ -179,15 +179,13 @@ export function generateCandidates(state, options = {}) {
 
   // 2. Capacity Expansions (INCREASE_CAPACITY)
   // Generate when we have deficits, infeasibility, or optimization opportunities
-  if (isImprovable && (hasDeficit || !baselineSolve?.feasible || hasMealDeviations)) {
+  if (isImprovable && (hasDeficit || !baselineSolve?.feasible || hasPlanDeviation)) {
     const usageMap = new Map();
-    if (baselineSolve && Array.isArray(baselineSolve.result?.mealResults)) {
-      baselineSolve.result.mealResults.forEach(m => {
-        (m.items || []).forEach(it => {
-          const id = it.id || it.name;
-          const cur = usageMap.get(id) || 0;
-          usageMap.set(id, cur + (it.servings || 0));
-        });
+    if (baselineSolve && Array.isArray(baselineSolve.result?.items)) {
+      baselineSolve.result.items.forEach(it => {
+        const id = it.id || it.name;
+        const cur = usageMap.get(id) || 0;
+        usageMap.set(id, cur + (it.servings || 0));
       });
     }
 
@@ -253,14 +251,12 @@ export function generateCandidates(state, options = {}) {
     const usageMap = new Map();
     const ingredientCalories = new Map();
 
-    if (baselineSolve && Array.isArray(baselineSolve.result?.mealResults)) {
-      baselineSolve.result.mealResults.forEach(m => {
-        (m.items || []).forEach(it => {
-          const id = it.id || it.name;
-          const cur = usageMap.get(id) || 0;
-          usageMap.set(id, cur + (it.servings || 0));
-          ingredientCalories.set(id, (ingredientCalories.get(id) || 0) + (it.calories || 0));
-        });
+    if (baselineSolve && Array.isArray(baselineSolve.result?.items)) {
+      baselineSolve.result.items.forEach(it => {
+        const id = it.id || it.name;
+        const cur = usageMap.get(id) || 0;
+        usageMap.set(id, cur + (it.servings || 0));
+        ingredientCalories.set(id, (ingredientCalories.get(id) || 0) + (it.calories || 0));
       });
     }
 

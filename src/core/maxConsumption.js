@@ -26,8 +26,7 @@ import {
   getEatenItemRecord
 } from '../solver/solverResult.js';
 import { computeMinHardServings } from './minQuantity.js';
-import { toSinglePlan } from './singlePlan.js';
-import { resolveMealItemLock } from './consumptionLock.js';
+import { resolveItemLock } from './consumptionLock.js';
 import {
   resolveIngredientMeasurement,
   validateIngredientMacros,
@@ -131,7 +130,6 @@ export function cloneStateForSolver(sourceState = state) {
   const cloned = {
     targets: deepCloneJsonSafe(s.targets || {}),
     targetModes: deepCloneJsonSafe(s.targetModes || {}),
-    meals: deepCloneJsonSafe(Array.isArray(s.meals) ? s.meals : []),
     ingredients: deepCloneJsonSafe(Array.isArray(s.ingredients) ? s.ingredients : []),
     mealConstraints: deepCloneJsonSafe(s.mealConstraints || {}),
     weights: deepCloneJsonSafe(s.weights || {}),
@@ -168,15 +166,9 @@ export function computeMscStateSignature(customState = state, extra = {}) {
   const payload = {
     targets: s.targets || {},
     targetModes: s.targetModes || {},
-    meals: (Array.isArray(s.meals) ? s.meals : []).map(m => ({
-      id: m?.id ?? null,
-      name: m?.name ?? null,
-      pct: m?.pct ?? null
-    })),
-    ingredients: (Array.isArray(s.ingredients) ? s.ingredients : []).map(i => ({
+    ingredients: (s.ingredients || []).map(i => ({
       id: i?.id ?? null,
       foodDefinitionId: i?.foodDefinitionId ?? null,
-      legacyId: i?.legacyId ?? null,
       name: i?.name ?? null,
       servingSize: i?.servingSize ?? null,
       unit: i?.unit ?? null,
@@ -442,28 +434,20 @@ function runIsolatedProductionSolve(clonedState, {
  */
 function buildProposedConsumptionState(sourceState, ingredient, physicalQuantity, meta) {
   const cloned = cloneStateForSolver(sourceState);
-  const plan = toSinglePlan({
-    meals: cloned.meals,
-    ingredients: cloned.ingredients,
-    actuals: cloned.actuals,
-    eatenItems: cloned.eatenItems,
-    customFoods: cloned.customFoods
-  });
-  const targetMealId = plan.meals?.[0]?.id || 'plan';
-  const lockKey = `${targetMealId}_${ingredient.id}`;
+  const lockKey = ingredient.id;
 
   // Use canonical actuals lock so buildDietMilpModel treats it identically to
   // a committed/recorded portion during the real Solve operation.
   cloned.actuals = {
-    ...plan.actuals,
+    ...(cloned.actuals || {}),
     [lockKey]: {
       actualQuantity: physicalQuantity,
       unit: meta.servingUnit,
       isActual: true
     }
   };
-  cloned.eatenItems = { ...plan.eatenItems };
-  return { cloned, lockKey, targetMealId };
+  cloned.eatenItems = { ...(cloned.eatenItems || {}) };
+  return { cloned, lockKey };
 }
 
 /**
@@ -925,8 +909,7 @@ export function validateMaxConsumptionInputs(foodId, options = {}, customState =
   }
 
   const stateErrors = [
-    ...Validation.validateTargets(s),
-    ...Validation.validateMeals(s)
+    ...Validation.validateTargets(s)
   ];
   if (stateErrors.length > 0) {
     return { valid: false, error: stateErrors[0] };
@@ -962,16 +945,13 @@ export function validateMaxConsumptionInputs(foodId, options = {}, customState =
 }
 
 function computeIngredientServingBounds(ingredient, s, meta, { maxQuantityConstraint, respectBounds }) {
-  const meals = Array.isArray(s.meals) ? s.meals : [];
   const actuals = s.actuals || {};
   const eatenItems = s.eatenItems || {};
   const customFoods = Array.isArray(s.customFoods) ? s.customFoods : [];
 
-  const unrecordedMealsCount = meals.filter((meal, j) => {
-    const a = getActualRecord(meal, ingredient, j, -1, actuals);
-    const e = getEatenItemRecord(meal, ingredient, j, -1, eatenItems);
-    return !resolveMealItemLock(a, e).locked;
-  }).length;
+  const a = getActualRecord(ingredient, actuals);
+  const e = getEatenItemRecord(ingredient, eatenItems);
+  const unrecordedMealsCount = resolveItemLock(a, e).locked ? 0 : 1;
 
   const isMeasuredEaten = customFoods.some(cf =>
     ((cf.amountEaten || 0) > 0 || cf.isCompleted === true) && (
@@ -1141,9 +1121,24 @@ function attachTargetVariableToModel(built, ingredient, macroCheck, meta, bounds
   sVar['macro_reconcile_pos'] = dMacro;
   sVar['macro_reconcile_neg'] = -dMacro;
 
+  const hasIngMin = Boolean(model.constraints['ing_min']);
+  const hasIngMax = Boolean(model.constraints['ing_max']);
+  const targetIdx = Array.isArray(built.ingredients)
+    ? built.ingredients.findIndex(ing => ing && ing.id === ingredient.id)
+    : -1;
+  const alreadyCountedInIngBounds = targetIdx >= 0 && model.constraints[`fix_z_${targetIdx}`]?.equal === 1;
+
   if (fixedServings !== null) {
     model.constraints['target_fixed'] = { equal: fixedServings };
     sVar['target_fixed'] = 1;
+    if (!alreadyCountedInIngBounds && fixedServings > PRECISION.NUMERICAL_ZERO_EPS) {
+      if (hasIngMin) {
+        model.constraints['ing_min'] = { ...model.constraints['ing_min'], min: Math.max(0, model.constraints['ing_min'].min - 1) };
+      }
+      if (hasIngMax) {
+        model.constraints['ing_max'] = { ...model.constraints['ing_max'], max: model.constraints['ing_max'].max - 1 };
+      }
+    }
   } else {
     if (Number.isFinite(bounds.upperServings)) {
       model.constraints['target_upper_cap'] = { max: bounds.upperServings };
@@ -1154,23 +1149,31 @@ function attachTargetVariableToModel(built, ingredient, macroCheck, meta, bounds
     const effectiveMinS = minHardInfo.enforced
       ? Math.max(bounds.minServings, minHardInfo.minServings)
       : bounds.minServings;
-    if (effectiveMinS > 0) {
+    const needsTargetBinary = effectiveMinS > 0 || (!alreadyCountedInIngBounds && (hasIngMin || hasIngMax));
+    if (needsTargetBinary) {
       const derivedUpper = Number.isFinite(bounds.upperServings)
         ? bounds.upperServings
         : deriveTightTargetUpperBound(built, macroCheck, lpThreshold);
       if (Number.isFinite(derivedUpper)) {
-        const tightM = Math.max(derivedUpper, effectiveMinS) * (Number.isFinite(bounds.upperServings) ? 1 : 1.0001);
+        const tightM = Math.max(derivedUpper, effectiveMinS, 1e-6) * (Number.isFinite(bounds.upperServings) ? 1 : 1.0001);
         model.constraints['target_link_max'] = { max: 0 };
-        model.constraints['target_link_min'] = { min: 0 };
         sVar['target_link_max'] = 1;
-        sVar['target_link_min'] = 1;
+        const zTargetEntry = {
+          ...(maximize ? { maxQObj: 0 } : { cost: 0 }),
+          target_link_max: -tightM
+        };
+        if (effectiveMinS > 0) {
+          model.constraints['target_link_min'] = { min: 0 };
+          sVar['target_link_min'] = 1;
+          zTargetEntry.target_link_min = -effectiveMinS;
+        }
+        if (!alreadyCountedInIngBounds) {
+          if (hasIngMin && effectiveMinS > 0) zTargetEntry.ing_min = 1;
+          if (hasIngMax) zTargetEntry.ing_max = 1;
+        }
         model.binaries = model.binaries || {};
         model.binaries['z_target'] = 1;
-        model.variables['z_target'] = {
-          ...(maximize ? { maxQObj: 0 } : { cost: 0 }),
-          target_link_max: -tightM,
-          target_link_min: -effectiveMinS
-        };
+        model.variables['z_target'] = zTargetEntry;
       }
       // If derivedUpper is not finite (e.g. zero-macro water with no bounds),
       // omit arbitrary Big-M so maximize detects true unboundedness honestly.
@@ -1183,49 +1186,6 @@ function attachTargetVariableToModel(built, ingredient, macroCheck, meta, bounds
   }
 
   model.variables['s_target'] = sVar;
-}
-
-function buildFallbackMealModeModel(s, ingredient, meta, bounds, lpThreshold, {
-  maximize = true,
-  fixedServings = null,
-  includeSevenDimErrorModel = true
-} = {}) {
-  const built = buildDietMilpModel(s, {
-    excludeUnrecordedIngredientId: null,
-    includeTotalErrorConstraint: lpThreshold,
-    includeSevenDimErrorModel,
-    timeout: 3000,
-    tolerance: 0
-  });
-  const { model, ingredients } = built;
-  const targetIdx = ingredients.findIndex(ing => String(ing.id).toUpperCase() === String(ingredient.id).toUpperCase());
-  if (targetIdx === -1) return { built, targetVarNames: [] };
-
-  const targetVarNames = [];
-  const targetVar = `x_${targetIdx}`;
-  if (model.variables[targetVar] && !model.constraints[`fix_${targetIdx}`]) targetVarNames.push(targetVar);
-
-  if (maximize) {
-    model.optimize = 'maxQObj';
-    model.opType = 'max';
-    targetVarNames.forEach(vn => {
-      model.variables[vn].maxQObj = 1;
-    });
-  }
-
-  if (fixedServings !== null) {
-    model.constraints['target_meal_sum_fixed'] = { equal: fixedServings };
-    targetVarNames.forEach(vn => {
-      model.variables[vn].target_meal_sum_fixed = 1;
-    });
-  } else if (Number.isFinite(bounds.userMaxServings)) {
-    model.constraints['target_meal_sum_cap'] = { max: bounds.userMaxServings };
-    targetVarNames.forEach(vn => {
-      model.variables[vn].target_meal_sum_cap = 1;
-    });
-  }
-
-  return { built, targetVarNames };
 }
 
 /**
@@ -1414,29 +1374,20 @@ function buildCombinedResultWithTarget(rawResult, built, ingredient, macroCheck,
  * Never alters fixedServings to lower nutritional error.
  */
 function runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
-  fixedServings = null,
-  fallbackMealMode = false
+  fixedServings = null
 } = {}) {
-  const built = fallbackMealMode
-    ? buildFallbackMealModeModel(baseState, ingredient, meta, bounds, null, {
-      maximize: false,
-      fixedServings,
-      includeSevenDimErrorModel: true
-    }).built
-    : buildDietMilpModel(baseState, {
-      excludeUnrecordedIngredientId: ingredient.id,
-      includeTotalErrorConstraint: null,
-      includeSevenDimErrorModel: true,
-      timeout: 3000,
-      tolerance: 0
-    });
+  const built = buildDietMilpModel(baseState, {
+    excludeUnrecordedIngredientId: ingredient.id,
+    includeTotalErrorConstraint: null,
+    includeSevenDimErrorModel: true,
+    timeout: 3000,
+    tolerance: 0
+  });
 
-  if (!fallbackMealMode) {
-    attachTargetVariableToModel(built, ingredient, macroCheck, meta, bounds, {
-      maximize: false,
-      fixedServings
-    });
-  }
+  attachTargetVariableToModel(built, ingredient, macroCheck, meta, bounds, {
+    maximize: false,
+    fixedServings
+  });
 
   const { model } = built;
   const errorTerms = built.errorTermsByNutrient || {};
@@ -1479,8 +1430,8 @@ function runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, 
   }
 
   const rawResult = extractResults(exec.raw, built);
-  const sVal = !fallbackMealMode && typeof exec.raw.s_target === 'number' ? exec.raw.s_target : 0;
-  const fullResult = (!fallbackMealMode && sVal > 0)
+  const sVal = typeof exec.raw.s_target === 'number' ? exec.raw.s_target : 0;
+  const fullResult = sVal > 0
     ? buildCombinedResultWithTarget(rawResult, built, ingredient, macroCheck, meta, sVal, baseState)
     : rawResult;
 
@@ -1520,13 +1471,11 @@ function evaluateCandidateQuantity(qtyInUnit, {
   macroCheck,
   meta,
   bounds,
-  verifiedLimit,
-  fallbackMealMode
+  verifiedLimit
 }) {
   const servings = meta.mode === 'discrete' ? qtyInUnit : (qtyInUnit / meta.servingSize);
   const diag = runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
-    fixedServings: servings,
-    fallbackMealMode
+    fixedServings: servings
   });
 
   if (!diag.feasible || !diag.result) {
@@ -1581,7 +1530,6 @@ function identifyLimitingConstraints({
   verifiedServings,
   verifiedResult,
   threshold,
-  fallbackMealMode,
   isOptimal,
   dataNotices
 }) {
@@ -1628,8 +1576,7 @@ function identifyLimitingConstraints({
     if (meta.mode === 'discrete') {
       const nextServings = verifiedServings + 1;
       const probe = runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
-        fixedServings: nextServings,
-        fallbackMealMode
+        fixedServings: nextServings
       });
       if (!probe.feasible) {
         limits.push(`Next whole serving (${nextServings}) is structurally infeasible under remaining diet bounds.`);
@@ -1651,8 +1598,7 @@ function identifyLimitingConstraints({
       const probeStep = Math.max(0.5, meta.servingSize * 0.1);
       const probeServings = verifiedServings + (probeStep / meta.servingSize);
       const probe = runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
-        fixedServings: probeServings,
-        fallbackMealMode
+        fixedServings: probeServings
       });
       if (!probe.feasible) {
         limits.push('Remaining diet ingredient bounds or meal constraints prevent further compensation.');
@@ -1707,8 +1653,7 @@ function buildTradeoffDiagnostics({
   verifiedServings,
   verifiedMinError,
   verifiedIsOptimal,
-  baselineDiag,
-  fallbackMealMode
+  baselineDiag
 }) {
   const points = [];
   const addPoint = (qty, diag, label) => {
@@ -1759,8 +1704,7 @@ function buildTradeoffDiagnostics({
   for (const q of interiorQtys) {
     const serv = meta.mode === 'discrete' ? q : q / meta.servingSize;
     const d = runMinErrorDiagnostic(baseState, ingredient, macroCheck, meta, bounds, {
-      fixedServings: serv,
-      fallbackMealMode
+      fixedServings: serv
     });
     addPoint(q, d, `${formatQuantity(q)} ${meta.unit}`);
   }
@@ -2350,7 +2294,7 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
   const lpThreshold = threshold > 1e-5 ? threshold - 1e-6 : threshold;
   const verifiedLimit = threshold === 0 ? 1e-6 : threshold + ERROR_TOLERANCE_EPS;
 
-  const withRequestedCheck = (baseOutcome, fallbackFlag = false) => {
+  const withRequestedCheck = (baseOutcome) => {
     if (requestedQuantity === null) return baseOutcome;
     const reqCheck = evaluateRequestedQuantityCheck(requestedQuantity, {
       baseState: s,
@@ -2358,7 +2302,6 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
       meta,
       bounds,
       threshold,
-      fallbackMealMode: fallbackFlag,
       options
     });
     return {
@@ -2506,8 +2449,7 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
   }
 
   // ── STAGE A: Global MILP maximization of s_target subject to 7D total_error <= threshold ──
-  let fallbackMealMode = false;
-  let built = buildDietMilpModel(s, {
+  const built = buildDietMilpModel(s, {
     excludeUnrecordedIngredientId: ingredient.id,
     includeTotalErrorConstraint: lpThreshold,
     includeSevenDimErrorModel: true,
@@ -2519,24 +2461,7 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     lpThreshold
   });
 
-  let exec = executeMilpSolve(built.model);
-  let targetVarNames = [];
-
-  if (!exec.ok && exec.status === 'infeasible' && respectBounds && ingredient.availability !== 'out' && !bounds.isMeasuredEaten && (s.mealConstraints?.minIngredients || 0) > 0) {
-    const fallback = buildFallbackMealModeModel(s, ingredient, meta, bounds, lpThreshold, {
-      maximize: true,
-      includeSevenDimErrorModel: true
-    });
-    if (fallback.targetVarNames.length > 0) {
-      const fbExec = executeMilpSolve(fallback.built.model);
-      if (fbExec.ok) {
-        fallbackMealMode = true;
-        built = fallback.built;
-        exec = fbExec;
-        targetVarNames = fallback.targetVarNames;
-      }
-    }
-  }
+  const exec = executeMilpSolve(built.model);
 
   if (!exec.ok) {
     if (exec.status === 'unbounded' || exec.status === 'solver_error' || exec.status === 'solver_failure' || exec.status === 'invariant_violation') {
@@ -2577,11 +2502,7 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     }
 
     // Distinguish error-threshold infeasibility vs structural hard-constraint infeasibility
-    let diagResult = runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds, { fallbackMealMode: false });
-    if (!diagResult.feasible && respectBounds && ingredient.availability !== 'out' && !bounds.isMeasuredEaten && (s.mealConstraints?.minIngredients || 0) > 0) {
-      const diagFb = runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds, { fallbackMealMode: true });
-      if (diagFb.feasible) diagResult = diagFb;
-    }
+    const diagResult = runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds);
 
     // Compute actual production optimized baseline (State A) so breakdown rows
     // never emit misleading "Unknown" change tags when baseline data is valid.
@@ -2684,12 +2605,10 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     });
   }
 
-  const rawServings = fallbackMealMode
-    ? targetVarNames.reduce((sum, vn) => sum + (Number(exec.raw[vn]) || 0), 0)
-    : (Number(exec.raw.s_target) || 0);
+  const rawServings = Number(exec.raw.s_target) || 0;
 
   const stageARawResult = extractResults(exec.raw, built);
-  const stageAFullResult = (!fallbackMealMode && rawServings > 0)
+  const stageAFullResult = rawServings > 0
     ? buildCombinedResultWithTarget(stageARawResult, built, ingredient, macroCheck, meta, rawServings, s)
     : stageARawResult;
   const stageAError = calculateTotalError(stageAFullResult);
@@ -2709,8 +2628,7 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     macroCheck,
     meta,
     bounds,
-    verifiedLimit,
-    fallbackMealMode
+    verifiedLimit
   };
 
   let verifiedQty = null;
@@ -2960,7 +2878,7 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
       certification: CERTIFICATION_STATUS.FEASIBLE_UNPROVEN,
       terminationReason: isDiscreteExactMiss ? 'discrete_scan_exhausted' : 'search_incomplete',
       message: msg
-    }, fallbackMealMode);
+    });
   }
 
   // Promote production-consistent max & result as headline output while preserving theoreticalMaxQuantity
@@ -2997,16 +2915,14 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
         certification: prodBaseline.certification
       }
       : runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds, {
-        fixedServings: 0,
-        fallbackMealMode
+        fixedServings: 0
       }));
 
   // Keep q=0 min-error baseline for legacy tradeoffPoints while reporting actual baseline in comparison
   const zeroMinErrDiag = prodMaxQty === 0
     ? verifiedOutcome.diag
     : runMinErrorDiagnostic(s, ingredient, macroCheck, meta, bounds, {
-      fixedServings: 0,
-      fallbackMealMode
+      fixedServings: 0
     });
 
   const errorBeforeConsumption = zeroMinErrDiag.feasible && Number.isFinite(zeroMinErrDiag.totalError)
@@ -3027,8 +2943,7 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     verifiedServings,
     verifiedMinError: prodTotalError,
     verifiedIsOptimal: prodMaxEv.isOptimal !== false,
-    baselineDiag: zeroMinErrDiag,
-    fallbackMealMode
+    baselineDiag: zeroMinErrDiag
   });
 
   const dataNotices = Array.from(new Set([
@@ -3050,7 +2965,6 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     verifiedServings,
     verifiedResult: prodResult,
     threshold,
-    fallbackMealMode,
     isOptimal: maxCertified,
     dataNotices
   });
@@ -3155,5 +3069,5 @@ export function findMaxIngredientConsumption(foodId, options = {}, customState =
     estimatedNutrients,
     missingTargetNutrients,
     optimizedResult: prodResult
-  }, fallbackMealMode);
+  });
 }

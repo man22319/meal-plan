@@ -3,31 +3,28 @@
 // ══════════════════════════════════════════
 
 import assert from 'node:assert';
-import { state, DEFAULT_INGREDIENTS, DEFAULT_TARGETS, DEFAULT_MEALS, generateStateFingerprint } from '../src/core/state.js';
+import { state, DEFAULT_INGREDIENTS, DEFAULT_TARGETS, generateStateFingerprint } from '../src/core/state.js';
 import {
   addCustomFood,
   updateCustomFood,
   removeCustomFood,
   aggregateCustomFoods,
   getRemainingTargets,
-  getRemainingMealTarget,
   detectInfeasibleDimensions,
   isValidCustomFoodEntry,
-  resolveMeal,
   normalizeCustomFood,
   validateCustomFood,
   getPlanningValue,
   getRecordedValue,
   recordPartialConsumption,
-  getCustomFoodsForMeal,
-  resolveMealTotals,
+  resolvePlanTotals,
   resolveCustomFoodRangeInput,
   buildCustomFoodPayloadFromForm
 } from '../src/core/customFoods.js';
 import { solveModel } from '../src/solver/solver.js';
 import { UI } from '../src/ui/render.js';
 import { createIntakeSnapshot, recordIntakeSnapshot } from '../src/core/history.js';
-import { calculateAverageIntake, getCombinedHistoryRows } from '../src/core/stats.js';
+import { calculateIntakeStats, getCombinedHistoryRows } from '../src/core/stats.js';
 import { ImportExport } from '../src/io/importExport.js';
 // Global mock solver and localStorage if in Node environment
 import fs from 'node:fs';
@@ -63,15 +60,10 @@ export function runCustomFoodsTestSuite() {
 
   function resetTestState() {
     state.targets = { calories: 2335, protein: 151, carbs: 291, fat: 62 };
-    state.meals = [
-      { id: 'meal_breakfast', name: 'Breakfast', pct: 40 },
-      { id: 'meal_lunch', name: 'Lunch', pct: 20 },
-      { id: 'meal_dinner', name: 'Dinner', pct: 40 }
-    ];
     state.ingredients = [
-      { id: 'ing_chicken', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
-      { id: 'ing_yuca', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fat: 0, minServings: 0, maxServings: 5, quantityMode: 'continuous', availability: 'normal' },
-      { id: 'ing_milk', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fat: 8, minServings: 0, maxServings: 2, quantityMode: 'continuous', availability: 'normal' }
+      { id: 'ing_chicken', name: 'Chicken', servingSize: 100, unit: 'g', calories: 165, protein: 31, carbs: 0, fat: 3.6, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      { id: 'ing_yuca', name: 'Yuca', servingSize: 103, unit: 'g', calories: 180, protein: 3, carbs: 42, fat: 0, minServings: 0, maxServings: 15, quantityMode: 'continuous', availability: 'normal' },
+      { id: 'ing_milk', name: 'Whole Milk', servingSize: 240, unit: 'mL', calories: 150, protein: 8, carbs: 12, fat: 8, minServings: 0, maxServings: 6, quantityMode: 'continuous', availability: 'normal' }
     ];
     state.customFoods = [];
     state.actuals = {};
@@ -89,8 +81,7 @@ export function runCustomFoodsTestSuite() {
     calories: 650,
     protein: 35,
     carbs: 55,
-    fat: 28,
-    meal: 'meal_lunch'
+    fat: 28
   });
 
   assert.ok(res.entry, 'Entry created');
@@ -98,7 +89,7 @@ export function runCustomFoodsTestSuite() {
   assert.strictEqual(res.entry.name, 'Buffalo Chicken Wrap');
   assert.strictEqual(res.entry.calories, 650);
   assert.strictEqual(res.entry.confidence.calories, 'known');
-  assert.strictEqual(res.entry.meal, 'meal_lunch');
+  assert.strictEqual(res.entry.meal, undefined);
 
   // Update
   const updateRes = updateCustomFood(res.entry.id, {
@@ -335,23 +326,21 @@ export function runCustomFoodsTestSuite() {
   console.log('[CF-9] Daily remaining targets use planning values: PASSED');
 }
 
-// ── TEST 10: Meal remaining targets use planning values ──
+// ── TEST 10: Single-plan remaining targets use planning values ──
 {
   resetTestState();
-  const lunchCalTarget = 0.20 * 2335;
   addCustomFood({
-    name: 'Lunch Food',
+    name: 'Midday Food',
     amount: 1,
     unit: 'item',
     calories: 700,
     confidence: { calories: 'estimated' },
-    ranges: { calories: { min: 600, max: 850 } },
-    meal: 'meal_lunch'
+    ranges: { calories: { min: 600, max: 850 } }
   });
-  const lunchRemaining = getRemainingMealTarget('meal_lunch', lunchCalTarget);
-  assert.strictEqual(lunchRemaining.consumed, 725, 'Meal consumed uses planning value 725');
-  assert.strictEqual(lunchRemaining.value, lunchCalTarget - 725, 'Meal remaining subtracts planning value 725');
-  console.log('[CF-10] Meal remaining targets use planning values: PASSED');
+  const planRemaining = getRemainingTargets(state.targets, state.customFoods);
+  assert.strictEqual(planRemaining.calories.consumed, 725, 'Consumed uses planning value 725');
+  assert.strictEqual(planRemaining.calories.value, state.targets.calories - 725, 'Remaining subtracts planning value 725');
+  console.log('[CF-10] Plan remaining targets use planning values: PASSED');
 }
 
 // ── TEST 11: Unknown contributes no numerical constraint ──
@@ -425,8 +414,8 @@ export function runCustomFoodsTestSuite() {
     confidence: { calories: 'estimated' },
     ranges: { calories: { min: 300, max: 400 } } // midpoint 350
   });
-  const planningAgg = aggregateCustomFoods(null, state.customFoods, { usePlanning: true });
-  const recordedAgg = aggregateCustomFoods(null, state.customFoods, { usePlanning: false });
+  const planningAgg = aggregateCustomFoods(state.customFoods, { usePlanning: true });
+  const recordedAgg = aggregateCustomFoods(state.customFoods, { usePlanning: false });
   assert.strictEqual(planningAgg.calories.total, 725 + 350, 'Planning aggregation sums midpoints: 1075');
   assert.strictEqual(recordedAgg.calories.total, 700 + 350, 'Recorded aggregation sums user estimates: 1050');
   console.log('[CF-13] Multiple estimated foods aggregate planning values correctly: PASSED');
@@ -633,8 +622,7 @@ export function runCustomFoodsTestSuite() {
     calories: 650,
     protein: 35,
     carbs: 55,
-    fat: 28,
-    meal: 'meal_lunch'
+    fat: 28
   });
 
   const outcome = solveModel(state);
@@ -667,8 +655,9 @@ export function runCustomFoodsTestSuite() {
   resetTestState();
   const outcome = solveModel(state);
   state.result = outcome.result;
-  state.result.mealResults[0].items[0].isCompleted = true;
-  const eatenIng = state.result.mealResults[0].items[0];
+  const eatenIng = state.result.items[0];
+  eatenIng.eatenQuantity = eatenIng.quantity;
+  eatenIng.isCompleted = true;
 
   const snap = createIntakeSnapshot(state, '2026-09-02');
   assert.ok(snap, 'Snapshot created');
@@ -682,7 +671,8 @@ export function runCustomFoodsTestSuite() {
   assert.strictEqual(snap.totals.proteinUnknown, false);
 
   // When 0 items eaten and 0 custom foods: returns empty snapshot with 0 totals
-  state.result.mealResults[0].items[0].isCompleted = false;
+  eatenIng.eatenQuantity = 0;
+  eatenIng.isCompleted = false;
   const emptySnap = createIntakeSnapshot(state, '2026-09-02');
   assert.ok(emptySnap);
   assert.strictEqual(emptySnap.eatenItemCount, 0);
@@ -707,8 +697,7 @@ export function runCustomFoodsTestSuite() {
     calories: 350,
     protein: 10,
     carbs: 35,
-    fat: 20,
-    meal: null
+    fat: 20
   });
 
   const snap = createIntakeSnapshot(state, '2026-09-02');
@@ -718,8 +707,6 @@ export function runCustomFoodsTestSuite() {
   assert.strictEqual(snap.items[0].ingredientName, 'Avocado Toast');
   assert.strictEqual(snap.items[0].isCustomFood, true);
   assert.strictEqual(snap.items[0].customFoodId, state.customFoods[0].id);
-  assert.strictEqual(snap.items[0].mealName, 'Plan');
-  assert.strictEqual(snap.items[0].mealId, null);
   assert.strictEqual(snap.totals.calories, 350);
   assert.strictEqual(snap.totals.protein, 10);
   assert.strictEqual(snap.totals.carbs, 35);
@@ -734,15 +721,10 @@ export function runCustomFoodsTestSuite() {
   resetTestState();
   const outcome = solveModel(state);
   state.result = outcome.result;
-  state.result.mealResults[0].items[0].isCompleted = true;
-  const eatenIng = state.result.mealResults[0].items[0];
+  const eatenIng = state.result.items[0];
+  eatenIng.eatenQuantity = eatenIng.quantity;
+  eatenIng.isCompleted = true;
   assert.ok(eatenIng.name, 'Eaten ingredient exists');
-
-  // Verify canonical resolveMeal helper
-  assert.strictEqual(resolveMeal('meal_lunch', state.meals)?.name, 'Lunch');
-  assert.strictEqual(resolveMeal('Breakfast', state.meals)?.id, 'meal_breakfast');
-  assert.strictEqual(resolveMeal(null, state.meals), null);
-  assert.strictEqual(resolveMeal('unassigned', state.meals), null);
 
   addCustomFood({
     name: 'Protein Shake',
@@ -751,8 +733,7 @@ export function runCustomFoodsTestSuite() {
     calories: 200,
     protein: 30,
     carbs: 10,
-    fat: 4,
-    meal: 'meal_lunch'
+    fat: 4
   });
 
   const snap = createIntakeSnapshot(state, '2026-09-02');
@@ -763,8 +744,6 @@ export function runCustomFoodsTestSuite() {
   const cfItem = snap.items.find(i => i.isCustomFood);
   assert.ok(ingItem && cfItem, 'Both items present with correct isCustomFood discriminator');
   assert.strictEqual(cfItem.customFoodId, state.customFoods[0].id);
-  assert.strictEqual(cfItem.mealName, 'Lunch');
-  assert.strictEqual(cfItem.mealId, 'meal_lunch');
 
   // Verify combined totals
   const expectedCal = Math.round((ingItem.nutrients.calories + 200) * 100) / 100;
@@ -780,9 +759,9 @@ export function runCustomFoodsTestSuite() {
   resetTestState();
   const outcome = solveModel(state);
   state.result = outcome.result;
-  state.result.mealResults[0].items[0].isCompleted = true; // 1 eaten ingredient
+  state.result.items[0].eatenQuantity = state.result.items[0].quantity;
+  state.result.items[0].isCompleted = true; // 1 eaten ingredient
 
-  // Add 1 food assigned to Breakfast, 1 food assigned to Lunch, 1 unassigned
   addCustomFood({
     name: 'Greek Yogurt',
     amount: 1,
@@ -790,8 +769,7 @@ export function runCustomFoodsTestSuite() {
     calories: 130,
     protein: 15,
     carbs: 9,
-    fat: 4,
-    meal: 'Breakfast'
+    fat: 4
   });
   addCustomFood({
     name: 'Turkey Wrap',
@@ -800,8 +778,7 @@ export function runCustomFoodsTestSuite() {
     calories: 450,
     protein: 28,
     carbs: 40,
-    fat: 16,
-    meal: 'meal_lunch'
+    fat: 16
   });
   addCustomFood({
     name: 'Apple',
@@ -810,8 +787,7 @@ export function runCustomFoodsTestSuite() {
     calories: 95,
     protein: 0.5,
     carbs: 25,
-    fat: 0.3,
-    meal: null
+    fat: 0.3
   });
 
   const snap = createIntakeSnapshot(state, '2026-09-02');
@@ -820,20 +796,9 @@ export function runCustomFoodsTestSuite() {
   assert.strictEqual(snap.eatenItemCount, 4);
 
   // Each custom food represented exactly once
-  const yogurtEntries = snap.items.filter(i => i.ingredientName === 'Greek Yogurt');
-  assert.strictEqual(yogurtEntries.length, 1);
-  assert.strictEqual(yogurtEntries[0].mealName, 'Breakfast');
-  assert.strictEqual(yogurtEntries[0].mealId, 'meal_breakfast');
-
-  const wrapEntries = snap.items.filter(i => i.ingredientName === 'Turkey Wrap');
-  assert.strictEqual(wrapEntries.length, 1);
-  assert.strictEqual(wrapEntries[0].mealName, 'Lunch');
-  assert.strictEqual(wrapEntries[0].mealId, 'meal_lunch');
-
-  const appleEntries = snap.items.filter(i => i.ingredientName === 'Apple');
-  assert.strictEqual(appleEntries.length, 1);
-  assert.strictEqual(appleEntries[0].mealName, 'Plan');
-  assert.strictEqual(appleEntries[0].mealId, null);
+  assert.strictEqual(snap.items.filter(i => i.ingredientName === 'Greek Yogurt').length, 1);
+  assert.strictEqual(snap.items.filter(i => i.ingredientName === 'Turkey Wrap').length, 1);
+  assert.strictEqual(snap.items.filter(i => i.ingredientName === 'Apple').length, 1);
 
   console.log('[CF-24] Multiple Custom Foods & Duplicate Counting Invariant: PASSED');
 }
@@ -844,7 +809,8 @@ export function runCustomFoodsTestSuite() {
   // Case A: 1 eaten ingredient (with protein) + 1 custom food with unknown protein
   const outcome = solveModel(state);
   state.result = outcome.result;
-  state.result.mealResults[0].items[0].isCompleted = true;
+  state.result.items[0].eatenQuantity = state.result.items[0].quantity;
+  state.result.items[0].isCompleted = true;
 
   addCustomFood({
     name: 'Mystery Snack',
@@ -920,7 +886,7 @@ export function runCustomFoodsTestSuite() {
   const valErrors = ImportExport._validate(exportPayload);
   assert.strictEqual(valErrors.length, 0, `Export validation passed without errors: ${valErrors.join(', ')}`);
 
-  // Stats: calculateAverageIntake with null observations
+  // Stats: calculateIntakeStats with null observations
   const intakeHistory = {
     '2026-09-01': {
       date: '2026-09-01',
@@ -936,11 +902,11 @@ export function runCustomFoodsTestSuite() {
     }
   };
 
-  const avg = calculateAverageIntake(intakeHistory, 7, '2026-09-03');
-  assert.strictEqual(avg.count, 3);
-  assert.strictEqual(avg.calories, 2100);
+  const stats = calculateIntakeStats(intakeHistory, 7, '2026-09-03');
+  assert.strictEqual(stats.calories.n, 3);
+  assert.strictEqual(stats.calories.mean, 2100);
   // Average of known observations for protein: (150 + 120) / 2 = 135
-  assert.strictEqual(avg.protein, 135, 'Protein average ignores null observation and averages known');
+  assert.strictEqual(stats.protein.mean, 135, 'Protein average ignores null observation and averages known');
 
   // getCombinedHistoryRows
   const rows = getCombinedHistoryRows({}, intakeHistory);
@@ -1055,7 +1021,7 @@ export function runCustomFoodsTestSuite() {
     calories: null,
     ranges: { calories: [400, 600] }
   });
-  const aggPlanning = aggregateCustomFoods(null, state.customFoods, { usePlanning: true });
+  const aggPlanning = aggregateCustomFoods(state.customFoods, { usePlanning: true });
   assert.strictEqual(aggPlanning.calories.total, 500, 'Planning aggregation uses midpoint 500');
   assert.strictEqual(aggPlanning.calories.hasUnknown, false, 'Range-only food does not trigger hasUnknown in planning');
 
@@ -1116,10 +1082,9 @@ export function runCustomFoodsTestSuite() {
   console.log('[CF-28] Custom Food Partial Consumption Cumulative Accounting: PASSED');
 }
 
-// ── TEST 29: Meal-Level Accounting, Partitioning & UI Card Scope Reconciliation ──
+// ── TEST 29: Single-Plan Custom-Food Accounting & UI Card Scope Reconciliation ──
 {
   resetTestState();
-  // Assign custom foods by ID, case-insensitive name, and stale/unassigned
   addCustomFood({
     name: 'Oat Shake',
     amount: 1,
@@ -1127,8 +1092,7 @@ export function runCustomFoodsTestSuite() {
     calories: 320,
     protein: 24,
     carbs: 36,
-    fat: 8,
-    meal: 'breakfast' // case-insensitive meal name
+    fat: 8
   });
   addCustomFood({
     name: 'Mystery Dressing',
@@ -1137,38 +1101,22 @@ export function runCustomFoodsTestSuite() {
     calories: 120,
     protein: null, // unknown protein!
     carbs: 2,
-    fat: 12,
-    meal: 'meal_lunch'
+    fat: 12
   });
   addCustomFood({
-    name: 'Orphan Snack',
+    name: 'Snack Bar',
     amount: 1,
     unit: 'bar',
     calories: 200,
     protein: 10,
     carbs: 25,
-    fat: 6,
-    meal: 'deleted_meal_id'
+    fat: 6
   });
 
-  // Partitioning invariant: every custom food belongs to at most 1 meal or unassigned
-  const bfCf = getCustomFoodsForMeal(state.meals[0], state.customFoods, state.meals);
-  const luCf = getCustomFoodsForMeal(state.meals[1], state.customFoods, state.meals);
-  const dnCf = getCustomFoodsForMeal(state.meals[2], state.customFoods, state.meals);
-  const unCf = state.customFoods.filter(cf => !state.meals.some(m => getCustomFoodsForMeal(m, [cf], state.meals).length));
-  assert.strictEqual(bfCf.length, 1);
-  assert.strictEqual(bfCf[0].name, 'Oat Shake');
-  assert.strictEqual(luCf.length, 1);
-  assert.strictEqual(luCf[0].name, 'Mystery Dressing');
-  assert.strictEqual(dnCf.length, 0);
-  assert.strictEqual(unCf.length, 1);
-  assert.strictEqual(unCf[0].name, 'Orphan Snack');
-
-  // Meal remaining target recognizes case-insensitive meal assignment
-  const bfFullTarget = 0.4 * state.targets.calories; // 934
-  const bfRem = getRemainingMealTarget(state.meals[0], bfFullTarget, state.customFoods, { meals: state.meals });
-  assert.strictEqual(bfRem.consumed, 320);
-  assert.ok(Math.abs(bfRem.value - (bfFullTarget - 320)) < 1e-6);
+  const remTargets = getRemainingTargets(state.targets, state.customFoods);
+  assert.strictEqual(remTargets.calories.consumed, 640);
+  assert.ok(Math.abs(remTargets.calories.value - (state.targets.calories - 640)) < 1e-6);
+  assert.strictEqual(remTargets.protein.known, false);
 
   // Solve and verify UI.renderResults() displays matching scopes
   const outcome = solveModel(state);
@@ -1211,35 +1159,28 @@ export function runCustomFoodsTestSuite() {
   try {
     UI.renderResults({ scroll: false });
     const cardsHtml = domMap.get('meal-result-cards').innerHTML;
-    const planHtml = domMap.get('meal-result-cards').innerHTML;
     const summaryHtml = domMap.get('daily-summary').innerHTML;
 
-    const bfMeal = state.result.mealResults[0];
-    const bfResolved = resolveMealTotals(bfMeal, state.customFoods, state.meals);
-    const expectedBfCal = Math.round(bfResolved.combinedTotals.calories);
-    const expectedBfTarget = Math.round(bfMeal.targetCalories);
-    const expectedBfOpt = Math.round(bfResolved.optimizedTotals.calories);
-    const expectedBfRem = Math.round(bfResolved.remainingTargetCalories);
+    const resolved = resolvePlanTotals(state.result, state.customFoods);
+    const expectedCal = Math.round(resolved.combinedTotals.calories);
+    const expectedTarget = Math.round(resolved.targetCalories);
+    const expectedOpt = Math.round(resolved.optimizedTotals.calories);
+    const expectedRem = Math.round(resolved.remainingTargetCalories);
 
-    assert.ok(cardsHtml.includes(`<span class="result-cal-actual">${expectedBfCal}</span>`),
-      `Breakfast card must show combined calories ${expectedBfCal}`);
-    assert.ok(cardsHtml.includes(`<span class="result-cal-target">/ ${expectedBfTarget} kcal</span>`),
-      `Breakfast card must show full target ${expectedBfTarget}`);
-    assert.ok(cardsHtml.includes(`Optimized: ${expectedBfOpt} / ${expectedBfRem} kcal · Custom: 320 kcal`),
-      'Breakfast card must label optimized vs remaining target and custom calories');
+    assert.ok(cardsHtml.includes(`<span class="result-cal-actual">${expectedCal}</span>`),
+      `Plan card must show combined calories ${expectedCal}`);
+    assert.ok(cardsHtml.includes(`<span class="result-cal-target">/ ${expectedTarget} kcal</span>`),
+      `Plan card must show full target ${expectedTarget}`);
+    assert.ok(cardsHtml.includes(`Optimized: ${expectedOpt} / ${expectedRem} kcal · Custom: 640 kcal`),
+      'Plan card must label optimized vs remaining target and custom calories');
 
-    // Lunch has unknown protein on Mystery Dressing -> shows ≥ or — without fabricating 0
-    const luMeal = state.result.mealResults[1];
-    assert.strictEqual(luMeal.proteinUnknown, true);
-    if (luMeal.items.length === 0) {
-      assert.strictEqual(luMeal.protein, null, 'No optimizer items + unknown custom protein must remain null');
-    } else {
-      assert.ok(cardsHtml.includes(`≥${luMeal.protein.toFixed(1)}<span class="unit">g</span>`),
-        'Mixed optimizer + unknown custom protein must display ≥ prefix');
-    }
+    // Unknown protein on Mystery Dressing -> shows ≥ prefix without fabricating 0
+    assert.strictEqual(resolved.combinedTotals.proteinUnknown, true);
+    assert.ok(cardsHtml.includes(`≥${resolved.combinedTotals.protein.toFixed(1)}<span class="unit">g</span>`),
+      'Mixed optimizer + unknown custom protein must display ≥ prefix');
 
-    // Stale/unrecognized meal custom food appears in Plan card
-    assert.ok(planHtml.includes('Orphan Snack'), 'Stale-meal custom food rendered in plan card');
+    assert.ok(cardsHtml.includes('Oat Shake') && cardsHtml.includes('Mystery Dressing') && cardsHtml.includes('Snack Bar'),
+      'All custom foods rendered in plan card');
     assert.ok(
       summaryHtml.includes('daily-summary-table') &&
       summaryHtml.includes('Custom') &&
@@ -1253,7 +1194,7 @@ export function runCustomFoodsTestSuite() {
     global.document = prevDoc;
   }
 
-  console.log('[CF-29] Meal-Level Accounting, Partitioning & UI Card Scope Reconciliation: PASSED');
+  console.log('[CF-29] Single-Plan Accounting & UI Card Scope Reconciliation: PASSED');
 }
 
 // ── TEST 30: Custom Meal Min/Max with Optional Estimate & Midpoint Auto-Calculation (Feature 7) ──
@@ -1322,7 +1263,6 @@ export function runCustomFoodsTestSuite() {
     name: 'Restaurant Bowl',
     amountRaw: '1',
     unit: 'bowl',
-    meal: 'meal_lunch',
     nutrients: {
       calories: { estimateRaw: '', minRaw: '550', maxRaw: '750', mode: 'estimated' },
       protein: { estimateRaw: '40', minRaw: '35', maxRaw: '48', mode: 'estimated' },
@@ -1400,7 +1340,6 @@ export function runCustomFoodsTestSuite() {
   makeMockInput('cf-input-name', 'Cafe Sandwich');
   makeMockInput('cf-input-amount', '1');
   makeMockInput('cf-input-unit', 'sandwich');
-  makeMockInput('cf-select-meal', 'meal_lunch');
   makeMockInput('cf-macro-cal', ''); // BLANK ESTIMATE!
   makeMockInput('cf-range-min-cal', '520');
   makeMockInput('cf-range-max-cal', '680');
@@ -1437,7 +1376,6 @@ export function runCustomFoodsTestSuite() {
 
   // Reset state back to defaults so other test suites are clean
   state.targets = JSON.parse(JSON.stringify(DEFAULT_TARGETS));
-  state.meals = JSON.parse(JSON.stringify(DEFAULT_MEALS));
   state.ingredients = JSON.parse(JSON.stringify(DEFAULT_INGREDIENTS));
   state.customFoods = [];
   state.actuals = {};

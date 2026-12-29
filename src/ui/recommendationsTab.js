@@ -368,16 +368,15 @@ export function renderRecommendationsTab() {
   // ── 2. Plan Adjustments HTML (Compact, Responsive ≤440px, Monochrome) ──
   let planHtml = '';
   if (planRecs.length > 0) {
-    const baselineResultRef = (!isStale && state.result?.mealResults)
+    const baselineResultRef = (!isStale && Array.isArray(state.result?.items))
       ? state.result
-      : (cache.baselineResult?.mealResults ? cache.baselineResult : null);
+      : (Array.isArray(cache.baselineResult?.items) ? cache.baselineResult : null);
     const rawNowTotals = cache.baselineSummary?.totals || baselineResultRef?.combinedTotals || baselineResultRef?.totals || null;
     const nowTotals = resolveCompletePlanTotals(
       baselineResultRef,
       rawNowTotals,
       state.ingredients,
-      state.customFoods,
-      state.meals
+      state.customFoods
     );
     const simByCandId = new Map();
     if (Array.isArray(cache.rawSimulations)) {
@@ -416,8 +415,7 @@ export function renderRecommendationsTab() {
         afterResult,
         rec.afterTotals || null,
         state.ingredients,
-        state.customFoods,
-        state.meals
+        state.customFoods
       );
 
       const nutRows = buildPlanAdjustmentNutritionRows(nowTotals, afterTotals, state.targets, state.targetModes);
