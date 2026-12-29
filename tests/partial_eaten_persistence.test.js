@@ -7,9 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { state, RESULT_KEY } from '../src/core/state.js';
-import { Optimization } from '../src/core/solver.js';
+import { markIngredientEaten, toggleIngredientEaten } from '../src/core/consumptionActions.js';
 import { distributeConsolidatedEaten } from '../src/core/consumption.js';
 import { Persistence } from '../src/io/persistence.js';
+import { StateStorage } from '../src/io/saveState.js';
 import { UI } from '../src/ui/render.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -175,9 +176,9 @@ export function runPartialEatenPersistenceTestSuite() {
 
   test('Fully consumed EATEN (g) and DRANK (mL) survive reload', () => {
     setupFixture();
-    Optimization.toggleIngredientEaten('meal_b', 'ing_chk');
-    Optimization.toggleIngredientEaten('meal_b', 'ing_milk');
-    Persistence.save();
+    toggleIngredientEaten('meal_b', 'ing_chk');
+    toggleIngredientEaten('meal_b', 'ing_milk');
+    StateStorage.save();
     simulateReload();
 
     const chk = state.result.mealResults[0].items[0];
@@ -203,8 +204,8 @@ export function runPartialEatenPersistenceTestSuite() {
     assert.strictEqual(state.result.mealResults[0].items[0].isCompleted, false);
 
     // User presses and holds to explicitly toggle (already locked -> unmarks, so re-seed partial & mark)
-    Optimization.markIngredientEaten('meal_b', 'ing_chk');
-    Persistence.save();
+    markIngredientEaten('meal_b', 'ing_chk');
+    StateStorage.save();
 
     const stored = JSON.parse(global.localStorage.getItem(RESULT_KEY));
     assert.strictEqual(stored.eatenItems.meal_b_ing_chk.isLocked, true);
@@ -227,8 +228,8 @@ export function runPartialEatenPersistenceTestSuite() {
   test('Partially consumed liquid (120/240 mL) marked retains lock and quantities after reload', () => {
     setupFixture();
     distributeConsolidatedEaten('ing_milk', 120, state.result.mealResults, state.eatenItems);
-    Optimization.markIngredientEaten('meal_b', 'ing_milk');
-    Persistence.save();
+    markIngredientEaten('meal_b', 'ing_milk');
+    StateStorage.save();
     simulateReload();
 
     const milk = state.result.mealResults[0].items[1];
@@ -248,8 +249,8 @@ export function runPartialEatenPersistenceTestSuite() {
     chk.plannedQuantity = 100;
     state.actuals.meal_b_ing_chk = { actualQuantity: 50, plannedQuantityAtRecord: 100 };
 
-    Optimization.markIngredientEaten('meal_b', 'ing_chk');
-    Persistence.save();
+    markIngredientEaten('meal_b', 'ing_chk');
+    StateStorage.save();
     simulateReload();
 
     const loaded = state.result.mealResults[0].items[0];
@@ -265,7 +266,7 @@ export function runPartialEatenPersistenceTestSuite() {
   test('Partial consumption stays locked with isCompleted=false after reload', () => {
     setupFixture();
     distributeConsolidatedEaten('ing_chk', 50, state.result.mealResults, state.eatenItems);
-    Persistence.save();
+    StateStorage.save();
     simulateReload();
 
     const chk = state.result.mealResults[0].items[0];
@@ -286,7 +287,7 @@ export function runPartialEatenPersistenceTestSuite() {
       plannedServings: 1,
       remainingServings: 0.5
     };
-    Persistence.save();
+    StateStorage.save();
     simulateReload();
 
     const chk = state.result.mealResults[0].items[0];
@@ -329,7 +330,7 @@ export function runPartialEatenPersistenceTestSuite() {
         fat: 0.6
       }
     ];
-    Persistence.save();
+    StateStorage.save();
     simulateReload();
     const cfPartial = state.customFoods.find(cf => cf.id === 'cf_marked');
     const cfFull = state.customFoods.find(cf => cf.id === 'cf_full');
@@ -350,9 +351,9 @@ export function runPartialEatenPersistenceTestSuite() {
     distributeConsolidatedEaten('ing_milk', 120, state.result.mealResults, state.eatenItems);
     // Breakfast milk: 120/240 (partial)
 
-    Optimization.markIngredientEaten('meal_l', 'ing_chk');
-    Optimization.markIngredientEaten('meal_b', 'ing_milk');
-    Persistence.save();
+    markIngredientEaten('meal_l', 'ing_chk');
+    markIngredientEaten('meal_b', 'ing_milk');
+    StateStorage.save();
     simulateReload();
 
     const bChk = state.result.mealResults[0].items[0];
@@ -369,8 +370,8 @@ export function runPartialEatenPersistenceTestSuite() {
     assert.strictEqual(lChk.eatenQuantity, 50);
 
     // Unmarking lunch chicken does not affect breakfast milk or breakfast chicken
-    Optimization.toggleIngredientEaten('meal_l', 'ing_chk');
-    Persistence.save();
+    toggleIngredientEaten('meal_l', 'ing_chk');
+    StateStorage.save();
     simulateReload();
 
     assert.strictEqual(state.result.mealResults[0].items[0].isCompleted, true);
@@ -383,9 +384,9 @@ export function runPartialEatenPersistenceTestSuite() {
   test('Rapid successive toggles create no duplicate records and end in consistent persisted state', () => {
     setupFixture();
     distributeConsolidatedEaten('ing_chk', 50, state.result.mealResults, state.eatenItems);
-    Optimization.toggleIngredientEaten('meal_b', 'ing_chk'); // already locked -> unmark
-    Optimization.toggleIngredientEaten('meal_b', 'ing_chk'); // mark full 100g
-    Persistence.save();
+    toggleIngredientEaten('meal_b', 'ing_chk'); // already locked -> unmark
+    toggleIngredientEaten('meal_b', 'ing_chk'); // mark full 100g
+    StateStorage.save();
     assert.strictEqual(Object.keys(state.eatenItems).filter(k => k.includes('ing_chk')).length, 1);
 
     simulateReload();
@@ -403,7 +404,7 @@ export function runPartialEatenPersistenceTestSuite() {
       meal_b_ing_chk: { eatenQuantity: 'invalid', plannedQuantity: 100 },
       meal_b_ing_milk: { eatenQuantity: -10, plannedQuantity: 240 }
     };
-    Persistence.save();
+    StateStorage.save();
     simulateReload();
 
     assert.strictEqual(state.result.mealResults[0].items[0].isCompleted, false);
@@ -446,7 +447,7 @@ export function runPartialEatenPersistenceTestSuite() {
       setupFixture();
       distributeConsolidatedEaten('ing_chk', 50, state.result.mealResults, state.eatenItems);
       distributeConsolidatedEaten('ing_milk', 120, state.result.mealResults, state.eatenItems);
-      Persistence.save();
+      StateStorage.save();
       simulateReload();
 
       UI.renderResults({ scroll: false });

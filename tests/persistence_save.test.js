@@ -12,20 +12,20 @@ test('a failed save reports the error and leaves stored data unchanged', async (
     },
     removeItem: (k) => store.delete(k)
   };
-  const { Persistence } = await import('../src/io/persistence.js');
+  const { StateStorage } = await import('../src/io/saveState.js');
   const { state } = await import('../src/core/state.js');
 
-  assert.equal(Persistence.save(), true);
+  assert.equal(StateStorage.save(), true);
   const before = [...store].sort();
 
   let reported = false;
-  Persistence.onSaveError = () => { reported = true; };
+  StateStorage.onSaveError = () => { reported = true; };
   state.targets = { ...state.targets, calories: 1234 };
   full = true;
   const originalError = console.error;
   console.error = () => {};
   try {
-    assert.equal(Persistence.save(), false);
+    assert.equal(StateStorage.save(), false);
   } finally {
     console.error = originalError;
   }

@@ -36,8 +36,11 @@ import {
   DEFAULT_INGREDIENTS,
   resolvePreference
 } from '../src/core/state.js';
-import { solveModel, Optimization } from '../src/core/solver.js';
-import { Persistence, ImportExport } from '../src/io/persistence.js';
+import { solveModel, Optimization } from '../src/solver/solver.js';
+import { markIngredientEaten } from '../src/core/consumptionActions.js';
+import { Persistence } from '../src/io/persistence.js';
+import { StateStorage } from '../src/io/saveState.js';
+import { ImportExport } from '../src/io/importExport.js';
 import { recordIntakeSnapshot, createIntakeSnapshot } from '../src/core/history.js';
 import { UI } from '../src/ui/render.js';
 
@@ -137,7 +140,7 @@ export function runIngredientPreferenceTestSuite() {
     state.ingredients[1].preference = 'not_preferred';
     state.ingredients[2].preference = 'neutral';
     state.weights.preference = 0.25;
-    Persistence.save();
+    StateStorage.save();
 
     // Mutate in memory then reload
     state.ingredients.forEach(i => { i.preference = 'neutral'; });
@@ -151,7 +154,7 @@ export function runIngredientPreferenceTestSuite() {
 
     // Explicit weight 0 persists cleanly across reload
     state.weights.preference = 0;
-    Persistence.save();
+    StateStorage.save();
     state.weights.preference = 0.5;
     Persistence.load();
     assert.strictEqual(state.weights.preference, 0, 'Zero preference weight must persist cleanly without reverting to default');
@@ -159,7 +162,7 @@ export function runIngredientPreferenceTestSuite() {
     // Reset classification back to Neutral
     state.ingredients[0].preference = 'neutral';
     state.ingredients[1].preference = 'neutral';
-    Persistence.save();
+    StateStorage.save();
     Persistence.load();
     assert.strictEqual(state.ingredients[0].preference, 'neutral');
     assert.strictEqual(state.ingredients[1].preference, 'neutral');
@@ -288,7 +291,7 @@ export function runIngredientPreferenceTestSuite() {
     const origPrefs = state.ingredients.map(i => i.preference);
     const solve1 = Optimization.solve({ preserveActuals: false });
     assert.ok(solve1.result, 'Initial solve succeeds');
-    Optimization.markIngredientEaten(state.meals[0].id, state.ingredients[0].id);
+    markIngredientEaten(state.meals[0].id, state.ingredients[0].id);
     Optimization.recordActual(state.meals[0].id, state.ingredients[0].id, 150, 100);
     const snap = createIntakeSnapshot(state, '2026-12-10');
     if (snap) recordIntakeSnapshot(state.intakeHistory, snap, { allowOverwrite: true });

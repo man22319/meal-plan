@@ -13,13 +13,14 @@ import {
   resolveAvailability,
   resolvePreference,
   generateStateFingerprint
-} from './state.js';
-import { calculateTotalError } from './maxConsumption.js';
-import { detectInfeasibleDimensions } from './customFoods.js';
-import { ADDITIONAL_NUTRIENTS, parseOptionalNutrient } from './nutrients.js';
-import { PRECISION } from './precision.js';
-import { formatServingLabel } from './units.js';
-import { mathFrac, mathSymbol } from './mathRender.js';
+} from '../core/state.js';
+import { calculateTotalError } from '../core/nutrientError.js';
+import { detectInfeasibleDimensions } from '../core/customFoods.js';
+import { ADDITIONAL_NUTRIENTS, parseOptionalNutrient } from '../core/nutrients.js';
+import { PRECISION } from '../core/precision.js';
+import { formatServingLabel } from '../core/units.js';
+import { mathFrac, mathSymbol } from '../core/mathRender.js';
+import { computeMipGap } from './solverExecution.js';
 
 const MACROS = ['calories', 'protein', 'carbs', 'fat'];
 
@@ -552,27 +553,6 @@ export function computeNutritionalSolutionDiagnostics(result, built, raw, custom
     preferenceEnabled: prefWeight > 0,
     preferenceContribution
   };
-}
-
-export function getVendorComputeMipGap(solverInstance = null) {
-  const fn = solverInstance?.computeMipGap
-    || (typeof globalThis !== 'undefined' && globalThis.solver?.computeMipGap)
-    || (typeof window !== 'undefined' && window.solver?.computeMipGap)
-    || null;
-  if (typeof fn !== 'function') {
-    throw new Error('Vendor solver computeMipGap helper is not loaded.');
-  }
-  return fn;
-}
-
-export function computeMipGap(incumbent, bound, {
-  isMin = true,
-  absTol = 0,
-  relTol = 0,
-  solverInstance = null
-} = {}) {
-  const fn = getVendorComputeMipGap(solverInstance);
-  return fn(incumbent, bound, isMin, absTol, relTol);
 }
 
 export function computeRelativeGapFraction(incumbent, bound, absGap, solverInstance = null) {

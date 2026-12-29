@@ -11,7 +11,7 @@ import { URL } from 'node:url';
   global.solver = box.solver;
 }
 
-const { solveModel } = await import('../src/core/solver.js');
+const { solveModel } = await import('../src/solver/solver.js');
 const { state: defaultState } = await import('../src/core/state.js');
 const { simulateCandidate } = await import('../src/recommendation/simulation.js');
 const { rankRecommendations } = await import('../src/recommendation/scoring.js');

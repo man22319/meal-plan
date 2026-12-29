@@ -4,6 +4,7 @@
 
 import { state } from '../src/core/state.js';
 import { Persistence } from '../src/io/persistence.js';
+import { StateStorage } from '../src/io/saveState.js';
 import { recordWeightEntry } from '../src/core/history.js';
 
 // Setup mock localStorage
@@ -60,7 +61,7 @@ console.log('══════════════════════�
 
 // ── TEST 3: Persistence and Restoration ──
 {
-  Persistence.save();
+  StateStorage.save();
   assert('Weights stored in localStorage', !!store['macroSolver_weights']);
 
   // Reset in-memory state and reload from storage

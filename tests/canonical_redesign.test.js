@@ -26,9 +26,9 @@ import {
   buildCustomFoodPayloadFromForm,
   recordPartialConsumption
 } from '../src/core/customFoods.js';
-import { formatDailySummary } from '../src/core/formatters.js';
-import { Optimization } from '../src/core/solver.js';
-import { getStatsForNerdsSnapshot } from '../src/core/solverStats.js';
+import { formatDailySummary } from '../src/core/reportFormatters.js';
+import { applyConsolidatedToIngredients } from '../src/core/consumptionActions.js';
+import { getStatsForNerdsSnapshot } from '../src/solver/solverStats.js';
 import { state } from '../src/core/state.js';
 import { UI } from '../src/ui/render.js';
 
@@ -397,7 +397,7 @@ export function runCanonicalRedesignTestSuite() {
     };
 
     // Apply partial consumption of 1 serving (= 325 mL) on Mocha Shake
-    Optimization.applyConsolidatedToIngredients('mocha', 325);
+    applyConsolidatedToIngredients('mocha', 325);
     UI.renderResults({ scroll: false });
 
     const cardsHtml = elements['meal-result-cards'].innerHTML;

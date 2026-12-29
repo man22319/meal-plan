@@ -11,10 +11,12 @@ import {
   distributeConsolidatedEaten,
   getConsolidatedEaten
 } from '../src/core/consumption.js';
-import { Optimization } from '../src/core/solver.js';
-import { formatDailySummary } from '../src/core/formatters.js';
+import { unmarkAllIngredientsEaten, applyConsolidatedToIngredients } from '../src/core/consumptionActions.js';
+import { formatDailySummary } from '../src/core/reportFormatters.js';
 import { Persistence } from '../src/io/persistence.js';
-import { UI, isLiquidUnit, getConsumptionLabels } from '../src/ui/render.js';
+import { StateStorage } from '../src/io/saveState.js';
+import { UI } from '../src/ui/render.js';
+import { isLiquidUnit, getConsumptionLabels } from '../src/ui/resultsSection.js';
 import { createCustomFoodFromIngredient, recordPartialConsumption } from '../src/core/customFoods.js';
 
 // Global mock solver and localStorage if in Node environment
@@ -492,7 +494,7 @@ export function runConsumptionTestSuite() {
       totals: { calories: 165, protein: 31, carbs: 0, fat: 3.6 },
       deviations: { calories: { absolute: 0, percentage: 0 }, protein: { absolute: 0, percentage: 0 }, carbs: { absolute: 0, percentage: 0 }, fat: { absolute: 0, percentage: 0 } }
     };
-    Persistence.save();
+    StateStorage.save();
     assert.strictEqual(global.localStorage.getItem('macroSolver_ateSoFar'), null, 'save() must stop writing CONSUMPTION_KEY');
 
     // Seed legacy localStorage key and reload
@@ -682,7 +684,7 @@ export function runConsumptionTestSuite() {
     };
     state.eatenItems = {};
 
-    Optimization.applyConsolidatedToIngredients('ing_rice', 150);
+    applyConsolidatedToIngredients('ing_rice', 150);
 
     // Breakfast Rice: planned 120, allocated 120 -> isCompleted = true
     const bRice = state.result.mealResults[0].items[0];
@@ -719,7 +721,7 @@ export function runConsumptionTestSuite() {
       ]
     };
 
-    Optimization.unmarkAllIngredientsEaten();
+    unmarkAllIngredientsEaten();
 
     assert.strictEqual(Object.keys(state.eatenItems).length, 0, 'eatenItems must be completely cleared');
     assert.strictEqual(state.result.mealResults[0].items[0].isCompleted, false);

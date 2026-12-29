@@ -28,7 +28,8 @@ import {
   scoreIngredientGroceryUtility
 } from '../src/recommendation/grocery.js';
 import { formatResult } from '../src/recommendation/recommendation.js';
-import { UI, formatGroceryCardSolverMeta } from '../src/ui/render.js';
+import { UI } from '../src/ui/render.js';
+import { formatGroceryCardSolverMeta } from '../src/ui/recommendationsFormat.js';
 import { generateStateFingerprint } from '../src/core/state.js';
 
 function makeResult(stage1Dev = 0, calErr = 0, ingId = 'ing_a', ingName = 'Food A', servings = 1) {

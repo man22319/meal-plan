@@ -3,23 +3,25 @@
 // ══════════════════════════════════════════
 
 import {
-  formatDailySummary,
-  formatWeightAndNutritionSummary,
-  formatWeightTrendAndHistorySummary,
-  formatNutritionalTrendSummary,
-  formatNutritionalSummary,
   formatPercent,
   formatCalorieDeviation,
   formatMacroDeviation,
   formatDeltaJ,
-  formatNutritionalTrendComparison,
   formatDateMMDDYYYY,
   formatDateLongWithWeekday,
   formatTime12h,
   formatDateTime12h,
   formatDateTimeLong12h
 } from '../src/core/formatters.js';
-import { solveModel } from '../src/core/solver.js';
+import {
+  formatDailySummary,
+  formatWeightAndNutritionSummary,
+  formatWeightTrendAndHistorySummary,
+  formatNutritionalTrendSummary,
+  formatNutritionalSummary,
+  formatNutritionalTrendComparison
+} from '../src/core/reportFormatters.js';
+import { solveModel } from '../src/solver/solver.js';
 import { addCustomFood } from '../src/core/customFoods.js';
 import { state, DEFAULT_TARGETS, DEFAULT_MEALS, DEFAULT_INGREDIENTS } from '../src/core/state.js';
 import fs from 'node:fs';

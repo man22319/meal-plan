@@ -26,7 +26,9 @@ import {
 } from '../src/core/units.js';
 import { state } from '../src/core/state.js';
 import { Validation } from '../src/core/validation.js';
-import { Persistence, ImportExport } from '../src/io/persistence.js';
+import { Persistence } from '../src/io/persistence.js';
+import { StateStorage } from '../src/io/saveState.js';
+import { ImportExport } from '../src/io/importExport.js';
 import { UI } from '../src/ui/render.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -432,7 +434,7 @@ export function runAppraiserTestSuite() {
       { id: 'DENS2', name: 'Oats', servingSize: 40, unit: 'g', calories: 150, protein: 5, carbs: 27, fat: 3 }
     ];
     assert.strictEqual(Validation.validateIngredients().length, 0);
-    Persistence.save();
+    StateStorage.save();
     state.ingredients = [];
     Persistence.load();
     assert.strictEqual(state.ingredients[0].density, 1.03);
@@ -620,7 +622,7 @@ export function runAppraiserTestSuite() {
       { id: 'ABCD', name: 'Oats', servingSize: 40, unit: 'g', calories: 150, protein: 5, carbs: 27, fiber: 4, fat: 3, sodium: 0, potassium: '' }
     ];
     assert.strictEqual(Validation.validateIngredients().length, 0);
-    Persistence.save();
+    StateStorage.save();
     state.ingredients = [];
     Persistence.load();
     assert.strictEqual(state.ingredients[0].fiber, 4);

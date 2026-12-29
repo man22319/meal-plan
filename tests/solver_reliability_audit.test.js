@@ -24,23 +24,26 @@ if (typeof global.solver === 'undefined') {
   global.solver = createFreshSolver();
 }
 
+const { solveModel } = await import('../src/solver/solver.js');
 const {
   buildDietMilpModel,
-  solveModel,
-  extractResults,
-  isMeaningfulSolverQuantity,
-  sortIngredientsCanonically,
-  combineTwoStageOutcome,
-  CERTIFICATION_STATUS
-} = await import('../src/core/solver.js');
+  sortIngredientsCanonically
+} = await import('../src/solver/solverModel.js');
+const {
+  CERTIFICATION_STATUS,
+  combineTwoStageOutcome
+} = await import('../src/solver/solverExecution.js');
+const { extractResults } = await import('../src/solver/solverResult.js');
+const { isMeaningfulSolverQuantity } = await import('../src/core/minQuantity.js');
 const {
   collectSolveTelemetry,
   resetSolverTelemetry
-} = await import('../src/core/solverStats.js');
+} = await import('../src/solver/solverStats.js');
 const { aggregateIngredients } = await import('../src/core/consumption.js');
-const { formatDailySummary } = await import('../src/core/formatters.js');
+const { formatDailySummary } = await import('../src/core/reportFormatters.js');
 const { state } = await import('../src/core/state.js');
-const { UI, formatSolveStatusLine } = await import('../src/ui/render.js');
+const { UI } = await import('../src/ui/render.js');
+const { formatSolveStatusLine } = await import('../src/ui/resultsSection.js');
 
 const exportData = JSON.parse(fs.readFileSync(path.join(ROOT, 'ingredients.json'), 'utf8'));
 const dec19 = exportData.intakeHistory['2026-12-19'];

@@ -4,10 +4,13 @@
 
 import { state, generateId } from './core/state.js';
 import { hasAnyConsumptionState } from './core/consumptionLock.js';
-import { Optimization } from './core/solver.js';
-import { resetSolverTelemetry } from './core/solverStats.js';
-import { formatDailySummary, formatWeightTrendAndHistorySummary, formatNutritionalTrendSummary } from './core/formatters.js';
-import { Persistence, ImportExport } from './io/persistence.js';
+import { Optimization } from './solver/solver.js';
+import { unmarkAllIngredientsEaten } from './core/consumptionActions.js';
+import { resetSolverTelemetry } from './solver/solverStats.js';
+import { formatDailySummary, formatWeightTrendAndHistorySummary, formatNutritionalTrendSummary } from './core/reportFormatters.js';
+import { Persistence } from './io/persistence.js';
+import { StateStorage } from './io/saveState.js';
+import { ImportExport } from './io/importExport.js';
 import { UI } from './ui/render.js';
 import { recordWeightEntry } from './core/history.js';
 import { getLocalDateString } from './core/stats.js';
@@ -144,8 +147,8 @@ function setupEventListeners() {
     if (!hasAnyConsumptionState(state)) return;
 
     if (window.confirm('Reset all consumption? This clears all EATEN markers and consumption amounts.')) {
-      Optimization.unmarkAllIngredientsEaten();
-      Persistence.save();
+      unmarkAllIngredientsEaten();
+      StateStorage.save();
       UI.renderResults({ scroll: false });
     }
   });
@@ -173,7 +176,7 @@ function setupEventListeners() {
       UI.renderResults();
     }
     UI.renderStatsForNerds();
-    Persistence.save();
+    StateStorage.save();
   });
 
   // Live Search Ingredients
@@ -409,7 +412,7 @@ function setupEventListeners() {
     const res = recordWeightEntry(state.weightHistory, val, today);
     if (!res.error) {
       state.weightHistory = res.weightHistory;
-      Persistence.save();
+      StateStorage.save();
       UI.renderWeightTab();
     }
   };
@@ -434,7 +437,7 @@ function setupEventListeners() {
         errEl.textContent = '';
         errEl.classList.add('hidden');
       }
-      Persistence.save();
+      StateStorage.save();
       UI.renderWeightTab();
       return;
     }
@@ -452,7 +455,7 @@ function setupEventListeners() {
       errEl.textContent = '';
       errEl.classList.add('hidden');
     }
-    Persistence.save();
+    StateStorage.save();
     UI.renderWeightTab();
   };
 
@@ -470,7 +473,7 @@ function setupEventListeners() {
       errEl.textContent = '';
       errEl.classList.add('hidden');
     }
-    Persistence.save();
+    StateStorage.save();
     UI.renderWeightTab();
   });
 
@@ -495,7 +498,7 @@ function syncStickyOffsets() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  Persistence.onSaveError = () => UI.showErrors([
+  StateStorage.onSaveError = () => UI.showErrors([
     'Your latest change was not saved (browser storage is full or blocked). Export your data before closing this page.'
   ]);
   Persistence.load();

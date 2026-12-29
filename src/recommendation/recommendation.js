@@ -3,9 +3,9 @@
 // ══════════════════════════════════════════
 
 import { generateStateFingerprint, ensureId } from '../core/state.js';
-import { solveModel, Optimization } from '../core/solver.js';
+import { solveModel, Optimization } from '../solver/solver.js';
 import { extractObjectiveOutcome } from '../core/objectives.js';
-import { Persistence } from '../io/persistence.js';
+import { StateStorage } from '../io/saveState.js';
 import { generateCandidates } from './candidates.js';
 import { simulateCandidate, simulateCandidates, simulateCandidatesAsync } from './simulation.js';
 import { rankRecommendations, computeSigmoidScore, isCandidateEligible } from './scoring.js';
@@ -489,8 +489,8 @@ export function applyRecommendation(targetState, recommendation, options = {}) {
   }
 
   // Persist
-  if (options.autoPersist !== false && typeof Persistence !== 'undefined' && typeof Persistence.save === 'function') {
-    Persistence.save();
+  if (options.autoPersist !== false && typeof StateStorage !== 'undefined' && typeof StateStorage.save === 'function') {
+    StateStorage.save();
   }
 
   const newFingerprint = generateStateFingerprint(targetState);

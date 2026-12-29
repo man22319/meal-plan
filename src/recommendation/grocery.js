@@ -7,7 +7,7 @@
 // selected basket contents.
 
 import { resolveAvailability } from '../core/state.js';
-import { solveModel } from '../core/solver.js';
+import { solveModel } from '../solver/solver.js';
 import {
   OBJECTIVE_STATUS,
   extractObjectiveOutcome,

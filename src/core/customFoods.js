@@ -298,25 +298,6 @@ export function normalizeCustomFood(rawFood) {
 }
 
 /**
- * Builds a confidence object, syncing with macro values.
- * A null macro forces confidence to 'unknown'.
- * A non-null macro with no explicit confidence defaults to 'known'.
- */
-export function buildConfidence(food, explicitConfidence) {
-  const conf = {};
-  NUTRIENTS.forEach(m => {
-    if (food[m] === null || food[m] === undefined) {
-      conf[m] = 'unknown';
-    } else if (explicitConfidence && CONFIDENCE_VALUES.includes(explicitConfidence[m])) {
-      conf[m] = explicitConfidence[m] === 'unknown' ? 'estimated' : explicitConfidence[m];
-    } else {
-      conf[m] = 'known';
-    }
-  });
-  return conf;
-}
-
-/**
  * Authoritative user-facing recorded consumption accessor.
  * Returns the exact stored numerical value entered by the user, or null if unknown.
  */

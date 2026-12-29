@@ -40,7 +40,9 @@ import {
   deleteCustomTag,
   assignTagToIngredient
 } from '../src/core/tags.js';
-import { Persistence, ImportExport } from '../src/io/persistence.js';
+import { Persistence } from '../src/io/persistence.js';
+import { StateStorage } from '../src/io/saveState.js';
+import { ImportExport } from '../src/io/importExport.js';
 import { UI } from '../src/ui/render.js';
 
 function resetAll() {
@@ -199,7 +201,7 @@ export function runIngredientFiltersIOTestSuite() {
     assignTagToIngredient(state.ingredients[0], cust.tag.id, state.tags);
     state.ingredientFilters = { query: 'chicken', selectedTagIds: ['tag_poultry', cust.tag.id] };
 
-    Persistence.save();
+    StateStorage.save();
     assert.ok(global.localStorage.getItem(SETTINGS_KEY).includes('tag_poultry'), 'Filters persisted inside existing SETTINGS_KEY');
 
     // Simulate reload

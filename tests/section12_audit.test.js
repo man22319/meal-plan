@@ -21,7 +21,9 @@ if (typeof global.localStorage === 'undefined') {
 }
 
 import { state, DEFAULT_MEALS } from '../src/core/state.js';
-import { Persistence, ImportExport } from '../src/io/persistence.js';
+import { Persistence } from '../src/io/persistence.js';
+import { StateStorage } from '../src/io/saveState.js';
+import { ImportExport } from '../src/io/importExport.js';
 import { aggregateIngredients, calculateConsumption } from '../src/core/consumption.js';
 import { summarizeWeightConclusion } from '../src/core/stats.js';
 import { APPRAISAL_METRICS } from '../src/core/appraiser.js';
@@ -405,7 +407,7 @@ export function runSection12AuditSuite() {
   {
     global.localStorage.clear();
     state.targetWeight = 172.5;
-    Persistence.save();
+    StateStorage.save();
     state.targetWeight = null;
     Persistence.load();
     assert.strictEqual(state.targetWeight, 172.5, 'targetWeight persists across save/load');

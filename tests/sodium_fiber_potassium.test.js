@@ -37,12 +37,15 @@ import {
   aggregateNutrientFields
 } from '../src/core/nutrients.js';
 import { Validation } from '../src/core/validation.js';
-import { Persistence, ImportExport } from '../src/io/persistence.js';
+import { Persistence } from '../src/io/persistence.js';
+import { StateStorage } from '../src/io/saveState.js';
+import { ImportExport } from '../src/io/importExport.js';
 import {
   addCustomFood,
   createCustomFoodFromIngredient
 } from '../src/core/customFoods.js';
-import { solveModel, extractResults, Optimization } from '../src/core/solver.js';
+import { solveModel, Optimization } from '../src/solver/solver.js';
+import { extractResults } from '../src/solver/solverResult.js';
 import { aggregateIngredients, calculateConsumption } from '../src/core/consumption.js';
 import {
   createIntakeSnapshot,
@@ -62,7 +65,7 @@ import {
   formatWeightTrendAndHistorySummary,
   formatNutritionalTrendSummary,
   formatNutritionalTrendComparison
-} from '../src/core/formatters.js';
+} from '../src/core/reportFormatters.js';
 import { UI } from '../src/ui/render.js';
 
 export function runSodiumFiberPotassiumTestSuite() {
@@ -126,7 +129,7 @@ export function runSodiumFiberPotassiumTestSuite() {
       }
     ];
     assert.strictEqual(Validation.validateIngredients().length, 0);
-    Persistence.save();
+    StateStorage.save();
     state.ingredients = [];
     Persistence.load();
     assert.strictEqual(state.ingredients.length, 1);
@@ -222,7 +225,7 @@ export function runSodiumFiberPotassiumTestSuite() {
       { id: 'ZERO', name: 'Zero Na Food', servingSize: 100, unit: 'g', calories: 100, protein: 10, carbs: 10, fiber: 0, fat: 2, sodium: 0, potassium: '' },
       { id: 'MISS', name: 'Missing All', servingSize: 100, unit: 'g', calories: 100, protein: 10, carbs: 10, fiber: null, fat: 2, sodium: undefined }
     ];
-    Persistence.save();
+    StateStorage.save();
     state.ingredients = [];
     Persistence.load();
 
@@ -485,7 +488,7 @@ export function runSodiumFiberPotassiumTestSuite() {
 
     const recRes = recordIntakeSnapshot(state.intakeHistory, snap);
     state.intakeHistory = recRes.intakeHistory;
-    Persistence.save();
+    StateStorage.save();
 
     // Mutate ingredients & clear custom foods afterwards
     state.ingredients[0].fiber = 99;

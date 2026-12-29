@@ -38,13 +38,18 @@ import {
   ensureIngredientId
 } from '../src/core/state.js';
 import { Persistence } from '../src/io/persistence.js';
-import { solveModel } from '../src/core/solver.js';
+import { StateStorage } from '../src/io/saveState.js';
+import { solveModel } from '../src/solver/solver.js';
 import {
   calculateTotalError,
   calculateTotalErrorDetails,
-  computeNutrientErrorTerm,
+  computeNutrientErrorTerm
+} from '../src/core/nutrientError.js';
+import {
   getNutrientContributors,
-  formatNutrientContributors,
+  formatNutrientContributors
+} from '../src/core/mscDiagnostics.js';
+import {
   validateThreshold,
   validateMaxConsumptionInputs,
   findMaxIngredientConsumption,
@@ -190,7 +195,7 @@ export function runMaxConsumptionTestSuite() {
   try {
     resetTestState();
     state.maxTotalError = 4.5;
-    Persistence.save();
+    StateStorage.save();
 
     state.ingredients.push({
       id: 'TWIX',
@@ -578,12 +583,9 @@ export function runMaxConsumptionTestSuite() {
     ]) {
       assert.ok(!css.includes(forbidden), `max-consumption.css must not contain forbidden token/selector: ${forbidden}`);
     }
-    const renderSrc = fs.readFileSync(path.resolve(__dirname, '../src/ui/render.js'), 'utf8');
-    const mscStart = renderSrc.indexOf('renderMaxConsumptionSection(');
-    const mscEnd = renderSrc.indexOf('COLLAPSIBLE_SECTION_IDS:', mscStart);
-    const mscBlock = renderSrc.slice(mscStart, mscEnd);
+    const mscSrc = fs.readFileSync(path.resolve(__dirname, '../src/ui/maxConsumptionSection.js'), 'utf8');
     for (const forbidden of ['result-yes', 'result-no', 'value-yes', 'value-no', 'badge-yes', 'badge-no', '--status-success', '--status-error']) {
-      assert.ok(!mscBlock.includes(forbidden), `render.js MSC block must not contain forbidden class/token: ${forbidden}`);
+      assert.ok(!mscSrc.includes(forbidden), `maxConsumptionSection.js must not contain forbidden class/token: ${forbidden}`);
     }
     const html = fs.readFileSync(path.resolve(__dirname, '../index.html'), 'utf8');
     assert.ok(!html.includes('safety-checker-section'), 'Legacy safety-checker-section must be removed from index.html');
@@ -636,7 +638,7 @@ export function runMaxConsumptionTestSuite() {
     // DEFAULT_MAX_TOTAL_ERROR & Persistence roundtrip
     assert.strictEqual(DEFAULT_MAX_TOTAL_ERROR, 3.0);
     state.maxTotalError = 1.4;
-    Persistence.save();
+    StateStorage.save();
     state.maxTotalError = DEFAULT_MAX_TOTAL_ERROR;
     Persistence.load();
     assert.strictEqual(state.maxTotalError, 1.4);

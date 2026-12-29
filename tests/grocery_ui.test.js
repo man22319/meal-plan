@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { UI } from '../src/ui/render.js';
 import {
-  UI,
   normalizeGroceryRelativeScores,
   formatRelativeFit,
   formatGroceryPrimaryReason,
   formatGroceryAvailabilityLabel,
   formatGroceryCardSolverMeta
-} from '../src/ui/render.js';
+} from '../src/ui/recommendationsFormat.js';
 import { getGroceryRecommendations } from '../src/recommendation/grocery.js';
 import { generateStateFingerprint } from '../src/core/state.js';
 

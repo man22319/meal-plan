@@ -45,15 +45,14 @@ const { state, DEFAULT_MEALS, DEFAULT_TARGETS, DEFAULT_TARGET_MODES } = await im
 const { PRECISION } = await import('../src/core/precision.js');
 const {
   solveModel,
-  executeMilpSolve,
-  verifyRawIntegrality,
   Optimization
-} = await import('../src/core/solver.js');
+} = await import('../src/solver/solver.js');
+const { executeMilpSolve, verifyRawIntegrality } = await import('../src/solver/solverExecution.js');
 const {
   collectSolveTelemetry,
   resetSolverTelemetry
-} = await import('../src/core/solverStats.js');
-const { formatSolveStatusLine } = await import('../src/ui/render.js');
+} = await import('../src/solver/solverStats.js');
+const { formatSolveStatusLine } = await import('../src/ui/resultsSection.js');
 
 let passed = 0;
 function test(name, fn) {

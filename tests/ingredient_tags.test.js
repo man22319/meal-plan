@@ -51,8 +51,10 @@ import {
   sanitizeAllIngredientTags
 } from '../src/core/tags.js';
 import { renderTagIconSvg, renderTagIconStripHtml } from '../src/ui/tagIcons.js';
-import { Persistence, ImportExport } from '../src/io/persistence.js';
-import { solveModel } from '../src/core/solver.js';
+import { Persistence } from '../src/io/persistence.js';
+import { StateStorage } from '../src/io/saveState.js';
+import { ImportExport } from '../src/io/importExport.js';
+import { solveModel } from '../src/solver/solver.js';
 import { UI } from '../src/ui/render.js';
 
 function resetAll() {
@@ -113,9 +115,9 @@ export function runIngredientTagsTestSuite() {
     // Repeated merges & reloads never duplicate built-in entries
     const merged = mergeTagDictionary([...createInitialTagDictionary(), ...createInitialTagDictionary()]);
     assert.equal(merged.length, 33);
-    Persistence.save();
+    StateStorage.save();
     Persistence.load();
-    Persistence.save();
+    StateStorage.save();
     Persistence.load();
     assert.equal(state.tags.length, 33);
     console.log('[TAG-1] 33-tag dictionary, distinct icons, no Fermented/Ready-to-eat, idempotent seeding: PASSED');
@@ -249,7 +251,7 @@ export function runIngredientTagsTestSuite() {
     assignTagToIngredient(state.ingredients[1], 'tag_tubers', state.tags);
     assert.equal(countIngredientsWithTag(state.ingredients, customId), 2);
 
-    Persistence.save();
+    StateStorage.save();
     state.tags = [];
     state.ingredients.forEach(i => { i.tagIds = []; });
     Persistence.load();

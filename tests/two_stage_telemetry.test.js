@@ -26,17 +26,17 @@ if (typeof global.localStorage === 'undefined') {
 }
 
 import { DEFAULT_MEALS, DEFAULT_TARGET_MODES } from '../src/core/state.js';
+import { solveModel } from '../src/solver/solver.js';
 import {
   CERTIFICATION_STATUS,
   combineTwoStageOutcome,
-  computeLargerGapStage,
-  solveModel
-} from '../src/core/solver.js';
+  computeLargerGapStage
+} from '../src/solver/solverExecution.js';
 import {
   collectSolveTelemetry,
   getStatsForNerdsSnapshot,
   resetSolverTelemetry
-} from '../src/core/solverStats.js';
+} from '../src/solver/solverStats.js';
 
 const exportData = JSON.parse(fs.readFileSync(path.resolve(ROOT, 'ingredients.json'), 'utf8'));
 

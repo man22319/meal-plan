@@ -39,14 +39,15 @@ import {
 } from '../src/core/state.js';
 import { PRECISION } from '../src/core/precision.js';
 import {
-  buildDietMilpModel,
   solveModel,
-  Optimization,
-  computeObjectiveBreakdown
-} from '../src/core/solver.js';
-import { getStatsForNerdsSnapshot, resetSolverTelemetry } from '../src/core/solverStats.js';
+  Optimization
+} from '../src/solver/solver.js';
+import { buildDietMilpModel } from '../src/solver/solverModel.js';
+import { computeObjectiveBreakdown } from '../src/solver/solverObjectives.js';
+import { getStatsForNerdsSnapshot, resetSolverTelemetry } from '../src/solver/solverStats.js';
 import { Persistence } from '../src/io/persistence.js';
-import { formatSolveStatusLine } from '../src/ui/render.js';
+import { StateStorage } from '../src/io/saveState.js';
+import { formatSolveStatusLine } from '../src/ui/resultsSection.js';
 
 const sha256 = (str) => crypto.createHash('sha256').update(str).digest('hex');
 
@@ -300,7 +301,7 @@ export function runMicronutrientOptimizationTestSuite() {
 
     // Enable and persist custom weight
     state.micronutrientOptimization = { enabled: true, weight: 2.5 };
-    Persistence.save();
+    StateStorage.save();
     state.micronutrientOptimization = { enabled: false, weight: 0 };
     Persistence.load();
     assert.deepStrictEqual(state.micronutrientOptimization, {

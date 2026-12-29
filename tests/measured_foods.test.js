@@ -53,7 +53,7 @@ import {
   aggregateIngredients,
   calculateConsumption
 } from '../src/core/consumption.js';
-import { Optimization } from '../src/core/solver.js';
+import { Optimization } from '../src/solver/solver.js';
 import { UI } from '../src/ui/render.js';
 
 export function runMeasuredFoodsTestSuite() {

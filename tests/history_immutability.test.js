@@ -28,8 +28,10 @@ if (typeof global.localStorage === 'undefined') {
 }
 
 import { state } from '../src/core/state.js';
-import { Optimization } from '../src/core/solver.js';
+import { Optimization } from '../src/solver/solver.js';
+import { markIngredientEaten } from '../src/core/consumptionActions.js';
 import { Persistence } from '../src/io/persistence.js';
+import { StateStorage } from '../src/io/saveState.js';
 import { createIntakeSnapshot, recordIntakeSnapshot } from '../src/core/history.js';
 
 let failed = 0;
@@ -56,7 +58,7 @@ console.log('══════════════════════�
 
   // 2. Adjust portion: Chicken in Breakfast to 130g and mark eaten
   Optimization.recordActual('meal_breakfast', 'ing_chicken', 130, 100);
-  Optimization.markIngredientEaten('meal_breakfast', 'ing_chicken');
+  markIngredientEaten('meal_breakfast', 'ing_chicken');
 
   // Verify state before snapshot
   const initialBreakfastChicken = state.result.mealResults[0].items.find(i => i.name === 'Chicken');
@@ -77,7 +79,7 @@ console.log('══════════════════════�
 
   const res = recordIntakeSnapshot(state.intakeHistory, snapshot1);
   state.intakeHistory = res.intakeHistory;
-  Persistence.save();
+  StateStorage.save();
 
   // 4. Mutate ingredient definition (e.g. increase protein and calories drastically)
   const chickenIng = state.ingredients.find(i => i.name === 'Chicken');

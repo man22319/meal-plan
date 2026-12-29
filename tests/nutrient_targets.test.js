@@ -47,14 +47,13 @@ import {
 } from '../src/core/nutrients.js';
 import { Validation } from '../src/core/validation.js';
 import { Persistence } from '../src/io/persistence.js';
+import { StateStorage } from '../src/io/saveState.js';
 import { addCustomFood, getPlanningValue } from '../src/core/customFoods.js';
-import { solveModel, extractResults, recalculateSolverResultMicros } from '../src/core/solver.js';
+import { solveModel } from '../src/solver/solver.js';
+import { extractResults, recalculateSolverResultMicros } from '../src/solver/solverResult.js';
 import { aggregateIngredients, calculateConsumption } from '../src/core/consumption.js';
-import {
-  formatDailySummary,
-  formatNutrientTarget,
-  formatNutrientEvaluation
-} from '../src/core/formatters.js';
+import { formatNutrientTarget } from '../src/core/formatters.js';
+import { formatDailySummary, formatNutrientEvaluation } from '../src/core/reportFormatters.js';
 import { UI } from '../src/ui/render.js';
 
 export function runNutrientTargetsTestSuite() {
@@ -207,11 +206,11 @@ export function runNutrientTargetsTestSuite() {
     state.targets.fiber = 32;
     state.targets.potassium = 3500;
     state.targetModes.protein = 'min';
-    Persistence.save();
+    StateStorage.save();
 
     // Clear fiber only
     state.targets.fiber = null;
-    Persistence.save();
+    StateStorage.save();
 
     state.targets = {};
     state.targetModes = { ...DEFAULT_TARGET_MODES };

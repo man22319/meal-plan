@@ -27,10 +27,13 @@ if (typeof global.localStorage === 'undefined') {
   };
 }
 
-import { Optimization } from '../src/core/solver.js';
+import { Optimization } from '../src/solver/solver.js';
+import { markIngredientEaten, unmarkIngredientEaten } from '../src/core/consumptionActions.js';
 import { state, STORAGE_KEY, SETTINGS_KEY, TARGETS_KEY, MEALS_KEY, RESULT_KEY, DEFAULT_TARGETS, DEFAULT_MEALS } from '../src/core/state.js';
 import { Validation } from '../src/core/validation.js';
-import { Persistence, ImportExport } from '../src/io/persistence.js';
+import { Persistence } from '../src/io/persistence.js';
+import { StateStorage } from '../src/io/saveState.js';
+import { ImportExport } from '../src/io/importExport.js';
 import { createPressHoldController } from '../src/ui/pressHold.js';
 import { runFormattersTests } from './formatters.test.js';
 import { runUneatenAllTestSuite } from './uneaten_all.test.js';
@@ -1274,7 +1277,7 @@ export function runPersistenceTestSuite() {
       deviations: { calories: { absolute: 0, percentage: 0 } }
     };
 
-    Persistence.save();
+    StateStorage.save();
 
     // Verify localStorage has keys
     const hasIngredients = !!global.localStorage.getItem(STORAGE_KEY);
@@ -1611,7 +1614,7 @@ export function runActualPortionTestSuite() {
     global.localStorage.clear();
     Optimization.solve({ preserveActuals: false });
     Optimization.recordActual('meal_0', 'ing_chk', 117, 100);
-    Persistence.save();
+    StateStorage.save();
 
     // Verify localStorage has actuals in result
     const rawResult = global.localStorage.getItem(RESULT_KEY);
@@ -1683,7 +1686,7 @@ export function runEatenMealTestSuite() {
     resetToTestDefaults();
     const initial = Optimization.solve({ preserveActuals: false });
     const before = initial.result.mealResults.map(mealItemSignature);
-    Optimization.markIngredientEaten('meal_0', 'ing_chk');
+    markIngredientEaten('meal_0', 'ing_chk');
     const after = state.result.mealResults.map(mealItemSignature);
     const chicken = findItem(state.result.mealResults[0], 'Chicken');
     const passed = before.every((sig, i) => sig === after[i]) && chicken?.isCompleted === true;
@@ -1697,7 +1700,7 @@ export function runEatenMealTestSuite() {
     resetToTestDefaults();
     Optimization.solve({ preserveActuals: false });
     const chickenBefore = findItem(state.result.mealResults[0], 'Chicken')?.quantity;
-    Optimization.markIngredientEaten('meal_0', 'ing_chk');
+    markIngredientEaten('meal_0', 'ing_chk');
     const outcome = Optimization.solve({ preserveActuals: true });
     const chickenAfter = findItem(outcome.result?.mealResults[0], 'Chicken');
     const passed = Boolean(outcome.result) && Math.abs(chickenAfter.quantity - chickenBefore) < 0.01 &&
@@ -1713,7 +1716,7 @@ export function runEatenMealTestSuite() {
     Optimization.solve({ preserveActuals: false });
     const chickenBefore = findItem(state.result.mealResults[0], 'Chicken')?.quantity;
     const lunchBefore = mealItemSignature(state.result.mealResults[1]);
-    Optimization.markIngredientEaten('meal_0', 'ing_chk');
+    markIngredientEaten('meal_0', 'ing_chk');
     state.ingredients.forEach(ing => { ing.maxServings = 20; });
     state.targets.calories = 2800;
     const outcome = Optimization.solve({ preserveActuals: true });
@@ -1733,8 +1736,8 @@ export function runEatenMealTestSuite() {
     Optimization.solve({ preserveActuals: false });
     const chk0 = findItem(state.result.mealResults[0], 'Chicken')?.quantity;
     const yuc1 = findItem(state.result.mealResults[1], 'Yuca')?.quantity;
-    Optimization.markIngredientEaten('meal_0', 'ing_chk');
-    Optimization.markIngredientEaten('meal_1', 'ing_yuc');
+    markIngredientEaten('meal_0', 'ing_chk');
+    markIngredientEaten('meal_1', 'ing_yuc');
     const outcome = Optimization.solve({ preserveActuals: true });
     const chk = findItem(outcome.result?.mealResults[0], 'Chicken');
     const yuc = findItem(outcome.result?.mealResults[1], 'Yuca');
@@ -1749,8 +1752,8 @@ export function runEatenMealTestSuite() {
   {
     resetToTestDefaults();
     Optimization.solve({ preserveActuals: false });
-    Optimization.markIngredientEaten('meal_0', 'ing_chk');
-    Optimization.unmarkIngredientEaten('meal_0', 'ing_chk');
+    markIngredientEaten('meal_0', 'ing_chk');
+    unmarkIngredientEaten('meal_0', 'ing_chk');
     const chicken = findItem(state.result.mealResults[0], 'Chicken');
     const unlocked = chicken?.isCompleted !== true && !state.eatenItems['meal_0_ing_chk'];
     const outcome = Optimization.solve({ preserveActuals: true });
@@ -1765,7 +1768,7 @@ export function runEatenMealTestSuite() {
     resetToTestDefaults();
     Optimization.solve({ preserveActuals: false });
     const chickenBefore = findItem(state.result.mealResults[0], 'Chicken')?.quantity;
-    Optimization.markIngredientEaten('meal_0', 'ing_chk');
+    markIngredientEaten('meal_0', 'ing_chk');
     state.targets.protein = 180;
     const outcome = Optimization.solve({ preserveActuals: true });
     const chickenAfter = findItem(outcome.result?.mealResults[0], 'Chicken');
@@ -1781,7 +1784,7 @@ export function runEatenMealTestSuite() {
     resetToTestDefaults();
     Optimization.solve({ preserveActuals: false });
     const chickenBefore = findItem(state.result.mealResults[0], 'Chicken')?.quantity;
-    Optimization.markIngredientEaten('meal_0', 'ing_chk');
+    markIngredientEaten('meal_0', 'ing_chk');
     state.mealConstraints.minIngredients = 10;
     const outcome = Optimization.solve({ preserveActuals: true });
     const chickenAfter = findItem(state.result.mealResults[0], 'Chicken');
@@ -1798,8 +1801,8 @@ export function runEatenMealTestSuite() {
     resetToTestDefaults();
     global.localStorage.clear();
     Optimization.solve({ preserveActuals: false });
-    Optimization.markIngredientEaten('meal_0', 'ing_chk');
-    Persistence.save();
+    markIngredientEaten('meal_0', 'ing_chk');
+    StateStorage.save();
 
     const rawResult = global.localStorage.getItem(RESULT_KEY);
     const parsed = JSON.parse(rawResult);

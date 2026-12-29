@@ -23,7 +23,8 @@ if (typeof global.localStorage === 'undefined') {
   };
 }
 
-import { Optimization } from '../src/core/solver.js';
+import { Optimization } from '../src/solver/solver.js';
+import { markIngredientEaten } from '../src/core/consumptionActions.js';
 import { state, DEFAULT_TARGETS, DEFAULT_MEALS } from '../src/core/state.js';
 import { Persistence } from '../src/io/persistence.js';
 
@@ -102,7 +103,7 @@ function assert(desc, condition) {
   Persistence.resetToDefaults();
   Optimization.solve({ preserveActuals: false });
   Optimization.recordActual('meal_breakfast', 'ing_chicken', 115);
-  Optimization.markIngredientEaten('meal_breakfast', 'ing_chicken');
+  markIngredientEaten('meal_breakfast', 'ing_chicken');
 
   assert('Pre-deletion: Chicken eaten and actual present', !!state.eatenItems['meal_breakfast_ing_chicken'] && !!state.actuals['meal_breakfast_ing_chicken']);
 

@@ -25,11 +25,11 @@ import {
   resolveCustomFoodRangeInput,
   buildCustomFoodPayloadFromForm
 } from '../src/core/customFoods.js';
-import { solveModel } from '../src/core/solver.js';
+import { solveModel } from '../src/solver/solver.js';
 import { UI } from '../src/ui/render.js';
 import { createIntakeSnapshot, recordIntakeSnapshot } from '../src/core/history.js';
 import { calculateAverageIntake, getCombinedHistoryRows } from '../src/core/stats.js';
-import { ImportExport } from '../src/io/persistence.js';
+import { ImportExport } from '../src/io/importExport.js';
 // Global mock solver and localStorage if in Node environment
 import fs from 'node:fs';
 import path from 'node:path';

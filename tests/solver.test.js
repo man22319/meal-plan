@@ -35,9 +35,10 @@ import {
   calcMacroCalories,
   calcMacroCalorieDelta,
   solveModel,
-  isMeaningfulSolverQuantity,
   Optimization
-} from '../src/core/solver.js';
+} from '../src/solver/solver.js';
+import { markIngredientEaten } from '../src/core/consumptionActions.js';
+import { isMeaningfulSolverQuantity } from '../src/core/minQuantity.js';
 import { state, DEFAULT_TARGETS, DEFAULT_MEALS, DEFAULT_INGREDIENTS } from '../src/core/state.js';
 import { Persistence } from '../src/io/persistence.js';
 import { addCustomFood } from '../src/core/customFoods.js';
@@ -410,7 +411,7 @@ export function runSolverTestSuite() {
     assert('Test 13A: Baseline solved FoodC to 100g', Math.abs(bFoodC.quantity - 100) < 0.1, `Got ${bFoodC?.quantity}`);
 
     // Step 2: Mark FoodA EATEN with quantity 100g (1 serv instead of 3 serv)
-    Optimization.markIngredientEaten('meal_0', 'ing_carb');
+    markIngredientEaten('meal_0', 'ing_carb');
     state.eatenItems['meal_0_ing_carb'] = {
       plannedQuantity: 300,
       eatenQuantity: 100,
@@ -450,7 +451,7 @@ export function runSolverTestSuite() {
       Math.abs(postB.quantity - 200) < 1.0, `FoodB solved to ${postB?.quantity}`);
 
     // Step 4: Test multiple eaten items frozen simultaneously and preserveActuals: true
-    Optimization.markIngredientEaten('meal_0', 'ing_pro');
+    markIngredientEaten('meal_0', 'ing_pro');
     state.eatenItems['meal_0_ing_pro'] = {
       plannedQuantity: 200,
       eatenQuantity: 250,

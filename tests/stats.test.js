@@ -15,22 +15,24 @@ import {
   calculateAverageIntake,
   calculateIntakeStats,
   getCombinedHistoryRows,
-  fitLinearRegression,
-  calculateNeweyWestCovariance,
-  getStudentTCriticalValue,
-  STUDENT_T_975_TABLE,
   getAlignedComparisonWindows,
   calculateNutritionalTrendComparison,
-  computeAutomaticBandwidth,
-  calculateOlsSlope,
-  calculateSlopeSensitivity,
   calculateQuantile,
   calculateWeightDescriptiveStats,
   calculateRollingWeightTrends,
   addLocalCalendarDays,
   calculateWeightGoalForecast
 } from '../src/core/stats.js';
-import { formatWeightTrendAndHistorySummary } from '../src/core/formatters.js';
+import {
+  fitLinearRegression,
+  calculateNeweyWestCovariance,
+  getStudentTCriticalValue,
+  STUDENT_T_975_TABLE,
+  computeAutomaticBandwidth,
+  calculateOlsSlope,
+  calculateSlopeSensitivity
+} from '../src/core/weightRegression.js';
+import { formatWeightTrendAndHistorySummary } from '../src/core/reportFormatters.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

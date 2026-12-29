@@ -31,17 +31,17 @@ if (typeof global.localStorage === 'undefined') {
 
 import { DEFAULT_MEALS, DEFAULT_TARGET_MODES } from '../src/core/state.js';
 import { PRECISION } from '../src/core/precision.js';
+import { solveModel } from '../src/solver/solver.js';
+import { buildDietMilpModel } from '../src/solver/solverModel.js';
+import { extractResults } from '../src/solver/solverResult.js';
 import {
   DEFAULT_MICRO_OBJECTIVE_CONFIG,
   MICRO_OBJECTIVE_PRESET_F1,
   hasActiveMicroObjectives,
   resolveMicroObjectiveTimeout,
-  computeObjectiveBreakdown,
-  buildDietMilpModel,
-  extractResults,
-  isMeaningfulSolverQuantity,
-  solveModel
-} from '../src/core/solver.js';
+  computeObjectiveBreakdown
+} from '../src/solver/solverObjectives.js';
+import { isMeaningfulSolverQuantity } from '../src/core/minQuantity.js';
 
 function loadRealDatasetState() {
   const jsonPath = path.resolve(__dirname, '../ingredients.json');

@@ -30,11 +30,9 @@ if (typeof global.localStorage === 'undefined') {
 }
 
 import { DEFAULT_MEALS, DEFAULT_TARGET_MODES } from '../src/core/state.js';
-import {
-  buildDietMilpModel,
-  solveModel,
-  computeObjectiveBreakdown
-} from '../src/core/solver.js';
+import { solveModel } from '../src/solver/solver.js';
+import { buildDietMilpModel } from '../src/solver/solverModel.js';
+import { computeObjectiveBreakdown } from '../src/solver/solverObjectives.js';
 import {
   evaluateNutrientTarget,
   classifyNutrientDeviationForColor
@@ -43,7 +41,7 @@ import {
   getDeviationColor,
   formatSignedDeviationPercent
 } from '../src/core/deviationColor.js';
-import { formatNutrientEvaluation } from '../src/core/formatters.js';
+import { formatNutrientEvaluation } from '../src/core/reportFormatters.js';
 
 function makeToyBase(overrides = {}) {
   return {

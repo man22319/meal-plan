@@ -35,10 +35,12 @@ import {
   WEEKLY_LABELS
 } from '../src/core/severity.js';
 import { getDeviationColor, formatSignedDeviationPercent } from '../src/core/deviationColor.js';
-import { formatNutrientEvaluation } from '../src/core/formatters.js';
+import { formatNutrientEvaluation } from '../src/core/reportFormatters.js';
 import { evaluateNutrientTarget } from '../src/core/nutrients.js';
 import { state, SETTINGS_KEY } from '../src/core/state.js';
-import { Persistence, ImportExport } from '../src/io/persistence.js';
+import { Persistence } from '../src/io/persistence.js';
+import { StateStorage } from '../src/io/saveState.js';
+import { ImportExport } from '../src/io/importExport.js';
 import { addLocalCalendarDays, getLocalDateString } from '../src/core/stats.js';
 import { UI } from '../src/ui/render.js';
 
@@ -843,7 +845,7 @@ export function runSeverityTestSuite() {
 
       // Toggle true persists across save/load
       state.adaptiveSeverityEnabled = true;
-      Persistence.save();
+      StateStorage.save();
       state.adaptiveSeverityEnabled = false;
       Persistence.load();
       assert.strictEqual(state.adaptiveSeverityEnabled, true);

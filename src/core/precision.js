@@ -122,3 +122,8 @@ export const PRECISION = Object.freeze({
     SERVINGS_DECIMALS: 2  // 2 decimal places for serving counts
   })
 });
+
+/**
+ * Explicit integrality tolerance for raw MILP integer and binary variables.
+ */
+export const RAW_INTEGRALITY_TOL = 1e-6;

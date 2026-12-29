@@ -37,7 +37,8 @@ if (typeof global.localStorage === 'undefined') {
 }
 
 import { state } from '../src/core/state.js';
-import { Optimization } from '../src/core/solver.js';
+import { Optimization } from '../src/solver/solver.js';
+import { unmarkAllIngredientsEaten, applyConsolidatedToIngredients } from '../src/core/consumptionActions.js';
 import {
   aggregateIngredients,
   calculateConsumption,
@@ -456,12 +457,12 @@ test('6. Double-counting guards: same-meal custom food & applyConsolidatedToIngr
   assertSnapshotMatchesConsumption(snap, cons);
 
   // applyConsolidatedToIngredients(80): 80g to meal, 0g to custom food (NOT 80 + 50 = 130g)
-  Optimization.applyConsolidatedToIngredients('ing_chicken', 80);
+  applyConsolidatedToIngredients('ing_chicken', 80);
   assertApprox(state.eatenItems.meal_l_ing_chicken.eatenQuantity, 80, 0.01);
   assertApprox(cfChk.amountEaten, 0, 0.01);
 
   // applyConsolidatedToIngredients(220): 200g to meal, 20g to custom food (NOT 200 + 50 = 250g)
-  Optimization.applyConsolidatedToIngredients('ing_chicken', 220);
+  applyConsolidatedToIngredients('ing_chicken', 220);
   assertApprox(state.eatenItems.meal_l_ing_chicken.eatenQuantity, 200, 0.01);
   assertApprox(cfChk.amountEaten, 20, 0.01);
 
@@ -581,7 +582,7 @@ test('10. Repeated snapshot updates are idempotent and preserve historical immut
 
   // Mutate ingredient & unmark all -> past snapshot completely unchanged
   state.ingredients[0].calories = 999;
-  Optimization.unmarkAllIngredientsEaten();
+  unmarkAllIngredientsEaten();
   assert.deepStrictEqual(state.intakeHistory['2026-12-26'].totals, pastSnap.totals);
   assert.deepStrictEqual(state.intakeHistory['2026-12-27'].totals, snap3.totals);
 });
@@ -902,7 +903,7 @@ test('14. Stale snapshot detection: add, edit, reset, re-mark, update, and no fa
   const pastDate = '2026-12-27';
   const pastSnap = createIntakeSnapshot(state, pastDate, '2026-12-27T20:00:00.000Z', { todayDate: today });
   state.intakeHistory = recordIntakeSnapshot(state.intakeHistory, pastSnap, { allowOverwrite: false }).intakeHistory;
-  Optimization.unmarkAllIngredientsEaten();
+  unmarkAllIngredientsEaten();
   const resetCheck = compareSnapshotToLiveConsumption(state.intakeHistory[today], state, { todayDate: today });
   assert.strictEqual(resetCheck.isStale, true, 'Resetting consumption must mark snapshot stale');
   assert.strictEqual(resetCheck.liveCount, 0);

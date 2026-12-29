@@ -29,22 +29,25 @@ if (typeof global.solver === 'undefined') {
 }
 
 const {
-  buildDietMilpModel,
   solveModel,
-  executeMilpSolve,
-  extractResults,
+  Optimization
+} = await import('../src/solver/solver.js');
+const { buildDietMilpModel } = await import('../src/solver/solverModel.js');
+const { executeMilpSolve } = await import('../src/solver/solverExecution.js');
+const { extractResults } = await import('../src/solver/solverResult.js');
+const { MICRO_OBJECTIVE_PRESET_F1 } = await import('../src/solver/solverObjectives.js');
+const {
   computeMinHardServings,
   evaluateIngredientMinQuantity,
   isMeaningfulSolverQuantity,
   validateRawMinQuantityInvariant,
-  validateSolutionMinQuantity,
-  MICRO_OBJECTIVE_PRESET_F1,
-  Optimization
-} = await import('../src/core/solver.js');
+  validateSolutionMinQuantity
+} = await import('../src/core/minQuantity.js');
 const { PRECISION } = await import('../src/core/precision.js');
 const { aggregateIngredients } = await import('../src/core/consumption.js');
-const { formatDailySummary } = await import('../src/core/formatters.js');
+const { formatDailySummary } = await import('../src/core/reportFormatters.js');
 const { Persistence } = await import('../src/io/persistence.js');
+const { StateStorage } = await import('../src/io/saveState.js');
 const { state, RESULT_KEY } = await import('../src/core/state.js');
 const { simulateCandidate } = await import('../src/recommendation/simulation.js');
 const { UI } = await import('../src/ui/render.js');
@@ -442,7 +445,7 @@ test('partial consumption, eaten locks, and custom foods preserve invariant and 
 test('Persistence.save, Persistence.load, and UI.renderResults enforce the 2 g invariant', () => {
   const prevStorage = global.localStorage;
   const prevDocument = global.document;
-  const prevError = Persistence.onSaveError;
+  const prevError = StateStorage.onSaveError;
   const prevState = {
     targets: state.targets,
     meals: state.meals,
@@ -467,12 +470,12 @@ test('Persistence.save, Persistence.load, and UI.renderResults enforce the 2 g i
     const validOut = solveModel(st, { twoStage: false });
     assert.equal(validOut.feasible, true);
     state.result = validOut.result;
-    assert.equal(Persistence.save(), true, 'Valid solution must save');
+    assert.equal(StateStorage.save(), true, 'Valid solution must save');
     const savedValidRaw = global.localStorage.getItem(RESULT_KEY);
 
     // Attempt to save invalid 1 g solution -> blocked, previous valid storage preserved!
     let reportedErr = null;
-    Persistence.onSaveError = (err) => { reportedErr = err; };
+    StateStorage.onSaveError = (err) => { reportedErr = err; };
     state.result = {
       ...validOut.result,
       mealResults: [{
@@ -492,7 +495,7 @@ test('Persistence.save, Persistence.load, and UI.renderResults enforce the 2 g i
         }]
       }]
     };
-    assert.equal(Persistence.save(), false, 'Invalid 1 g solution must not persist');
+    assert.equal(StateStorage.save(), false, 'Invalid 1 g solution must not persist');
     assert.equal(reportedErr?.code, 'MIN_QUANTITY_INVARIANT_VIOLATION');
     assert.equal(global.localStorage.getItem(RESULT_KEY), savedValidRaw, 'Previous valid stored solution must stay intact');
 
@@ -562,7 +565,7 @@ test('Persistence.save, Persistence.load, and UI.renderResults enforce the 2 g i
   } finally {
     global.localStorage = prevStorage;
     global.document = prevDocument;
-    Persistence.onSaveError = prevError;
+    StateStorage.onSaveError = prevError;
     Object.assign(state, prevState);
   }
 });

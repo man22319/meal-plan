@@ -6,7 +6,8 @@ const sandbox = {};
 new Function('window', 'self', 'exports', 'module',
   fs.readFileSync(new URL('../src/vendor/solver.js', import.meta.url), 'utf8'))(sandbox, sandbox);
 globalThis.solver = sandbox.solver;
-const { buildDietMilpModel, solveModel } = await import('../src/core/solver.js');
+const { solveModel } = await import('../src/solver/solver.js');
+const { buildDietMilpModel } = await import('../src/solver/solverModel.js');
 const { toSinglePlan } = await import('../src/core/singlePlan.js');
 
 const food = (id, calories, protein, carbs, fat, extra = {}) => ({

@@ -4,13 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { UI } from '../src/ui/render.js';
 import {
-  UI,
   buildPlanAdjustmentNutritionRows,
   resolveCompletePlanTotals,
   computePlanFoodChanges,
   formatPlanAdjustmentSolverStatus
-} from '../src/ui/render.js';
+} from '../src/ui/recommendationsFormat.js';
 import { state, generateStateFingerprint } from '../src/core/state.js';
 
 const __filename = fileURLToPath(import.meta.url);

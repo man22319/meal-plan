@@ -4,7 +4,7 @@
 // Evaluates candidate actions against a baseline MILP solve on isolated in-memory state clones.
 // Guarantees 100% immutability of original application state.
 
-import { solveModel } from '../core/solver.js';
+import { solveModel } from '../solver/solver.js';
 import {
   OBJECTIVE_CERTIFICATION,
   OBJECTIVE_STATUS,

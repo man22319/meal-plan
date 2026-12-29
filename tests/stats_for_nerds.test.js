@@ -38,7 +38,8 @@ import {
   DEFAULT_PREFERENCE_WEIGHT,
   ensureIngredientId
 } from '../src/core/state.js';
-import { Optimization, buildDietMilpModel, solveModel } from '../src/core/solver.js';
+import { Optimization, solveModel } from '../src/solver/solver.js';
+import { buildDietMilpModel } from '../src/solver/solverModel.js';
 import {
   resetSolverTelemetry,
   recordSolveStarted,
@@ -46,8 +47,8 @@ import {
   collectSolveTelemetry,
   computeRelativeGapFraction,
   recordSolveCompleted
-} from '../src/core/solverStats.js';
-import { calculateTotalError } from '../src/core/maxConsumption.js';
+} from '../src/solver/solverStats.js';
+import { calculateTotalError } from '../src/core/nutrientError.js';
 import { UI } from '../src/ui/render.js';
 
 function resetTestState() {

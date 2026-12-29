@@ -35,7 +35,7 @@ import { isCandidateDominated, pruneDominatedCandidates, rankRecommendations, co
 import { getRecommendations, applyRecommendation } from '../src/recommendation/recommendation.js';
 import { deriveNutritionalRole, scoreIngredientGroceryUtility, getGroceryRecommendations, createSolverMarginalEvaluator, NUTRITIONAL_ROLES } from '../src/recommendation/grocery.js';
 import { generateStateFingerprint } from '../src/core/state.js';
-import { solveModel } from '../src/core/solver.js';
+import { solveModel } from '../src/solver/solver.js';
 import { PRECISION } from '../src/core/precision.js';
 
 
